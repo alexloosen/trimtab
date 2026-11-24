@@ -1,0 +1,70 @@
+id: default
+description: >
+  Default policy for the reference pipeline. Reads and internal, reversible
+  actions run on their own; anything visible outside or hard to undo waits
+  for a human. Rules are checked top to bottom; the first match wins.
+
+tiers:
+  T0: allow
+  T1: allow
+  T2: queue
+  T3: queue
+
+fallback:
+  tier: T3
+  reason: No rule covers this action type, so it is treated as critical until one does.
+
+rules:
+  - match: "**.read"
+    tier: T0
+    reason: Read-only.
+  - match: "**.list"
+    tier: T0
+    reason: Read-only.
+
+  - match: ticket.create
+    tier: T1
+    reason: Internal and reversible; the ticket can be closed again.
+  - match: ticket.comment
+    tier: T1
+    reason: Internal and reversible; the comment can be deleted.
+  - match: ticket.close
+    tier: T1
+    reason: Internal and reversible; the ticket can be reopened.
+  - match: mail.draft
+    tier: T1
+    reason: A draft is not sent; nobody outside sees it.
+  - match: git.push
+    tier: T1
+    reason: Agents push only to their own branches; a branch can be deleted.
+  - match: pr.open
+    tier: T1
+    reason: Opened as a draft; it can be closed without effect.
+  - match: pr.comment
+    tier: T1
+    reason: Internal and reversible.
+
+  - match: mail.send
+    tier: T2
+    reason: Reaches the customer and cannot be taken back.
+  - match: pr.merge
+    tier: T2
+    reason: Changes the main branch; reverting needs a new commit.
+  - match: deploy.staging
+    tier: T2
+    reason: Visible to the customer through the preview link.
+
+  - match: deploy.production
+    tier: T3
+    reason: Reaches every user of the product.
+  - match: "**.delete"
+    tier: T3
+    reason: Deleting data cannot be undone.
+  - match: policy.change
+    tier: T3
+    reason: Changes what every agent is allowed to do.
+
+  - match: "payment.**"
+    tier: T3
+    decision: deny
+    reason: Agents must not spend money under this policy.

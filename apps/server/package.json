@@ -7,8 +7,10 @@
     "trimtab": "./src/cli.ts"
   },
   "dependencies": {
+    "@fastify/static": "^10.1.12",
     "@trimtab/core": "*",
     "@trimtab/db": "*",
+    "@trimtab/policy": "*",
     "fastify": "^5.12.8"
   }
 }

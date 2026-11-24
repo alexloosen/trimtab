@@ -1,0 +1,163 @@
+import type { Action, Actor, JsonObject } from '@trimtab/core';
+import { useState } from 'react';
+import { api } from './api.ts';
+import { useRefresh } from './hooks.ts';
+import { ActorName, Json, StatusBadge, TierBadge, Time } from './ui.tsx';
+
+function text(value: unknown): string | null {
+  return typeof value === 'string' && value !== '' ? value : null;
+}
+
+/** Mails are shown the way the customer would get them; everything else as target and payload. */
+function ActionContent({ action }: { action: Action }) {
+  if (action.type === 'mail.send' || action.type === 'mail.draft') {
+    const to = text(action.target.to);
+    const subject = text(action.payload.subject);
+    const body = text(action.payload.body);
+    if (to || subject || body) {
+      return (
+        <div className="mail-preview">
+          <dl className="mail-headers">
+            <dt>To</dt>
+            <dd>{to ?? '—'}</dd>
+            <dt>Subject</dt>
+            <dd>{subject ?? '—'}</dd>
+          </dl>
+          {body && <p className="mail-body">{body}</p>}
+        </div>
+      );
+    }
+  }
+  return (
+    <div className="action-data">
+      <div>
+        <h4>Target</h4>
+        <Json value={action.target} />
+      </div>
+      {Object.keys(action.payload).length > 0 && (
+        <div>
+          <h4>Payload</h4>
+          <Json value={action.payload} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Reversibility({ compensation }: { compensation: JsonObject | null }) {
+  if (!compensation) return <p className="reversibility irreversible">No compensation registered: this cannot be undone automatically.</p>;
+  return (
+    <p className="reversibility">
+      Can be undone: <code>{text(compensation.type) ?? JSON.stringify(compensation)}</code>
+    </p>
+  );
+}
+
+function DecisionForm({ action, operator }: { action: Action; operator: Actor | null }) {
+  const { bump } = useRefresh();
+  const [comment, setComment] = useState('');
+  const [busy, setBusy] = useState<'approve' | 'reject' | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  async function decide(approve: boolean) {
+    setBusy(approve ? 'approve' : 'reject');
+    setError(null);
+    try {
+      await (approve ? api.approve(action.id, comment.trim()) : api.reject(action.id, comment.trim()));
+      bump();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+      setBusy(null);
+    }
+  }
+
+  if (!operator) {
+    return (
+      <p className="hint">
+        Decisions are disabled: set <code>TRIMTAB_OPERATOR</code> in <code>.env</code> and restart the server, so the audit log can record who decided.
+      </p>
+    );
+  }
+
+  return (
+    <div className="decision">
+      <label className="sr-only" htmlFor={`comment-${action.id}`}>
+        Comment
+      </label>
+      <textarea
+        id={`comment-${action.id}`}
+        placeholder="Comment for the audit log (optional)"
+        rows={2}
+        value={comment}
+        onChange={(event) => setComment(event.target.value)}
+        disabled={busy !== null}
+      />
+      <div className="decision-buttons">
+        <button type="button" className="button primary" onClick={() => decide(true)} disabled={busy !== null}>
+          {busy === 'approve' ? 'Approving…' : 'Approve'}
+        </button>
+        <button type="button" className="button danger" onClick={() => decide(false)} disabled={busy !== null}>
+          {busy === 'reject' ? 'Rejecting…' : 'Reject'}
+        </button>
+        <span className="muted small">
+          as <ActorName actor={operator} />
+        </span>
+      </div>
+      {error && (
+        <p className="error-note" role="alert">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
+
+export function ActionCard({ action, caseTitle, operator }: { action: Action; caseTitle?: string; operator: Actor | null }) {
+  return (
+    <article className={`card action-card tier-edge-${(action.riskTier ?? 't3').toLowerCase()}`}>
+      <header className="action-head">
+        <TierBadge tier={action.riskTier} />
+        <code className="action-type">{action.type}</code>
+        <span className="muted">
+          by <ActorName actor={{ type: 'agent', id: action.agentId }} />
+        </span>
+        <span className="spacer" />
+        {action.status !== 'queued' && <StatusBadge status={action.status} />}
+        <span className="muted small">
+          <Time iso={action.createdAt} />
+        </span>
+      </header>
+
+      {caseTitle !== undefined && (
+        <p className="action-case">
+          <a href={`#/cases/${action.caseId}`}>{caseTitle}</a>
+        </p>
+      )}
+
+      <blockquote className="agent-reason">
+        <span className="label">Agent's reason</span>
+        {action.reason}
+      </blockquote>
+
+      <ActionContent action={action} />
+
+      <div className="policy-note">
+        <span className="label">Policy</span>
+        {action.riskReason ?? 'Not evaluated.'}
+        {action.policyVersion && <code className="policy-version">{action.policyVersion}</code>}
+      </div>
+      <Reversibility compensation={action.compensation} />
+
+      {action.status === 'queued' ? (
+        <DecisionForm action={action} operator={operator} />
+      ) : (
+        action.decision && (
+          <p className="decided muted small">
+            {action.status} by <ActorName actor={action.decision.by} /> <Time iso={action.decision.at} />
+            {action.decision.comment && <> — “{action.decision.comment}”</>}
+          </p>
+        )
+      )}
+    </article>
+  );
+}

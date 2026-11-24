@@ -24,6 +24,12 @@ export interface Case {
   createdAt: string;
 }
 
+export interface CaseSummary extends Case {
+  actionCount: number;
+  queuedCount: number;
+  lastActivityAt: string;
+}
+
 export const ACTION_STATUSES = [
   'proposed',
   'queued',
@@ -51,11 +57,21 @@ export interface Action {
   compensation: JsonObject | null;
   /** Set by the policy engine; null until evaluated. */
   riskTier: RiskTier | null;
+  /** Why the policy put the action in this tier. */
+  riskReason: string | null;
   status: ActionStatus;
   /** The policy version the decision was made under; null until evaluated. */
   policyVersion: string | null;
+  /** Who approved or rejected it: the policy engine for automatic decisions, a human for queued ones. */
+  decision: ActionDecision | null;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface ActionDecision {
+  by: Actor;
+  at: string;
+  comment: string | null;
 }
 
 const ACTION_TYPE_PATTERN = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/;
@@ -65,9 +81,16 @@ export function isActionType(value: string): boolean {
   return ACTION_TYPE_PATTERN.test(value);
 }
 
-const AGENT_ID_PATTERN = /^[a-z0-9][a-z0-9._-]{0,99}$/;
-export const AGENT_ID_PATTERN_SOURCE = AGENT_ID_PATTERN.source;
+/** Identifiers of agents and humans: lower case, digits, ".", "_" and "-". */
+const ACTOR_ID_PATTERN = /^[a-z0-9][a-z0-9._-]{0,99}$/;
+export const ACTOR_ID_PATTERN_SOURCE = ACTOR_ID_PATTERN.source;
+export const AGENT_ID_PATTERN_SOURCE = ACTOR_ID_PATTERN_SOURCE;
 
-export function isAgentId(value: string): boolean {
-  return AGENT_ID_PATTERN.test(value);
+export function isActorId(value: string): boolean {
+  return ACTOR_ID_PATTERN.test(value);
 }
+
+export const isAgentId = isActorId;
+
+/** The actor recorded for decisions the policy engine makes on its own. */
+export const POLICY_ENGINE: Actor = { type: 'system', id: 'policy-engine' };

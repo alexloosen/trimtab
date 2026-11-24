@@ -14,19 +14,26 @@
   "scripts": {
     "db:up": "docker compose up -d --wait postgres",
     "db:down": "docker compose down",
-    "db:migrate": "node apps/server/src/cli.ts db migrate",
-    "dev": "node --watch apps/server/src/main.ts",
-    "start": "node apps/server/src/main.ts",
-    "trimtab": "node apps/server/src/cli.ts",
-    "typecheck": "tsc -p tsconfig.json",
+    "db:migrate": "npm run trimtab -- db migrate",
+    "demo:seed": "npm run trimtab -- demo seed",
+    "dev": "concurrently --names server,console --prefix-colors blue,magenta \"npm:dev:server\" \"npm:dev:console\"",
+    "dev:server": "node --env-file-if-exists=.env --watch apps/server/src/main.ts",
+    "dev:console": "npm run dev -w @trimtab/console",
+    "build": "npm run build -w @trimtab/console",
+    "start": "node --env-file-if-exists=.env apps/server/src/main.ts",
+    "trimtab": "node --env-file-if-exists=.env apps/server/src/cli.ts",
+    "typecheck": "tsc -p tsconfig.json && tsc -p apps/console/tsconfig.json",
     "lint": "eslint .",
-    "test": "node --test --test-concurrency=1 \"packages/*/test/**/*.test.ts\" \"apps/*/test/**/*.test.ts\"",
+    "test": "node --test --test-concurrency=1 \"packages/*/test/**/*.test.ts\" \"apps/server/test/**/*.test.ts\"",
     "check": "npm run lint && npm run typecheck && npm test"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "@types/node": "^24.19.2",
+    "concurrently": "^10.0.7",
     "eslint": "^10.15.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "globals": "^17.14.0",
     "typescript": "~6.0.0",
     "typescript-eslint": "^8.74.0"
   }

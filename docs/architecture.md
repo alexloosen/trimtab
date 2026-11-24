@@ -42,7 +42,7 @@ Target architecture. What exists today is listed in the [roadmap](roadmap.md).
 
 - **TypeScript on Node.js** in an npm-workspaces monorepo. Node runs TypeScript directly (type stripping); `tsc` only type-checks.
 - **Fastify** for the API, **PostgreSQL** for state and the audit log, plain SQL migrations.
-- **React + Vite** for the web console (planned).
+- **React + Vite** for the web console, plain CSS with light and dark mode, no UI framework. In production the API server serves the built console.
 - **Claude Agent SDK** for custom agent roles, **Claude Code** in headless mode for implementation (planned). Both get only the Trimtab MCP server as their tool.
 - **Deployment:** Docker Compose, runnable on premises.
 
@@ -51,11 +51,11 @@ Target architecture. What exists today is listed in the [roadmap](roadmap.md).
 Existing parts are marked with ✅.
 
 ```
-apps/console        Web console (inbox, cases, audit, incidents, policies)
-apps/server      ✅ API, CLI; later gateway, pipeline engine, scheduler
-packages/core    ✅ Domain model: Action, Case, Audit; later Policy, Risk
+apps/console     ✅ Web console: inbox, cases, audit, policy; later incidents
+apps/server      ✅ API, CLI, demo seed; later gateway, pipeline engine, scheduler
+packages/core    ✅ Domain model: Action, Case, Audit, risk tiers
 packages/db      ✅ Postgres: migrations, audit store, cases and actions
-packages/policy     Policy parser and evaluator
+packages/policy  ✅ Policy parser and evaluator; later capabilities and budgets
 packages/mcp        MCP server that offers gateway tools to agents
 packages/connectors mail, github, gitlab, jira, clickup, n8n
 packages/runner     Agent runner (Agent SDK, Claude Code headless)
