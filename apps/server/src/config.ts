@@ -14,6 +14,9 @@ export interface Config {
   /** Send the session cookie only over HTTPS. Must be on whenever the server is reachable beyond localhost. */
   secureCookies: boolean;
   sessionHours: number;
+  /** Where audit anchors are appended. Should live on a different disk or share than the database. */
+  anchorFile: string;
+  anchorMinutes: number;
 }
 
 function positiveNumber(name: string, value: string | undefined, fallback: number): number {
@@ -37,6 +40,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     consoleDir: env.TRIMTAB_CONSOLE_DIR ?? `${REPO_ROOT}apps/console/dist`,
     secureCookies: env.TRIMTAB_SECURE_COOKIES === 'true',
     sessionHours: positiveNumber('TRIMTAB_SESSION_HOURS', env.TRIMTAB_SESSION_HOURS, 12),
+    anchorFile: env.TRIMTAB_ANCHOR_FILE ?? `${REPO_ROOT}data/audit-anchors.jsonl`,
+    anchorMinutes: positiveNumber('TRIMTAB_ANCHOR_MINUTES', env.TRIMTAB_ANCHOR_MINUTES, 15),
   };
 }
 

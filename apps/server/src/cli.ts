@@ -4,13 +4,14 @@ import type { Actor, Agent, Role, User } from '@trimtab/core';
 import { createPool, migrate, type Pool } from '@trimtab/db';
 import { loadConfig, loadPolicy } from './config.ts';
 import { seedDemo } from './demo.ts';
-import { createServices, type AgentWithToken, type Services, type UserWithPassword } from './services/index.ts';
+import { createServices, FileAnchorSink, type AgentWithToken, type Services, type UserWithPassword } from './services/index.ts';
 
 const USAGE = `Usage: trimtab <command>
 
 Commands:
   db migrate                              Apply pending database migrations
-  audit verify                            Check the audit log's hash chain (exit code 1 if broken)
+  audit verify                            Check the hash chain and the anchors (exit code 1 if broken)
+  audit anchor                            Anchor the newest entry now (the server also does it on a schedule)
   policy check                            Validate the policy file and print its version
   demo seed                               Add demo agents and cases from the reference pipeline
   agent add <id> [--description <text>]   Register an agent and print its token (shown once)
@@ -80,10 +81,24 @@ const COMMANDS: Record<string, Command> = {
     const result = await services.audit.verify();
     if (result.ok) {
       console.log(`Audit log intact: ${result.checked} entries, last hash ${result.lastHash}`);
+      console.log(
+        result.latestAnchor
+          ? `Matches all ${result.anchorsChecked} anchors in ${services.audit.anchorLocation}; the newest covers entry ${result.latestAnchor.seq} (${result.latestAnchor.anchoredAt}).`
+          : `No anchors yet in ${services.audit.anchorLocation}: cut-off newest entries could go unnoticed. Run "trimtab audit anchor".`,
+      );
       return 0;
     }
-    console.error(`Audit log BROKEN at entry ${result.seq}: ${result.reason} (${result.checked} entries intact before it)`);
+    console.error(`Audit log BROKEN at entry ${result.seq}: ${result.reason} (${result.checked} entries checked)`);
     return 1;
+  },
+  'audit anchor': async ({ services }) => {
+    const anchor = await services.audit.anchorNow();
+    console.log(
+      anchor
+        ? `Anchored entry ${anchor.seq} (${anchor.hash}) in ${services.audit.anchorLocation}.`
+        : 'Nothing new to anchor: the newest entry is anchored already (or the log is empty).',
+    );
+    return 0;
   },
   'demo seed': async ({ services }) => {
     const result = await seedDemo(services);
@@ -193,7 +208,7 @@ async function run(argv: string[]): Promise<number> {
   const config = loadConfig();
   const pool = createPool(config.databaseUrl);
   try {
-    const services = createServices(pool, await loadPolicy(config.policyFile));
+    const services = createServices(pool, await loadPolicy(config.policyFile), { anchors: new FileAnchorSink(config.anchorFile) });
     const options = { description: values.description, name: values.name, role: values.role };
     return await command({ services, pool, args: positionals.slice(2), options });
   } finally {

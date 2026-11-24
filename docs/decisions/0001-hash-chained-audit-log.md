@@ -19,6 +19,6 @@ Trimtab's value is proving who did what, under which rule. Auditors, insurers an
 ## Consequences
 
 - Changed, removed and reordered entries are detectable by anyone who can read the table.
-- Truncating the newest entries is not detectable from the chain alone. The latest hash must be anchored outside the database (phase 1b).
+- Truncating the newest entries is not detectable from the chain alone. The latest hash must be anchored outside the database (see ADR 0008).
 - All writes to the log are serialized. That is fine at the expected volume (thousands of actions a day, not per second); revisit if it becomes a bottleneck.
 - The right to erasure (GDPR) conflicts with an immutable log. Payloads with personal data will need pseudonymization before they are logged.

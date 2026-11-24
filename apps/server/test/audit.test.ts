@@ -35,7 +35,14 @@ test('verify reports the whole chain', async () => {
   const opened = await api.openCase();
   await api.propose(token, opened.id);
   const entries = await api.auditEntries();
-  assert.deepEqual(await api.verify(), { ok: true, checked: entries.length, lastSeq: entries.length, lastHash: entries.at(-1)?.hash });
+  assert.deepEqual(await api.verify(), {
+    ok: true,
+    checked: entries.length,
+    lastSeq: entries.length,
+    lastHash: entries.at(-1)?.hash,
+    latestAnchor: null,
+    anchorsChecked: 0,
+  });
 });
 
 test('the database refuses to change or delete audit entries', async () => {

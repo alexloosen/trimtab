@@ -9,6 +9,7 @@ import {
   type AuditEntry,
   type AuditSubject,
   type ChainCheck,
+  type ChainCursor,
   type JsonObject,
 } from '@trimtab/core';
 import type { Pool, PoolClient } from './pool.ts';
@@ -122,9 +123,12 @@ export async function readAudit(pool: Pool, query: AuditQuery = {}): Promise<Aud
   return result.rows.map(toEntry);
 }
 
-/** Verifies the whole chain in batches. `checked` counts all entries checked before a failure. */
-export async function verifyAudit(pool: Pool, batchSize = 1000): Promise<ChainCheck> {
-  let cursor = CHAIN_START;
+/**
+ * Verifies the chain in batches, from the start or from a known-good cursor (e.g. the last anchor).
+ * `checked` counts all entries checked before a failure.
+ */
+export async function verifyAudit(pool: Pool, start: ChainCursor = CHAIN_START, batchSize = 1000): Promise<ChainCheck> {
+  let cursor = start;
   let checked = 0;
   for (;;) {
     const batch = await readAudit(pool, { afterSeq: cursor.nextSeq - 1, limit: batchSize });
@@ -134,4 +138,17 @@ export async function verifyAudit(pool: Pool, batchSize = 1000): Promise<ChainCh
     if (!result.ok) return { ...result, checked };
     cursor = result.cursor;
   }
+}
+
+/** The newest entry's number and hash, or null for an empty log. */
+export async function getAuditHead(pool: Pool): Promise<{ seq: number; hash: string } | null> {
+  const result = await pool.query<{ seq: string; hash: string }>('SELECT seq, hash FROM audit_entries ORDER BY seq DESC LIMIT 1');
+  const row = result.rows[0];
+  return row ? { seq: Number(row.seq), hash: row.hash } : null;
+}
+
+/** The stored hashes of the given entries; entries that don't exist are missing from the map. */
+export async function getAuditHashes(pool: Pool, seqs: number[]): Promise<Map<number, string>> {
+  const result = await pool.query<{ seq: string; hash: string }>('SELECT seq, hash FROM audit_entries WHERE seq = ANY($1::bigint[])', [seqs]);
+  return new Map(result.rows.map((row) => [Number(row.seq), row.hash]));
 }

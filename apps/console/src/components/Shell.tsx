@@ -8,11 +8,16 @@ import { Hash } from './values.tsx';
 function ChainBadge({ version }: { version: number }) {
   const chain = useResource(`chain:${version}`, api.verify, 10000);
   if (!chain.data) return <span className="chain-badge muted">Checking chain…</span>;
-  return chain.data.ok ? (
-    <a className="chain-badge ok" href="#/audit" title={`${chain.data.checked} entries verified; latest hash ${chain.data.lastHash}`}>
-      <span className="dot" aria-hidden="true" /> Chain intact · {chain.data.checked} entries · <Hash value={chain.data.lastHash} length={8} />
-    </a>
-  ) : (
+  if (chain.data.ok) {
+    const anchor = chain.data.latestAnchor;
+    const anchored = anchor ? `anchored to #${anchor.seq}` : 'not anchored yet';
+    return (
+      <a className="chain-badge ok" href="#/audit" title={`${chain.data.checked} entries verified; latest hash ${chain.data.lastHash}`}>
+        <span className="dot" aria-hidden="true" /> Chain intact · {chain.data.checked} entries · {anchored} · <Hash value={chain.data.lastHash} length={8} />
+      </a>
+    );
+  }
+  return (
     <a className="chain-badge broken" href="#/audit">
       <span className="dot" aria-hidden="true" /> Chain broken at #{chain.data.seq}
     </a>

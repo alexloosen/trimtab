@@ -1,4 +1,17 @@
-import type { Action, ActionStatus, Agent, AuditEntry, Case, CaseSummary, OutboxEntry, Role, User, UserStatus } from '@trimtab/core';
+import type {
+  Action,
+  ActionStatus,
+  Agent,
+  AuditAnchor,
+  AuditEntry,
+  Case,
+  CaseSummary,
+  ChainStatus,
+  OutboxEntry,
+  Role,
+  User,
+  UserStatus,
+} from '@trimtab/core';
 import type { Policy } from '@trimtab/policy';
 
 export class ApiError extends Error {
@@ -40,10 +53,6 @@ async function request<T>(method: 'GET' | 'POST' | 'PATCH', path: string, body?:
   return data as T;
 }
 
-export type ChainStatus =
-  | { ok: true; checked: number; lastSeq: number; lastHash: string }
-  | { ok: false; checked: number; seq: number; reason: string };
-
 export interface AuditPage {
   entries: AuditEntry[];
   nextAfterSeq: number;
@@ -82,4 +91,5 @@ export const api = {
     return request<AuditPage>('GET', `/audit?${params}`);
   },
   verify: () => request<ChainStatus>('GET', '/audit/verify'),
+  anchor: () => request<{ anchor: AuditAnchor | null }>('POST', '/audit/anchor'),
 };

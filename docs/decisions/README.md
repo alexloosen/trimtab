@@ -11,6 +11,7 @@ One short record per decision a newcomer would otherwise question. Records are n
 | [0005](0005-mcp-over-streamable-http.md) | Agents connect through an MCP server over Streamable HTTP | Accepted |
 | [0006](0006-execution-and-outbox-connector.md) | Executor with connectors; a simulated outbox comes first | Accepted |
 | [0007](0007-capabilities-and-budgets.md) | Capabilities and budgets in the policy | Accepted |
+| [0008](0008-audit-anchoring.md) | Anchor the audit log outside its database | Accepted |
 
 ## Template
 

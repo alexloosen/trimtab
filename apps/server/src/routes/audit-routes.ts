@@ -19,7 +19,7 @@ const AUDIT_QUERYSTRING = {
   },
 } as const;
 
-/** Reading and verifying the audit log; auditors and above. */
+/** Reading and verifying the audit log (auditors and above); anchoring on demand (admins). */
 export const auditRoutes: FastifyPluginAsync<{ services: Services }> = async (api, { services }) => {
   const read = { onRequest: requireRole('auditor') };
 
@@ -28,4 +28,7 @@ export const auditRoutes: FastifyPluginAsync<{ services: Services }> = async (ap
   );
 
   api.get('/audit/verify', read, async () => services.audit.verify());
+
+  /** Anchors the newest entry now instead of waiting for the schedule; null if it already is. */
+  api.post('/audit/anchor', { onRequest: requireRole('admin') }, async () => ({ anchor: await services.audit.anchorNow() }));
 };

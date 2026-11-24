@@ -17,7 +17,13 @@ import { executionRoutes } from './routes/execution-routes.ts';
 import { mcpRoutes } from './routes/mcp-routes.ts';
 import { metaRoutes } from './routes/meta-routes.ts';
 import { userRoutes } from './routes/user-routes.ts';
-import { createServices, DEFAULT_AUTH_OPTIONS, DEFAULT_EXECUTION_OPTIONS } from './services/index.ts';
+import {
+  createServices,
+  DEFAULT_ANCHORING_OPTIONS,
+  DEFAULT_AUTH_OPTIONS,
+  DEFAULT_EXECUTION_OPTIONS,
+  type AnchorSink,
+} from './services/index.ts';
 
 export interface AppOptions {
   pool: Pool;
@@ -25,10 +31,14 @@ export interface AppOptions {
   /** The connectors that carry out actions; everything simulated by default. */
   catalog?: ConnectorCatalog;
   /**
-   * Run the executor loop in this process, stopped when the app closes. Off by default so tests
-   * can execute deterministically through ExecutionService.drain().
+   * Run the background jobs in this process: the executor loop and scheduled anchoring, both
+   * stopped when the app closes (anchoring once more on the way out). Off by default so tests can
+   * drive execution and anchoring deterministically.
    */
-  runExecutor?: boolean;
+  runBackgroundJobs?: boolean;
+  /** Where audit anchors are kept; in memory if not given. */
+  anchors?: AnchorSink;
+  anchorIntervalMs?: number;
   /** Send the session cookie only over HTTPS. */
   secureCookies?: boolean;
   sessionHours?: number;
@@ -41,7 +51,7 @@ export interface AppOptions {
 
 /** Wires the services to the HTTP adapter: the REST API under /api and, if built, the console at /. */
 export function buildApp(options: AppOptions): FastifyInstance {
-  const { pool, policy, catalog, runExecutor = false, secureCookies = false, consoleDir, logger = false } = options;
+  const { pool, policy, catalog, anchors, runBackgroundJobs = false, secureCookies = false, consoleDir, logger = false } = options;
   const sessionHours = options.sessionHours ?? DEFAULT_AUTH_OPTIONS.sessionHours;
   // Reject unknown fields instead of silently dropping them (Fastify's default).
   const app = Fastify({ logger, ajv: { customOptions: { removeAdditional: false } } });
@@ -49,6 +59,11 @@ export function buildApp(options: AppOptions): FastifyInstance {
     auth: { sessionHours },
     catalog,
     execution: { ...DEFAULT_EXECUTION_OPTIONS, onError: (error) => app.log.error(error, 'Executor error') },
+    anchors,
+    anchoring: {
+      intervalMs: options.anchorIntervalMs ?? DEFAULT_ANCHORING_OPTIONS.intervalMs,
+      onError: (error) => app.log.error(error, 'Anchoring error'),
+    },
   });
 
   app.setErrorHandler(handleError);
@@ -77,9 +92,16 @@ export function buildApp(options: AppOptions): FastifyInstance {
     app.register(fastifyStatic, { root: consoleDir });
   }
 
-  if (runExecutor) {
-    app.addHook('onReady', async () => services.execution.start());
-    app.addHook('onClose', async () => services.execution.stop());
+  if (runBackgroundJobs) {
+    app.addHook('onReady', async () => {
+      services.execution.start();
+      services.audit.startAnchoring();
+    });
+    app.addHook('onClose', async () => {
+      await services.execution.stop();
+      // After the executor, so its last audit entries are anchored too.
+      await services.audit.stopAnchoring();
+    });
   }
 
   return app;

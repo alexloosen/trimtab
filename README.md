@@ -8,7 +8,7 @@ Orchestration and governance for AI agents: agents act only through a gateway th
 - [Decisions](docs/decisions/README.md): architecture decision records
 - [Contributing](AGENTS.md): code quality, testing and governance rules for humans and AI agents
 
-Status: **phase 1b in progress**. Registered agents propose actions through the API with their own tokens, a YAML policy rates each one and decides whether it runs on its own, waits for a human or is rejected, and a web console lets a human work through the queue. People log in with a role (auditor, approver, admin). An executor carries out approved actions through connectors; for now one simulated connector records in an outbox what would have happened. Everything lands in a hash-chained audit log.
+Status: **phase 1b done**. Registered agents propose actions with their own tokens, over MCP or REST. A YAML policy rates each one, checks what the agent may do and how much, and decides whether it runs on its own, waits for a human or is rejected. People log in with a role (auditor, approver, admin) and work through the queue in a web console. An executor carries out approved actions through connectors; for now one simulated connector records in an outbox what would have happened. Everything lands in a hash-chained audit log that is anchored outside the database.
 
 ## Requirements
 
@@ -40,7 +40,8 @@ On Windows, if PowerShell refuses to run `npm` ("running scripts is disabled"), 
 | `npm run trimtab -- agent list` · `pause <id>` · `resume <id>` · `rotate <id>` | Manage agents; `rotate` issues a new token and invalidates the old one |
 | `npm run trimtab -- user add <id> --name "…" --role <role>` | Create an account and print its password, once |
 | `npm run trimtab -- user list` · `role <id> <role>` · `disable <id>` · `enable <id>` · `reset-password <id>` | Manage accounts without the console, e.g. to recover access |
-| `npm run trimtab -- audit verify` | Verify the audit log's hash chain, exit code 1 if broken |
+| `npm run trimtab -- audit verify` | Verify the audit log's hash chain and its anchors, exit code 1 if broken |
+| `npm run trimtab -- audit anchor` | Anchor the newest entry now |
 | `npm run trimtab -- policy check` | Validate the policy file and print its version |
 | `npm run trimtab -- db migrate` | Apply pending migrations |
 
@@ -133,7 +134,8 @@ All routes are under `/api`. Agents authenticate with `Authorization: Bearer <to
 | `POST` | `/actions` | agent | Propose an action as the agent of the token (`caseId`, `type`, `target`, `payload`, `reason`, optional `compensation`); the policy decides at once |
 | `GET` | `/actions?status=&caseId=` · `/actions/:id` | auditor | Actions, oldest first |
 | `POST` | `/actions/:id/approve` · `/actions/:id/reject` | approver | Decide a queued action (optional `comment`) |
-| `GET` | `/audit?afterSeq=&limit=&caseId=` · `/audit/verify` | auditor | Read the audit log page by page; verify the hash chain |
+| `GET` | `/audit?afterSeq=&limit=&caseId=` · `/audit/verify` | auditor | Read the audit log page by page; verify the hash chain and its anchors |
+| `POST` | `/audit/anchor` | admin | Anchor the newest entry now |
 | `GET` | `/agents` · `/agents/:id` | auditor | Agents and their status (never their tokens) |
 | `POST` | `/agents` · `/agents/:id/pause` · `/resume` · `/rotate` | admin | Register and manage agents; new tokens are returned once |
 | `GET` · `POST` | `/users` | admin | List users; create one (`id`, `displayName`, `role`), its password returned once |
@@ -162,4 +164,4 @@ db/init             Init scripts for the Postgres container
 
 Each entry contains the SHA-256 hash of its content and the hash of the previous entry. The content is serialized as canonical JSON before hashing. An entry is always written in the same transaction as the change it records. An advisory lock makes concurrent writers form one gapless chain. A database trigger blocks `UPDATE`, `DELETE` and `TRUNCATE`.
 
-What the chain detects: changed, removed and reordered entries. What it can't detect on its own: truncation of the newest entries. That needs the latest hash anchored outside the database at regular intervals (see the [roadmap](docs/roadmap.md), phase 1b).
+The chain detects changed, removed and reordered entries. On its own it can't detect cut-off newest entries or a log that was edited and completely re-hashed. For that the server **anchors** the newest entry's number and hash outside the database: at startup, every 15 minutes and on shutdown, into `data/audit-anchors.jsonl` by default ([ADR 0008](docs/decisions/0008-audit-anchoring.md)). Verification checks the chain and every anchor. Point `TRIMTAB_ANCHOR_FILE` at a different disk or share than the database; the anchors are only as trustworthy as their separation from it.

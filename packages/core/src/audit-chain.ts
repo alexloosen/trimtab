@@ -61,6 +61,26 @@ export interface ChainCursor {
 
 export const CHAIN_START: ChainCursor = { nextSeq: 1, prevHash: GENESIS_HASH };
 
+/** A copy of one entry's number and hash, kept outside the database (see ADR 0008). */
+export interface AuditAnchor {
+  seq: number;
+  hash: string;
+  anchoredAt: string;
+}
+
+/** The result of verifying the audit log, as the API reports it. */
+export type ChainStatus =
+  | {
+      ok: true;
+      checked: number;
+      lastSeq: number;
+      lastHash: string;
+      /** The newest anchor the log was checked against, or null if there is none yet. */
+      latestAnchor: AuditAnchor | null;
+      anchorsChecked: number;
+    }
+  | { ok: false; checked: number; seq: number; reason: string };
+
 export type ChainCheck =
   | { ok: true; checked: number; cursor: ChainCursor }
   | { ok: false; checked: number; seq: number; reason: string };

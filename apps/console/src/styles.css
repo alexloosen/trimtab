@@ -921,6 +921,16 @@ details[open] > summary {
   border: 1px solid;
 }
 
+.chain-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.chain-panel p {
+  margin: 0;
+}
+
 .chain-panel.ok {
   border-color: color-mix(in srgb, var(--ok) 40%, transparent);
   background: color-mix(in srgb, var(--ok) 8%, transparent);
