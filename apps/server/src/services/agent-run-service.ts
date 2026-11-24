@@ -2,7 +2,16 @@ import { mkdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { GitWorkspace } from '@trimtab/connectors';
-import { caseReference, ConflictError, PermissionError, ValidationError, type Actor, type AgentRun, type Case, type FinishedRunStatus } from '@trimtab/core';
+import {
+  caseReference,
+  ConflictError,
+  PermissionError,
+  ValidationError,
+  type Actor,
+  type AgentRun,
+  type Case,
+  type FinishedRunStatus,
+} from '@trimtab/core';
 import {
   claimNextQueuedRun,
   createRun,
@@ -13,8 +22,10 @@ import {
   interruptRunningRuns,
   listActiveRuns,
   listRunsOfCase,
+  recentRunCost,
   type Pool,
 } from '@trimtab/db';
+import type { CostBudget, CostPeriod } from '@trimtab/policy';
 import type { AgentLauncher, LaunchResult } from '../runner/agent-launcher.ts';
 import type { RoleDefinition } from '../runner/roles.ts';
 import { RUN_TOKEN_PREFIX } from './agent-service.ts';
@@ -72,6 +83,8 @@ const STATUS_FOR_ABORT: Record<AbortReason, FinishedRunStatus> = {
 
 const MAX_TASK_LENGTH = 20_000;
 
+const PERIOD_MINUTES: Record<Exclude<CostPeriod, 'run'>, number> = { hour: 60, day: 24 * 60 };
+
 function promptFor(caseOfRun: Case, run: AgentRun): string {
   const lines = [
     `Trimtab case ${caseReference(caseOfRun.number)} (case id ${caseOfRun.id}): "${caseOfRun.title}"`,
@@ -106,9 +119,36 @@ export class AgentRunService {
   readonly #inFlight = new Set<Promise<void>>();
   #stopping = false;
 
-  constructor(pool: Pool, options: RunnerOptions = DEFAULT_RUNNER_OPTIONS) {
+  readonly #costBudgets: readonly CostBudget[];
+
+  constructor(pool: Pool, options: RunnerOptions = DEFAULT_RUNNER_OPTIONS, costBudgets: readonly CostBudget[] = []) {
     this.#pool = pool;
     this.#options = options;
+    this.#costBudgets = costBudgets;
+  }
+
+  /**
+   * What the agent may still spend on a run under the policy's cost budgets (ADR 0016), and the
+   * tightest budget in words; null without cost budgets.
+   */
+  async #allowance(agentId: string): Promise<{ usd: number; limit: string; reason: string } | null> {
+    let tightest: { usd: number; limit: string; reason: string } | null = null;
+    for (const budget of this.#costBudgets) {
+      const spent = budget.per === 'run' ? 0 : (await recentRunCost(this.#pool, agentId, PERIOD_MINUTES[budget.per])).usd;
+      // In cents: what is left is money, not a floating-point remainder.
+      const usd = Math.round((budget.usd - spent) * 100) / 100;
+      const limit = budget.per === 'run' ? `${budget.usd} USD per run` : `${budget.usd} USD per ${budget.per} on runs (${spent.toFixed(2)} spent)`;
+      if (!tightest || usd < tightest.usd) tightest = { usd, limit, reason: budget.reason };
+    }
+    return tightest;
+  }
+
+  async #assertAllowance(agentId: string): Promise<number | null> {
+    const allowance = await this.#allowance(agentId);
+    if (allowance && allowance.usd <= 0) {
+      throw new PermissionError(`Budget exhausted: ${agentId} may spend at most ${allowance.limit}. ${allowance.reason}`);
+    }
+    return allowance?.usd ?? null;
   }
 
   get enabled(): boolean {
@@ -140,6 +180,7 @@ export class AgentRunService {
     if (task === '') throw new ValidationError('A run needs a task');
     if (task.length > MAX_TASK_LENGTH) throw new ValidationError(`A task has at most ${MAX_TASK_LENGTH} characters`);
     const caseOfRun = await getCase(this.#pool, command.caseId);
+    await this.#assertAllowance(role.id);
     const run = await createRun(this.#pool, {
       caseId: caseOfRun.id,
       agentId: role.id,
@@ -236,6 +277,8 @@ export class AgentRunService {
       await this.#prepare(run, workDir);
       // Stopped while it was being prepared (a kill switch, a person): the agent never starts.
       if (controller.signal.aborted) throw new Error('Stopped before the agent started');
+      // Checked again at launch: the agent's other runs may have spent the budget while this one waited.
+      const maxBudgetUsd = await this.#assertAllowance(run.agentId);
       launched = await launcher.launch({
         runId: run.id,
         role,
@@ -245,6 +288,7 @@ export class AgentRunService {
         workDir,
         author: { name: `${run.agentId} (Trimtab agent)`, email: `${run.agentId}@agents.trimtab.invalid` },
         signal: controller.signal,
+        maxBudgetUsd,
       });
     } catch (error) {
       failure = error instanceof Error ? error.message : String(error);

@@ -60,8 +60,8 @@ export interface Incident {
   title: string;
   summary: string;
   status: IncidentStatus;
-  /** Who noticed: a person, or a breaker rule of the policy. */
-  trigger: { kind: 'person' } | { kind: 'breaker'; rule: string };
+  /** Who noticed: a person, a breaker rule of the policy, or an exhausted budget (ADR 0016). */
+  trigger: { kind: 'person' } | { kind: 'breaker' | 'budget'; rule: string };
   agentId: string | null;
   switch: IncidentSwitch | null;
   openedBy: Actor;

@@ -38,6 +38,19 @@ export interface Budget {
   reason: string;
 }
 
+export const COST_PERIODS = ['run', 'hour', 'day'] as const;
+export type CostPeriod = (typeof COST_PERIODS)[number];
+
+/**
+ * A model cost limit per agent (ADR 0016): at most `usd` per run, or for all its runs per hour or
+ * day. Written under `budgets:` with `usd` instead of `max`.
+ */
+export interface CostBudget {
+  usd: number;
+  per: CostPeriod;
+  reason: string;
+}
+
 export const BREAKER_CONDITIONS = ['repeat', 'rejections', 'failures', 'cost'] as const;
 export type BreakerCondition = (typeof BREAKER_CONDITIONS)[number];
 
@@ -81,7 +94,10 @@ export interface Policy {
    * may propose every action type. Otherwise an agent that isn't listed may propose nothing.
    */
   agents: Record<string, AgentGrant> | null;
+  /** Limits on the number of actions. */
   budgets: Budget[];
+  /** Limits on the model cost of agent runs. */
+  costBudgets: CostBudget[];
   breakers: Breaker[];
 }
 

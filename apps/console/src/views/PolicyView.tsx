@@ -130,11 +130,14 @@ function AgentsSection({ policy }: { policy: Policy }) {
 }
 
 function BudgetsSection({ policy }: { policy: Policy }) {
-  if (policy.budgets.length === 0) return null;
+  if (policy.budgets.length === 0 && policy.costBudgets.length === 0) return null;
   return (
     <section className="section">
       <h2>Budgets</h2>
-      <p className="muted small">Rate limits per agent. Beyond one, an action waits for a human or is refused, even if its rule would let it run.</p>
+      <p className="muted small">
+        Limits per agent. Beyond an action budget, an action waits for a human or is refused, even if its rule would let it run; beyond a cost budget,
+        runs stop or don't start.
+      </p>
       <div className="table-wrap">
         <table className="table">
           <thead>
@@ -146,6 +149,16 @@ function BudgetsSection({ policy }: { policy: Policy }) {
             </tr>
           </thead>
           <tbody>
+            {policy.costBudgets.map((budget) => (
+              <tr key={`cost-${budget.per}-${budget.usd}`}>
+                <td className="muted">model cost of runs</td>
+                <td className="num nowrap">
+                  {budget.usd} USD per {budget.per}
+                </td>
+                <td className="muted">{budget.per === 'run' ? 'the run stops' : 'no new runs start'}</td>
+                <td>{budget.reason}</td>
+              </tr>
+            ))}
             {policy.budgets.map((budget) => (
               <tr key={`${budget.match}-${budget.per}-${budget.onExceed}`}>
                 <td>

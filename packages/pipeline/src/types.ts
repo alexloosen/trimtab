@@ -22,6 +22,8 @@ export interface Pipeline {
   description: string;
   /** Loops end here: no more runs are started for a case that had this many. */
   maxRunsPerCase: number;
+  /** The model cost the pipeline's runs may have within a day; beyond it the pipeline pauses itself (ADR 0016). */
+  maxUsdPerDay: number | null;
   rules: PipelineRule[];
 }
 

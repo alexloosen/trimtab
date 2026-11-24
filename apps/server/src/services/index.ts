@@ -97,13 +97,13 @@ export function createServices(pool: Pool, policy: Policy, options: Partial<Serv
     repeatTripped: (breaker, action) => breakers.repeatTripped(breaker, action),
   });
   const approvals = new ApprovalMailService(pool, actions, mailer, notificationOptions);
-  const runs = new AgentRunService(pool, options.runner ?? DEFAULT_RUNNER_OPTIONS);
+  const runs = new AgentRunService(pool, options.runner ?? DEFAULT_RUNNER_OPTIONS, policy.costBudgets);
   const switches = new SwitchService(pool, runs);
   const breakers = new BreakerService(pool, policy, switches, options.breakers ?? DEFAULT_BREAKER_OPTIONS);
   return {
     agents: new AgentService(pool),
     runs,
-    pipeline: new PipelineService(pool, runs, options.pipeline ?? DEFAULT_PIPELINE_OPTIONS),
+    pipeline: new PipelineService(pool, runs, switches, options.pipeline ?? DEFAULT_PIPELINE_OPTIONS),
     switches,
     incidents: new IncidentService(pool, switches),
     breakers,

@@ -1,6 +1,6 @@
 # 0007. Capabilities and budgets in the policy
 
-Status: Accepted (implemented in phase 1b, work package 6)
+Status: Accepted (implemented in phase 1b, work package 6); budgets made hard and extended to model cost by [ADR 0016](0016-hard-budgets.md)
 Date: 2026-11-24
 
 ## Context

@@ -219,7 +219,7 @@ async function assertRunMayPropose(client: PoolClient, runId: string, agentId: s
 export async function proposeAction(
   pool: Pool,
   input: ProposeActionInput,
-  rated: ActionEvaluation,
+  rate: (usage: RecentUsage) => ActionEvaluation,
   repeatBreakers: readonly RepeatBreaker[] = [],
 ): Promise<ProposalResult> {
   return withTransaction(pool, async (client) => {
@@ -230,8 +230,9 @@ export async function proposeAction(
     if (!agent.rows[0]) throw new NotFoundError('Agent', input.agentId);
     if (agent.rows[0].status !== 'active') throw new PermissionError(`Agent ${input.agentId} is ${agent.rows[0].status}`);
     if (input.runId) await assertRunMayPropose(client, input.runId, input.agentId, input.caseId);
-    // One proposal per agent at a time, so breakers (and budgets) see every earlier one.
+    // One proposal per agent at a time, so budgets and breakers count every earlier one (ADR 0016).
     await client.query("SELECT pg_advisory_xact_lock(hashtext('agent:' || $1))", [input.agentId]);
+    const rated = rate(await countRecentProposals(client, input.agentId));
     const { evaluation, tripped } = await checkRepeats(client, input, repeatBreakers, await heldWhileHalted(client, rated));
 
     const status = STATUS_FOR_DECISION[evaluation.decision];
@@ -428,8 +429,14 @@ export async function listActions(pool: Pool, query: ActionQuery = {}): Promise<
 }
 
 /** An agent's proposals in the last hour and day, per action type, without rejected ones (budgets count these). */
-export async function countRecentProposals(pool: Pool, agentId: string): Promise<{ hour: Record<string, number>; day: Record<string, number> }> {
-  const result = await pool.query<{ type: string; hour: string; day: string }>(
+/** An agent's proposals per action type in the last hour and day, rejected ones excluded. */
+export interface RecentUsage {
+  hour: Record<string, number>;
+  day: Record<string, number>;
+}
+
+export async function countRecentProposals(db: Pool | PoolClient, agentId: string): Promise<RecentUsage> {
+  const result = await db.query<{ type: string; hour: string; day: string }>(
     `SELECT type,
             count(*) FILTER (WHERE created_at > now() - interval '1 hour') AS hour,
             count(*) AS day

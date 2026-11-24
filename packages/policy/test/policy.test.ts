@@ -117,3 +117,21 @@ breakers:
     /the name x is used twice/,
   );
 });
+
+test('budgets with usd limit model cost; the others limit actions', () => {
+  const policy = parsePolicy(`${MINIMAL}
+budgets:
+  - { match: mail.send, max: 20, per: hour, reason: Bursts. }
+  - { usd: 2, per: run, reason: One run. }
+  - { usd: 10, per: day, reason: A day. }
+`);
+  assert.equal(policy.budgets.length, 1);
+  assert.deepEqual(policy.costBudgets, [
+    { usd: 2, per: 'run', reason: 'One run.' },
+    { usd: 10, per: 'day', reason: 'A day.' },
+  ]);
+  const broken = (budget: string) => () => parsePolicy(`${MINIMAL}\nbudgets:\n  - ${budget}\n`);
+  assert.throws(broken('{ usd: 0, per: run, reason: r }'), /policy\.budgets\[0\]\.usd must be a positive number/);
+  assert.throws(broken('{ usd: 1, per: week, reason: r }'), /policy\.budgets\[0\]\.per must be one of run, hour, day/);
+  assert.throws(broken('{ usd: 1, per: run, max: 3, reason: r }'), /policy\.budgets\[0\]\.max is not a known field/);
+});

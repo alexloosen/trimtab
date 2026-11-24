@@ -135,7 +135,7 @@ export function IncidentView({ id }: { id: string }) {
       <PageHeader title={data.title}>
         <span className="muted">
           <code>{incidentReference(data.number)}</code> · <IncidentStatusBadge status={data.status} /> · opened <Time iso={data.createdAt} /> by{' '}
-          {data.trigger.kind === 'breaker' ? `the breaker rule ${data.trigger.rule}` : <ActorName actor={data.openedBy} />}
+          {data.trigger.kind === 'person' ? <ActorName actor={data.openedBy} /> : `the ${data.trigger.kind} rule ${data.trigger.rule}`}
         </span>
       </PageHeader>
 

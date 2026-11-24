@@ -10,7 +10,7 @@ One short record per decision a newcomer would otherwise question. Records are n
 | [0004](0004-identities-and-authentication.md) | Local accounts with sessions for humans, tokens for agents | Accepted |
 | [0005](0005-mcp-over-streamable-http.md) | Agents connect through an MCP server over Streamable HTTP | Accepted |
 | [0006](0006-execution-and-outbox-connector.md) | Executor with connectors; a simulated outbox comes first | Accepted |
-| [0007](0007-capabilities-and-budgets.md) | Capabilities and budgets in the policy | Accepted |
+| [0007](0007-capabilities-and-budgets.md) | Capabilities and budgets in the policy | Accepted, budgets superseded in part by 0016 |
 | [0008](0008-audit-anchoring.md) | Anchor the audit log outside its database | Accepted |
 | [0009](0009-inbound-mail-and-conversations.md) | Inbound mail opens and continues cases | Accepted |
 | [0010](0010-agent-runner-and-run-tokens.md) | Trimtab starts agents itself, each run with its own token | Accepted |
@@ -19,7 +19,7 @@ One short record per decision a newcomer would otherwise question. Records are n
 | [0013](0013-github-connector-and-pull-request-tracking.md) | GitHub connector and pull request tracking | Accepted |
 | [0014](0014-kill-switches.md) | Kill switches: agent, pipeline, everything | Accepted |
 | [0015](0015-circuit-breakers-and-incidents.md) | Circuit breakers open incidents | Accepted |
-| [0016](0016-hard-budgets.md) | Hard budgets for actions and model cost | Proposed |
+| [0016](0016-hard-budgets.md) | Hard budgets for actions and model cost | Accepted |
 | [0017](0017-compensations-and-rollback.md) | Compensations come from connectors; rollback per case | Proposed |
 
 ## Template

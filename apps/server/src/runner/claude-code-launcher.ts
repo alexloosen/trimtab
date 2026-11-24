@@ -75,6 +75,9 @@ export function claudeArguments(spec: LaunchSpec, settings: Pick<ClaudeCodeSetti
     },
   };
   const { role } = spec;
+  // The tighter of the server's per-run limit and what the policy's cost budgets leave.
+  const limits = [settings.maxBudgetUsd, spec.maxBudgetUsd].filter((limit) => limit !== null);
+  const budget = limits.length > 0 ? Math.min(...limits) : null;
   return [
     '--print',
     '--output-format',
@@ -88,7 +91,7 @@ export function claudeArguments(spec: LaunchSpec, settings: Pick<ClaudeCodeSetti
     '--tools',
     role.tools.join(','),
     ...(role.model ? ['--model', role.model] : []),
-    ...(settings.maxBudgetUsd !== null ? ['--max-budget-usd', String(settings.maxBudgetUsd)] : []),
+    ...(budget !== null ? ['--max-budget-usd', budget.toFixed(2)] : []),
     // Variadic, so it comes last.
     '--allowedTools',
     'mcp__trimtab__*',

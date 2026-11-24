@@ -22,7 +22,7 @@ interface IncidentRow {
   title: string;
   summary: string;
   status: IncidentStatus;
-  trigger_kind: 'person' | 'breaker';
+  trigger_kind: 'person' | 'breaker' | 'budget';
   trigger_rule: string | null;
   agent_id: string | null;
   switch_kind: IncidentSwitch['kind'] | null;
@@ -49,7 +49,7 @@ function toIncident(row: IncidentRow): Incident {
     title: row.title,
     summary: row.summary,
     status: row.status,
-    trigger: row.trigger_kind === 'breaker' ? { kind: 'breaker', rule: row.trigger_rule ?? '' } : { kind: 'person' },
+    trigger: row.trigger_kind === 'person' ? { kind: 'person' } : { kind: row.trigger_kind, rule: row.trigger_rule ?? '' },
     agentId: row.agent_id,
     switch: switchOf(row),
     openedBy: { type: row.opened_by_type, id: row.opened_by_id },
@@ -107,7 +107,7 @@ export async function openIncident(pool: Pool, input: OpenIncidentInput): Promis
         input.title,
         input.summary,
         input.trigger.kind,
-        input.trigger.kind === 'breaker' ? input.trigger.rule : null,
+        input.trigger.kind === 'person' ? null : input.trigger.rule,
         input.agentId,
         input.switch?.kind ?? null,
         input.by.type,

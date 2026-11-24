@@ -111,6 +111,13 @@ budgets:
     per: hour
     onExceed: deny
     reason: No role of the reference pipeline needs this many actions; something is looping.
+  # Model cost of agent runs (ADR 0016): with usd instead of max, per run, hour or day.
+  - usd: 3
+    per: run
+    reason: A single step of the pipeline costs well under a dollar.
+  - usd: 10
+    per: day
+    reason: No role needs more than a few passes through the pipeline a day.
 
 # Circuit breakers (ADR 0015): behavior Trimtab treats as abnormal. A breaker that trips pauses the
 # agent (or, with pause: pipeline / halt, more) and opens an incident for a person to look at.

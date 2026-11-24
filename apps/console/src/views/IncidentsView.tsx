@@ -114,7 +114,7 @@ export function IncidentsView() {
                   <td>{incident.agentId ?? <span className="muted">—</span>}</td>
                   <td className="muted nowrap">
                     <Time iso={incident.createdAt} /> by{' '}
-                    {incident.trigger.kind === 'breaker' ? `breaker ${incident.trigger.rule}` : <ActorName actor={incident.openedBy} />}
+                    {incident.trigger.kind === 'person' ? <ActorName actor={incident.openedBy} /> : `${incident.trigger.kind} ${incident.trigger.rule}`}
                   </td>
                 </tr>
               ))}

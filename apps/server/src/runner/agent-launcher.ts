@@ -16,6 +16,8 @@ export interface LaunchSpec {
   author: { name: string; email: string };
   /** Aborted on timeout or when a person cancels the run. */
   signal: AbortSignal;
+  /** What the policy's cost budgets leave for this run (ADR 0016); null if they set no limit. */
+  maxBudgetUsd: number | null;
 }
 
 /** How a run ended, as far as the agent process can tell. */

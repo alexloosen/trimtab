@@ -249,3 +249,12 @@ export async function listActiveRuns(pool: Pool, agentId?: string): Promise<Agen
   );
   return result.rows.map(toRun);
 }
+
+/** The model cost of runs a pipeline started that ended within the window (ADR 0016). */
+export async function pipelineSpendUsd(pool: Pool, minutes: number): Promise<number> {
+  const result = await pool.query<{ usd: string | null }>(
+    `SELECT sum(cost_usd) AS usd FROM agent_runs WHERE trigger_rule IS NOT NULL AND finished_at > now() - make_interval(mins => $1)`,
+    [minutes],
+  );
+  return Number(result.rows[0]?.usd ?? 0);
+}

@@ -8,6 +8,8 @@ import {
   PIPELINE_PAUSED,
   listPendingTriggers,
   markTriggerStarted,
+  openIncident,
+  pipelineSpendUsd,
   setCasePipelinePaused,
   skipTrigger,
   type FiredRule,
@@ -15,6 +17,7 @@ import {
 } from '@trimtab/db';
 import { rulesFor, type Pipeline } from '@trimtab/pipeline';
 import type { AgentRunService } from './agent-run-service.ts';
+import type { SwitchService } from './switch-service.ts';
 import { pipelineEventOf } from './pipeline-events.ts';
 
 export interface PipelineOptions {
@@ -38,13 +41,15 @@ export const DEFAULT_PIPELINE_OPTIONS: PipelineOptions = {
 export class PipelineService {
   readonly #pool: Pool;
   readonly #runs: AgentRunService;
+  readonly #switches: SwitchService;
   readonly #options: PipelineOptions;
   #timer: ReturnType<typeof setInterval> | undefined;
   #working: Promise<void> | undefined;
 
-  constructor(pool: Pool, runs: AgentRunService, options: PipelineOptions = DEFAULT_PIPELINE_OPTIONS) {
+  constructor(pool: Pool, runs: AgentRunService, switches: SwitchService, options: PipelineOptions = DEFAULT_PIPELINE_OPTIONS) {
     this.#pool = pool;
     this.#runs = runs;
+    this.#switches = switches;
     this.#options = options;
   }
 
@@ -126,12 +131,40 @@ export class PipelineService {
     return fired;
   }
 
+  /**
+   * Pauses the pipeline when its runs have spent its daily budget (ADR 0016), with an incident for a
+   * person to decide what next. Returns the reason its triggers are skipped, or null to go on.
+   */
+  async #stopIfOverBudget(pipeline: Pipeline): Promise<string | null> {
+    if (pipeline.maxUsdPerDay === null) return null;
+    const spent = await pipelineSpendUsd(this.#pool, 24 * 60);
+    if (spent < pipeline.maxUsdPerDay) return null;
+    const detail = `The pipeline's runs cost ${spent.toFixed(2)} USD within a day; its limit is ${pipeline.maxUsdPerDay} USD.`;
+    try {
+      await this.#switches.pausePipeline(`Budget exhausted: ${detail}`, PIPELINE);
+    } catch (error) {
+      // Paused by someone else in the meantime.
+      if (!(error instanceof ConflictError)) throw error;
+      return PIPELINE_PAUSED;
+    }
+    await openIncident(this.#pool, {
+      title: 'The pipeline spent its daily budget',
+      summary: `${detail} Raise maxUsdPerDay in ${pipeline.id} or wait, then resume the pipeline.`,
+      trigger: { kind: 'budget', rule: 'maxUsdPerDay' },
+      agentId: null,
+      switch: { kind: 'pipeline' },
+      links: [],
+      by: PIPELINE,
+    });
+    return PIPELINE_PAUSED;
+  }
+
   async #dispatch(pipeline: Pipeline): Promise<void> {
     // A case whose earlier trigger is still waiting keeps its later ones waiting too, in order.
     const waiting = new Set<string>();
     const switches = await getSwitches(this.#pool);
     // Kill switches (ADR 0014): what waits is dropped, not replayed after resuming.
-    const stopped = switches.halt ? HALTED : switches.pipeline ? PIPELINE_PAUSED : null;
+    const stopped = switches.halt ? HALTED : switches.pipeline ? PIPELINE_PAUSED : await this.#stopIfOverBudget(pipeline);
     for (const trigger of await listPendingTriggers(this.#pool)) {
       if (stopped) {
         await skipTrigger(this.#pool, trigger.id, stopped);

@@ -89,13 +89,18 @@ agents:                         # what each agent may propose; an agent missing 
     may:
       - git.push: { branch: "agent/*" }   # only to its own branches
       - pr.comment
-budgets:                        # rate limits per agent
+budgets:                        # limits per agent
   - match: mail.send
     max: 20
     per: hour                   # or day
     onExceed: queue             # or deny
     reason: A burst of customer mails points to a loop or a misunderstanding.
+  - usd: 3                      # model cost of agent runs
+    per: run                    # or hour, day
+    reason: A single step of the pipeline costs well under a dollar.
 ```
+
+Budgets are counted inside the proposal's transaction, so proposals at the same moment can't outrun one together. A cost budget stops a run at its limit and starts no run once an agent's budget for the hour or day is spent ([ADR 0016](docs/decisions/0016-hard-budgets.md)). The pipeline file adds a daily limit for all its runs (`maxUsdPerDay`); beyond it the pipeline pauses itself and opens an incident.
 
 Circuit breakers say what Trimtab treats as abnormal ([ADR 0015](docs/decisions/0015-circuit-breakers-and-incidents.md)). One that trips stops what it names (the agent by default, or `pause: pipeline` / `halt`) and opens an incident:
 

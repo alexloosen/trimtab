@@ -2,7 +2,6 @@ import { canonicalize, PermissionError, ValidationError, type Action, type Actor
 import type { ConnectorCatalog } from '@trimtab/connectors';
 import {
   amendAction,
-  countRecentProposals,
   decideAction,
   getAction,
   listActions,
@@ -72,16 +71,15 @@ export class ActionService {
    * Checks the proposal against the catalog (ValidationError if no connector handles it in this
    * shape), then records it with the policy's decision: rule, the agent's capabilities and budgets.
    *
-   * Budgets are a soft limit: usage is counted before the proposal's transaction, so proposals
-   * arriving at the same moment can exceed a budget by a few. Hard limits are phase 3's circuit breaker.
+   * Budgets are counted inside the proposal's transaction, under the agent's lock, so proposals
+   * arriving at the same moment can't exceed one together (ADR 0016).
    */
   async propose(command: ProposeActionCommand): Promise<Action> {
     this.#catalog.validate(command);
-    const usage = this.#policy.budgets.length > 0 ? await countRecentProposals(this.#pool, command.agentId) : undefined;
     const repeats = this.#policy.breakers.flatMap((breaker) =>
       breaker.when === 'repeat' && matchesActionType(breaker.match, command.type) ? [breaker] : [],
     );
-    const { action, tripped } = await proposeAction(this.#pool, command, evaluate(this.#policy, command, usage), repeats);
+    const { action, tripped } = await proposeAction(this.#pool, command, (usage) => evaluate(this.#policy, command, usage), repeats);
     if (action.status === 'approved') this.#events.approved?.(action);
     if (action.status === 'queued') this.#events.queued?.(action);
     if (tripped) await this.#events.repeatTripped?.(tripped.name, action);

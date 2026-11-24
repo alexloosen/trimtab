@@ -286,6 +286,7 @@ test('Claude Code gets a restricted command line, the token only in its environm
     workDir: work,
     author: { name: 'clarifier (Trimtab agent)', email: 'clarifier@agents.trimtab.invalid' },
     signal,
+    maxBudgetUsd: 1.5,
   });
   const fake = (mode: string) => new ClaudeCodeLauncher({ command: process.execPath, commandArgs: [script, record, mode], maxBudgetUsd: 2 });
   const previous = process.env.TRIMTAB_GITHUB_TOKEN;
@@ -298,6 +299,7 @@ test('Claude Code gets a restricted command line, the token only in its environm
     assert.deepEqual(seen.args, claudeArguments(spec(), { maxBudgetUsd: 2 }));
     for (const flag of ['--print', '--restricted', '--strict-mcp-config']) assert.ok(seen.args.includes(flag), flag);
     assert.equal(seen.args[seen.args.indexOf('--tools') + 1], '', 'no built-in tools for this role');
+    assert.equal(seen.args[seen.args.indexOf('--max-budget-usd') + 1], '1.50', "the tighter of the server's limit and the policy's budget");
     assert.deepEqual(seen.args.slice(seen.args.indexOf('--allowedTools') + 1), ['mcp__trimtab__*']);
     assert.doesNotMatch(seen.args.join(' '), /ttr_secret/, 'the token is not on the command line');
     assert.equal(seen.env.TRIMTAB_RUN_TOKEN, 'ttr_secret-run-token');

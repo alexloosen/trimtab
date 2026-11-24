@@ -6,6 +6,9 @@ id: customer-request
 description: A customer mail, clarified with the customer, specified, implemented, reviewed, merged and reported back.
 # A case that needs more runs than this is looping; a person takes over.
 maxRunsPerCase: 12
+# The model cost all of the pipeline's runs may have within a day; beyond it the pipeline pauses
+# itself and opens an incident. One pass through the pipeline costs about a dollar.
+maxUsdPerDay: 20
 
 rules:
   - name: intake-new-mail

@@ -72,11 +72,15 @@ export function parsePipeline(source: string): Pipeline {
     throw new PipelineError(`Not valid YAML: ${error instanceof Error ? error.message : String(error)}`);
   }
   if (!isRecord(doc)) throw new PipelineError('A pipeline file must be a mapping');
-  rejectUnknownKeys(doc, ['id', 'description', 'maxRunsPerCase', 'rules'], 'pipeline');
+  rejectUnknownKeys(doc, ['id', 'description', 'maxRunsPerCase', 'maxUsdPerDay', 'rules'], 'pipeline');
   const id = requireId(doc.id, 'pipeline.id');
   const maxRunsPerCase = doc.maxRunsPerCase ?? DEFAULT_MAX_RUNS_PER_CASE;
   if (typeof maxRunsPerCase !== 'number' || !Number.isInteger(maxRunsPerCase) || maxRunsPerCase < 1) {
     throw new PipelineError('pipeline.maxRunsPerCase must be a positive whole number');
+  }
+  const maxUsdPerDay = doc.maxUsdPerDay ?? null;
+  if (maxUsdPerDay !== null && (typeof maxUsdPerDay !== 'number' || !(maxUsdPerDay > 0))) {
+    throw new PipelineError('pipeline.maxUsdPerDay must be a positive number');
   }
   if (!Array.isArray(doc.rules) || doc.rules.length === 0) throw new PipelineError('pipeline.rules must be a non-empty list');
   const rules = doc.rules.map((rule: unknown, i) => parseRule(rule, `pipeline.rules[${i}]`));
@@ -92,6 +96,7 @@ export function parsePipeline(source: string): Pipeline {
     version: `${id}@${digest}`,
     description: typeof doc.description === 'string' ? doc.description.trim() : '',
     maxRunsPerCase,
+    maxUsdPerDay,
     rules,
   };
 }

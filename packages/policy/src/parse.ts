@@ -6,6 +6,7 @@ import {
   BREAKER_CONDITIONS,
   BREAKER_SCOPES,
   BUDGET_PERIODS,
+  COST_PERIODS,
   DECISIONS,
   PolicyError,
   type AgentGrant,
@@ -14,6 +15,8 @@ import {
   type BreakerScope,
   type Budget,
   type BudgetPeriod,
+  type CostBudget,
+  type CostPeriod,
   type Capability,
   type Decision,
   type Policy,
@@ -101,8 +104,14 @@ function parseAgents(raw: unknown): Record<string, AgentGrant> | null {
   return agents;
 }
 
-function parseBudget(raw: unknown, path: string): Budget {
-  const record = requireRecord(raw, path);
+function parseCostBudget(record: Record<string, unknown>, path: string): CostBudget {
+  rejectUnknownKeys(record, ['usd', 'per', 'reason'], path);
+  if (typeof record.usd !== 'number' || !(record.usd > 0)) throw new PolicyError(`${path}.usd must be a positive number`);
+  if (!COST_PERIODS.includes(record.per as CostPeriod)) throw new PolicyError(`${path}.per must be one of ${COST_PERIODS.join(', ')}`);
+  return { usd: record.usd, per: record.per as CostPeriod, reason: requireString(record.reason, `${path}.reason`) };
+}
+
+function parseBudget(record: Record<string, unknown>, path: string): Budget {
   rejectUnknownKeys(record, ['match', 'max', 'per', 'onExceed', 'reason'], path);
   if (!Number.isInteger(record.max) || (record.max as number) < 0) throw new PolicyError(`${path}.max must be a whole number of 0 or more`);
   if (!BUDGET_PERIODS.includes(record.per as BudgetPeriod)) throw new PolicyError(`${path}.per must be one of ${BUDGET_PERIODS.join(', ')}`);
@@ -197,6 +206,11 @@ export function parsePolicy(source: string): Policy {
   if (!Array.isArray(rawRules)) throw new PolicyError('policy.rules must be a list');
   const rawBudgets = doc.budgets ?? [];
   if (!Array.isArray(rawBudgets)) throw new PolicyError('policy.budgets must be a list');
+  // A budget with usd limits model cost; one with max limits actions.
+  const budgetRecords = rawBudgets.map((budget: unknown, i) => ({
+    record: requireRecord(budget, `policy.budgets[${i}]`),
+    path: `policy.budgets[${i}]`,
+  }));
   const rawBreakers = doc.breakers ?? [];
   if (!Array.isArray(rawBreakers)) throw new PolicyError('policy.breakers must be a list');
   const breakers = rawBreakers.map((breaker: unknown, i) => parseBreaker(breaker, `policy.breakers[${i}]`));
@@ -213,7 +227,8 @@ export function parsePolicy(source: string): Policy {
     fallback,
     rules: rawRules.map((rule: unknown, i) => parseRule(rule, `policy.rules[${i}]`)),
     agents: parseAgents(doc.agents),
-    budgets: rawBudgets.map((budget: unknown, i) => parseBudget(budget, `policy.budgets[${i}]`)),
+    budgets: budgetRecords.filter(({ record }) => record.usd === undefined).map(({ record, path }) => parseBudget(record, path)),
+    costBudgets: budgetRecords.filter(({ record }) => record.usd !== undefined).map(({ record, path }) => parseCostBudget(record, path)),
     breakers,
   };
 }
