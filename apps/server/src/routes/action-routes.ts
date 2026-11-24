@@ -1,0 +1,106 @@
+import {
+  ACTION_STATUSES,
+  ACTION_TYPE_PATTERN_SOURCE,
+  ACTOR_ID_PATTERN_SOURCE,
+  type ActionStatus,
+  type Actor,
+  type JsonObject,
+} from '@trimtab/core';
+import type { FastifyPluginAsync } from 'fastify';
+import type { Services } from '../services/index.ts';
+import { ID_PARAMS, UUID, type IdParams } from './schemas.ts';
+
+export interface ActionRoutesOptions {
+  services: Services;
+  /** The human recorded for approvals and rejections; null refuses decisions. */
+  operator: Actor | null;
+}
+
+interface ProposeActionBody {
+  caseId: string;
+  agentId: string;
+  type: string;
+  target: JsonObject;
+  payload: JsonObject;
+  reason: string;
+  compensation?: JsonObject | null;
+}
+
+const PROPOSE_ACTION_BODY = {
+  type: 'object',
+  required: ['caseId', 'agentId', 'type', 'target', 'payload', 'reason'],
+  additionalProperties: false,
+  properties: {
+    caseId: UUID,
+    agentId: { type: 'string', pattern: ACTOR_ID_PATTERN_SOURCE },
+    type: { type: 'string', maxLength: 100, pattern: ACTION_TYPE_PATTERN_SOURCE },
+    target: { type: 'object' },
+    payload: { type: 'object' },
+    reason: { type: 'string', minLength: 1, maxLength: 4000 },
+    compensation: { type: ['object', 'null'] },
+  },
+} as const;
+
+interface ActionsQuerystring {
+  status?: ActionStatus;
+  caseId?: string;
+  limit: number;
+}
+
+const ACTIONS_QUERYSTRING = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    status: { type: 'string', enum: [...ACTION_STATUSES] },
+    caseId: UUID,
+    limit: { type: 'integer', minimum: 1, maximum: 1000, default: 200 },
+  },
+} as const;
+
+interface DecisionBody {
+  comment?: string;
+}
+
+const DECISION_SCHEMA = {
+  params: ID_PARAMS,
+  body: {
+    type: 'object',
+    additionalProperties: false,
+    properties: { comment: { type: 'string', maxLength: 4000 } },
+  },
+} as const;
+
+export const actionRoutes: FastifyPluginAsync<ActionRoutesOptions> = async (api, { services, operator }) => {
+  api.get<{ Querystring: ActionsQuerystring }>('/actions', { schema: { querystring: ACTIONS_QUERYSTRING } }, async (request) =>
+    services.actions.list(request.query),
+  );
+
+  api.post<{ Body: ProposeActionBody }>('/actions', { schema: { body: PROPOSE_ACTION_BODY } }, async (request, reply) => {
+    const action = await services.actions.propose(request.body);
+    return reply.code(201).send(action);
+  });
+
+  api.get<{ Params: IdParams }>('/actions/:id', { schema: { params: ID_PARAMS } }, async (request) =>
+    services.actions.get(request.params.id),
+  );
+
+  const decisionOptions = {
+    schema: DECISION_SCHEMA,
+    // The comment is optional, so a request without any body is fine.
+    preValidation: async (request: { body: unknown }) => {
+      request.body ??= {};
+    },
+  };
+
+  for (const [verb, approve] of [
+    ['approve', true],
+    ['reject', false],
+  ] as const) {
+    api.post<{ Params: IdParams; Body: DecisionBody }>(`/actions/:id/${verb}`, decisionOptions, async (request, reply) => {
+      if (!operator) {
+        return reply.code(403).send({ error: 'No operator is configured (TRIMTAB_OPERATOR), so nobody can be recorded as deciding.' });
+      }
+      return services.actions.decide(request.params.id, { approve, by: operator, comment: request.body.comment });
+    });
+  }
+};

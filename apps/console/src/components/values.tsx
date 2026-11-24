@@ -1,25 +1,6 @@
-import type { ActionStatus, Actor, JsonValue, RiskTier } from '@trimtab/core';
-import type { ReactNode } from 'react';
+import type { Actor, JsonValue } from '@trimtab/core';
 
-const TIER_LABELS: Record<RiskTier, string> = {
-  T0: 'Read',
-  T1: 'Internal',
-  T2: 'External',
-  T3: 'Critical',
-};
-
-export function TierBadge({ tier }: { tier: RiskTier | null }) {
-  if (!tier) return <span className="badge">unrated</span>;
-  return (
-    <span className={`badge tier tier-${tier.toLowerCase()}`} title={`${tier}: ${TIER_LABELS[tier]}`}>
-      {tier} · {TIER_LABELS[tier]}
-    </span>
-  );
-}
-
-export function StatusBadge({ status }: { status: ActionStatus }) {
-  return <span className={`badge status status-${status}`}>{status}</span>;
-}
+/** Small renderers for values that appear everywhere: actors, times, hashes, JSON. */
 
 export function ActorName({ actor }: { actor: Actor }) {
   return (
@@ -63,30 +44,4 @@ export function Hash({ value, length = 10 }: { value: string; length?: number })
 
 export function Json({ value }: { value: JsonValue }) {
   return <pre className="json">{JSON.stringify(value, null, 2)}</pre>;
-}
-
-export function Empty({ title, children }: { title: string; children?: ReactNode }) {
-  return (
-    <div className="empty">
-      <p className="empty-title">{title}</p>
-      {children && <p className="muted">{children}</p>}
-    </div>
-  );
-}
-
-export function ErrorNote({ error }: { error: Error }) {
-  return (
-    <div className="error-note" role="alert">
-      {error.message}
-    </div>
-  );
-}
-
-export function PageHeader({ title, children }: { title: string; children?: ReactNode }) {
-  return (
-    <header className="page-header">
-      <h1>{title}</h1>
-      {children && <div className="page-header-aside">{children}</div>}
-    </header>
-  );
 }

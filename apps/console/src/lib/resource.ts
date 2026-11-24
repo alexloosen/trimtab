@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 export interface Resource<T> {
   data: T | undefined;
@@ -44,42 +44,4 @@ export function useResource<T>(key: string, load: () => Promise<T>, pollMs?: num
 
   const reload = useCallback(() => setTick((n) => n + 1), []);
   return { data: state.data, error: state.error, loading: state.loadedKey !== key, reload };
-}
-
-/** A counter every view keys its data on; bumping it after a decision refreshes everything at once. */
-export const RefreshContext = createContext<{ version: number; bump: () => void }>({ version: 0, bump: () => {} });
-
-export function useRefresh() {
-  return useContext(RefreshContext);
-}
-
-export type Route =
-  | { name: 'inbox' }
-  | { name: 'cases' }
-  | { name: 'case'; id: string }
-  | { name: 'audit' }
-  | { name: 'policy' };
-
-export function parseRoute(hash: string): Route {
-  const parts = hash.replace(/^#\/?/, '').split('/').filter(Boolean);
-  switch (parts[0]) {
-    case 'cases':
-      return parts[1] ? { name: 'case', id: parts[1] } : { name: 'cases' };
-    case 'audit':
-      return { name: 'audit' };
-    case 'policy':
-      return { name: 'policy' };
-    default:
-      return { name: 'inbox' };
-  }
-}
-
-function subscribeToHash(onChange: () => void) {
-  window.addEventListener('hashchange', onChange);
-  return () => window.removeEventListener('hashchange', onChange);
-}
-
-export function useRoute(): Route {
-  const hash = useSyncExternalStore(subscribeToHash, () => window.location.hash);
-  return parseRoute(hash);
 }

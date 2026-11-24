@@ -17,8 +17,8 @@ The project may become a professional product. The repository should look like o
   - `packages/core`: domain types and pure logic, no I/O.
   - `packages/policy`: pure policy parsing and evaluation.
   - `packages/db`: persistence. SQL lives here and nowhere else.
-  - services (use cases such as "propose an action"): orchestrate core, policy and db.
-  - adapters (`apps/server` routes, CLI, MCP, `apps/console`): translate between the outside world and the services. No business rules here.
+  - services (`apps/server/src/services`, use cases such as "propose an action"): orchestrate core, policy and db.
+  - adapters (`apps/server/src/routes`, CLI, MCP, `apps/console`): translate between the outside world and the services. No business rules here.
 - **Design patterns where they make the code easier to read and change**, not by default. Patterns that fit this codebase: service layer for use cases, store/repository modules for persistence, strategy for connectors and policy sources, ports and adapters for external systems. Don't add an abstraction until there is a second use or a real seam to test against.
 - **Types are documentation.** Strict TypeScript, no `any`, no non-null assertions without a reason next to them. Model states as unions, not loose strings.
 - **Comments explain why**, not what. A comment that restates the code gets deleted; a decision that isn't obvious gets a comment or an ADR.

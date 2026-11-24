@@ -1,35 +1,17 @@
+import type { Actor } from '@trimtab/core';
 import { useCallback, useMemo, useState } from 'react';
 import { api } from './api.ts';
-import { RefreshContext, useResource, useRoute, type Route } from './hooks.ts';
-import { ActorName, Hash } from './ui.tsx';
-import { AuditView, CasesView, CaseView, InboxView, PolicyView } from './views.tsx';
+import { Shell } from './components/Shell.tsx';
+import { RefreshContext } from './lib/refresh.ts';
+import { useResource } from './lib/resource.ts';
+import { useRoute, type Route } from './lib/router.ts';
+import { AuditView } from './views/AuditView.tsx';
+import { CasesView } from './views/CasesView.tsx';
+import { CaseView } from './views/CaseView.tsx';
+import { InboxView } from './views/InboxView.tsx';
+import { PolicyView } from './views/PolicyView.tsx';
 
-function ChainBadge({ version }: { version: number }) {
-  const chain = useResource(`chain:${version}`, api.verify, 10000);
-  if (!chain.data) return <span className="chain-badge muted">Checking chain…</span>;
-  return chain.data.ok ? (
-    <a className="chain-badge ok" href="#/audit" title={`${chain.data.checked} entries verified; latest hash ${chain.data.lastHash}`}>
-      <span className="dot" aria-hidden="true" /> Chain intact · {chain.data.checked} entries · <Hash value={chain.data.lastHash} length={8} />
-    </a>
-  ) : (
-    <a className="chain-badge broken" href="#/audit">
-      <span className="dot" aria-hidden="true" /> Chain broken at #{chain.data.seq}
-    </a>
-  );
-}
-
-function NavLink({ href, active, label, count }: { href: string; active: boolean; label: string; count?: number }) {
-  return (
-    <a href={href} className={active ? 'nav-link active' : 'nav-link'} aria-current={active ? 'page' : undefined}>
-      <span>{label}</span>
-      {count !== undefined && count > 0 && <span className="count">{count}</span>}
-    </a>
-  );
-}
-
-function Page({ route }: { route: Route }) {
-  const me = useResource('me', api.me);
-  const operator = me.data?.operator ?? null;
+function Page({ route, operator }: { route: Route; operator: Actor | null }) {
   switch (route.name) {
     case 'inbox':
       return <InboxView operator={operator} />;
@@ -55,44 +37,15 @@ export function App() {
 
   return (
     <RefreshContext.Provider value={refresh}>
-      <div className="shell">
-        <aside className="sidebar">
-          <a className="brand" href="#/">
-            <span className="brand-mark" aria-hidden="true" />
-            Trimtab
-          </a>
-          <nav className="nav">
-            <NavLink href="#/" label="Inbox" active={route.name === 'inbox'} count={queue.data?.length} />
-            <NavLink href="#/cases" label="Cases" active={route.name === 'cases' || route.name === 'case'} />
-            <NavLink href="#/audit" label="Audit log" active={route.name === 'audit'} />
-            <NavLink href="#/policy" label="Policy" active={route.name === 'policy'} />
-          </nav>
-          <div className="sidebar-foot muted small">
-            {me.data &&
-              (me.data.operator ? (
-                <>
-                  Operator <ActorName actor={me.data.operator} />
-                </>
-              ) : (
-                'No operator configured'
-              ))}
+      <Shell route={route} version={version} queuedCount={queue.data?.length} operator={me.data?.operator}>
+        {apiDown ? (
+          <div className="error-note" role="alert">
+            The API is not reachable. Start it with <code>npm run dev</code> and make sure Postgres runs (<code>npm run db:up</code>).
           </div>
-        </aside>
-        <div className="main">
-          <div className="topbar">
-            <ChainBadge version={version} />
-          </div>
-          <main className="content">
-            {apiDown ? (
-              <div className="error-note" role="alert">
-                The API is not reachable. Start it with <code>npm run dev</code> and make sure Postgres runs (<code>npm run db:up</code>).
-              </div>
-            ) : (
-              <Page route={route} />
-            )}
-          </main>
-        </div>
-      </div>
+        ) : (
+          <Page route={route} operator={me.data?.operator ?? null} />
+        )}
+      </Shell>
     </RefreshContext.Provider>
   );
 }

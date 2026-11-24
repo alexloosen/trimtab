@@ -1,8 +1,9 @@
 import type { Action, Actor, JsonObject } from '@trimtab/core';
 import { useState } from 'react';
-import { api } from './api.ts';
-import { useRefresh } from './hooks.ts';
-import { ActorName, Json, StatusBadge, TierBadge, Time } from './ui.tsx';
+import { api } from '../api.ts';
+import { useRefresh } from '../lib/refresh.ts';
+import { StatusBadge, TierBadge } from './badges.tsx';
+import { ActorName, Json, Time } from './values.tsx';
 
 function text(value: unknown): string | null {
   return typeof value === 'string' && value !== '' ? value : null;

@@ -8,6 +8,7 @@ import type { FastifyInstance } from 'fastify';
 import { buildApp } from '../src/app.ts';
 import { loadConfig, loadPolicy } from '../src/config.ts';
 import { seedDemo } from '../src/demo.ts';
+import { createServices } from '../src/services/index.ts';
 
 // Needs Postgres: `npm run db:up` (uses the trimtab_test database, see .env.example).
 const OPERATOR = { type: 'human', id: 'test-operator' } as const;
@@ -272,7 +273,7 @@ test('parallel proposals still form one unbroken chain', async () => {
 });
 
 test('the demo seed fills the inbox and keeps the chain intact', async () => {
-  const result = await seedDemo(pool, policy);
+  const result = await seedDemo(createServices(pool, policy));
   assert.deepEqual(result, { cases: 3, actions: 10, queued: 4 });
   const inbox = (await app.inject({ method: 'GET', url: '/api/actions?status=queued' })).json<Action[]>();
   assert.deepEqual(inbox.map((a) => a.type).sort(), ['crm.contact.update', 'deploy.production', 'mail.send', 'pr.merge']);

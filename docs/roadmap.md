@@ -35,7 +35,7 @@ Simplifications, to be replaced in phase 1b:
 
 Work packages, in this order (each ends with green CI and updated docs):
 
-1. **Groundwork for handover.** Introduce the service layer (`ActionService`: propose, decide, execute) so REST, MCP, CLI and demo share one path. Split `app.ts` into route modules and the console's `views.tsx` into one file per view. No behavior change; the existing tests must pass unchanged.
+1. ✅ **Groundwork for handover.** Introduce the service layer (`ActionService`: propose, decide, execute) so REST, MCP, CLI and demo share one path. Split `app.ts` into route modules and the console's `views.tsx` into one file per view. No behavior change; the existing tests must pass unchanged.
 2. **Agent identities** ([ADR 0004](decisions/0004-identities-and-authentication.md)). `agents` table, `trimtab agent add|list|pause|rotate`, bearer tokens stored as hashes. `POST /api/actions` takes the agent from the token; the `agentId` field goes away. Paused agents are refused. Console page listing agents and their status.
 3. **Human accounts and roles** ([ADR 0004](decisions/0004-identities-and-authentication.md)). `users` and `sessions` tables, `trimtab user add`, login page, `admin` / `approver` / `auditor` per route, audited logins. `TRIMTAB_OPERATOR` is removed.
 4. **Executor and outbox** ([ADR 0006](decisions/0006-execution-and-outbox-connector.md)). Connector interface and catalog with input schemas per action type, executor loop, `executing` / `executed` / `failed` with results, simulated outbox connector, outbox page in the console. Proposals are validated against the catalog's schema.

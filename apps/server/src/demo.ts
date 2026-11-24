@@ -1,6 +1,5 @@
 import type { JsonObject } from '@trimtab/core';
-import { openCase, proposeAction, type Pool } from '@trimtab/db';
-import { evaluate, type Policy } from '@trimtab/policy';
+import type { Services } from './services/index.ts';
 
 interface DemoAction {
   agentId: string;
@@ -122,14 +121,13 @@ export interface SeedResult {
 }
 
 /** Plays the demo cases through the policy, as the agents would. Adds new cases on every run. */
-export async function seedDemo(pool: Pool, policy: Policy): Promise<SeedResult> {
+export async function seedDemo({ cases, actions }: Pick<Services, 'cases' | 'actions'>): Promise<SeedResult> {
   const result: SeedResult = { cases: 0, actions: 0, queued: 0 };
   for (const demo of DEMO_CASES) {
-    const opened = await openCase(pool, { title: demo.title, source: demo.source, openedBy: { type: 'system', id: 'demo-seed' } });
+    const opened = await cases.open({ title: demo.title, source: demo.source, openedBy: { type: 'system', id: 'demo-seed' } });
     result.cases += 1;
     for (const action of demo.actions) {
-      const input = { ...action, caseId: opened.id };
-      const created = await proposeAction(pool, input, evaluate(policy, input));
+      const created = await actions.propose({ ...action, caseId: opened.id });
       result.actions += 1;
       if (created.status === 'queued') result.queued += 1;
     }

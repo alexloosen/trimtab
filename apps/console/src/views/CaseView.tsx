@@ -1,0 +1,91 @@
+import type { Actor } from '@trimtab/core';
+import { api } from '../api.ts';
+import { ActionCard } from '../components/ActionCard.tsx';
+import { StatusBadge, TierBadge } from '../components/badges.tsx';
+import { ErrorNote, PageHeader } from '../components/page.tsx';
+import { Timeline } from '../components/Timeline.tsx';
+import { ActorName, Time } from '../components/values.tsx';
+import { useRefresh } from '../lib/refresh.ts';
+import { useResource } from '../lib/resource.ts';
+
+/** One case: what waits for a decision, all its actions, and its history from the audit log. */
+export function CaseView({ id, operator }: { id: string; operator: Actor | null }) {
+  const { version } = useRefresh();
+  const detail = useResource(`case:${id}:${version}`, () => api.case(id));
+  const actions = useResource(`case-actions:${id}:${version}`, () => api.caseActions(id), 5000);
+  const audit = useResource(`case-audit:${id}:${version}`, () => api.audit({ caseId: id, limit: 1000 }), 5000);
+
+  if (detail.error) return <ErrorNote error={detail.error} />;
+  if (!detail.data) return <p className="muted">Loading…</p>;
+
+  const byId = new Map((actions.data ?? []).map((a) => [a.id, a]));
+  const queued = (actions.data ?? []).filter((a) => a.status === 'queued');
+
+  return (
+    <>
+      <p className="breadcrumb">
+        <a href="#/cases">Cases</a> /
+      </p>
+      <PageHeader title={detail.data.title}>
+        <span className="muted">
+          {detail.data.source ?? 'no source'} · opened <Time iso={detail.data.createdAt} />
+        </span>
+      </PageHeader>
+
+      {queued.length > 0 && (
+        <section className="section">
+          <h2>Waiting for a decision</h2>
+          <div className="stack">
+            {queued.map((action) => (
+              <ActionCard key={action.id} action={action} operator={operator} />
+            ))}
+          </div>
+        </section>
+      )}
+
+      <section className="section">
+        <h2>Actions</h2>
+        {actions.data?.length === 0 && <p className="muted">No actions yet.</p>}
+        {actions.data && actions.data.length > 0 && (
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>Action</th>
+                  <th>Agent</th>
+                  <th>Tier</th>
+                  <th>Status</th>
+                  <th>Decided by</th>
+                </tr>
+              </thead>
+              <tbody>
+                {actions.data.map((a) => (
+                  <tr key={a.id}>
+                    <td>
+                      <code>{a.type}</code>
+                    </td>
+                    <td>{a.agentId}</td>
+                    <td>
+                      <TierBadge tier={a.riskTier} />
+                    </td>
+                    <td>
+                      <StatusBadge status={a.status} />
+                    </td>
+                    <td>{a.decision ? <ActorName actor={a.decision.by} /> : <span className="muted">—</span>}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
+      <section className="section">
+        <h2>Timeline</h2>
+        <p className="muted small">Straight from the audit log: who did what, under which policy version.</p>
+        {audit.error && <ErrorNote error={audit.error} />}
+        {audit.data && <Timeline entries={audit.data.entries} actions={byId} />}
+      </section>
+    </>
+  );
+}

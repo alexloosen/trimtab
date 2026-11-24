@@ -51,17 +51,24 @@ Target architecture. What exists today is listed in the [roadmap](roadmap.md).
 Existing parts are marked with ✅.
 
 ```
-apps/console     ✅ Web console: inbox, cases, audit, policy; later incidents
-apps/server      ✅ API, CLI, demo seed; later gateway, pipeline engine, scheduler
-packages/core    ✅ Domain model: Action, Case, Audit, risk tiers
-packages/db      ✅ Postgres: migrations, audit store, cases and actions
-packages/policy  ✅ Policy parser and evaluator; later capabilities and budgets
-packages/mcp        MCP server that offers gateway tools to agents
+apps/console     ✅ Web console
+  src/lib            data loading, refresh, hash routing
+  src/components     shell, action card, timeline, badges, value renderers
+  src/views          one file per page: inbox, cases, case, audit, policy
+apps/server      ✅ Server process and CLI
+  src/services       use cases: CaseService, ActionService, AuditService
+  src/routes         REST adapter: one Fastify plugin per area, shared schemas, error mapping
+  src/app.ts         wires services to the adapters
+packages/core    ✅ Domain model: Action, Case, Audit, risk tiers (pure)
+packages/db      ✅ Postgres: migrations, audit store, cases and actions (all SQL)
+packages/policy  ✅ Policy parser and evaluator (pure); later capabilities and budgets
 packages/connectors mail, github, gitlab, jira, clickup, n8n
 packages/runner     Agent runner (Agent SDK, Claude Code headless)
 pipelines/          Pipeline definitions (e.g. customer-request.yaml)
-policies/           Policy sets per tenant
+policies/        ✅ Policy files
 ```
+
+A request flows in one direction: route (validates input, determines the actor) → service (applies the policy, orchestrates) → store (SQL and the audit entry, in one transaction). The MCP server (phase 1b) is another adapter next to the routes, in `apps/server/src/mcp`, calling the same services.
 
 ## Open design decisions
 

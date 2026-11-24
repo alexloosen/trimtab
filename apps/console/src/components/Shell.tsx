@@ -1,0 +1,73 @@
+import type { Actor } from '@trimtab/core';
+import type { ReactNode } from 'react';
+import { api } from '../api.ts';
+import { useResource } from '../lib/resource.ts';
+import type { Route } from '../lib/router.ts';
+import { ActorName, Hash } from './values.tsx';
+
+function ChainBadge({ version }: { version: number }) {
+  const chain = useResource(`chain:${version}`, api.verify, 10000);
+  if (!chain.data) return <span className="chain-badge muted">Checking chain…</span>;
+  return chain.data.ok ? (
+    <a className="chain-badge ok" href="#/audit" title={`${chain.data.checked} entries verified; latest hash ${chain.data.lastHash}`}>
+      <span className="dot" aria-hidden="true" /> Chain intact · {chain.data.checked} entries · <Hash value={chain.data.lastHash} length={8} />
+    </a>
+  ) : (
+    <a className="chain-badge broken" href="#/audit">
+      <span className="dot" aria-hidden="true" /> Chain broken at #{chain.data.seq}
+    </a>
+  );
+}
+
+function NavLink({ href, active, label, count }: { href: string; active: boolean; label: string; count?: number }) {
+  return (
+    <a href={href} className={active ? 'nav-link active' : 'nav-link'} aria-current={active ? 'page' : undefined}>
+      <span>{label}</span>
+      {count !== undefined && count > 0 && <span className="count">{count}</span>}
+    </a>
+  );
+}
+
+export interface ShellProps {
+  route: Route;
+  /** Bumped after every change; reloads the chain status. */
+  version: number;
+  queuedCount: number | undefined;
+  /** undefined while loading, null when no operator is configured. */
+  operator: Actor | null | undefined;
+  children: ReactNode;
+}
+
+/** The frame around every page: sidebar navigation, chain status, content. */
+export function Shell({ route, version, queuedCount, operator, children }: ShellProps) {
+  return (
+    <div className="shell">
+      <aside className="sidebar">
+        <a className="brand" href="#/">
+          <span className="brand-mark" aria-hidden="true" />
+          Trimtab
+        </a>
+        <nav className="nav">
+          <NavLink href="#/" label="Inbox" active={route.name === 'inbox'} count={queuedCount} />
+          <NavLink href="#/cases" label="Cases" active={route.name === 'cases' || route.name === 'case'} />
+          <NavLink href="#/audit" label="Audit log" active={route.name === 'audit'} />
+          <NavLink href="#/policy" label="Policy" active={route.name === 'policy'} />
+        </nav>
+        <div className="sidebar-foot muted small">
+          {operator === null && 'No operator configured'}
+          {operator && (
+            <>
+              Operator <ActorName actor={operator} />
+            </>
+          )}
+        </div>
+      </aside>
+      <div className="main">
+        <div className="topbar">
+          <ChainBadge version={version} />
+        </div>
+        <main className="content">{children}</main>
+      </div>
+    </div>
+  );
+}

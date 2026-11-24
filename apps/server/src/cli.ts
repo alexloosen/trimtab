@@ -2,6 +2,7 @@
 import { createPool, migrate, verifyAudit, type Pool } from '@trimtab/db';
 import { loadConfig, loadPolicy } from './config.ts';
 import { seedDemo } from './demo.ts';
+import { createServices } from './services/index.ts';
 
 const USAGE = `Usage: trimtab <command>
 
@@ -28,7 +29,7 @@ const COMMANDS: Record<string, (pool: Pool) => Promise<number>> = {
   },
   'demo seed': async (pool) => {
     const policy = await loadPolicy(loadConfig().policyFile);
-    const result = await seedDemo(pool, policy);
+    const result = await seedDemo(createServices(pool, policy));
     console.log(`Added ${result.cases} cases with ${result.actions} actions under ${policy.version}; ${result.queued} wait for approval.`);
     return 0;
   },

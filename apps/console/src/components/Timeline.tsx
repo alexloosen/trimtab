@@ -1,0 +1,54 @@
+import type { Action, AuditEntry } from '@trimtab/core';
+import { ActorName, Hash, Time } from './values.tsx';
+
+/** One sentence per audit entry, e.g. "policy-engine rated mail.send T2 → queue". */
+export function describeEntry(entry: AuditEntry, actions: Map<string, Action>): string {
+  const action = entry.subject.type === 'action' ? actions.get(entry.subject.id) : undefined;
+  const type = action?.type ?? (typeof entry.payload.type === 'string' ? entry.payload.type : 'an action');
+  switch (entry.eventType) {
+    case 'case.opened':
+      return `opened the case “${String(entry.payload.title)}”`;
+    case 'action.proposed':
+      return `proposed ${type}`;
+    case 'action.evaluated':
+      return `rated ${type} ${String(entry.payload.tier)} → ${String(entry.payload.decision)}`;
+    case 'action.approved':
+      return `approved ${type}`;
+    case 'action.rejected':
+      return `rejected ${type}`;
+    default:
+      return entry.eventType;
+  }
+}
+
+/** A case's history straight from the audit log, oldest first. */
+export function Timeline({ entries, actions }: { entries: AuditEntry[]; actions: Map<string, Action> }) {
+  return (
+    <ol className="timeline">
+      {entries.map((entry) => (
+        <li key={entry.seq} className={`timeline-item event-${entry.eventType.replace('.', '-')}`}>
+          <span className="timeline-dot" aria-hidden="true" />
+          <div className="timeline-body">
+            <p>
+              <ActorName actor={entry.actor} /> {describeEntry(entry, actions)}
+              {entry.eventType === 'action.evaluated' && typeof entry.payload.reason === 'string' && (
+                <span className="muted"> — {entry.payload.reason}</span>
+              )}
+              {typeof entry.payload.comment === 'string' && <span className="muted"> — “{entry.payload.comment}”</span>}
+            </p>
+            <p className="muted small">
+              <Time iso={entry.occurredAt} /> · #{entry.seq}
+              {entry.policyVersion && (
+                <>
+                  {' '}
+                  · <code>{entry.policyVersion}</code>
+                </>
+              )}{' '}
+              · <Hash value={entry.hash} />
+            </p>
+          </div>
+        </li>
+      ))}
+    </ol>
+  );
+}

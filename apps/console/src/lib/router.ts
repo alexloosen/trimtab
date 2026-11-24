@@ -1,0 +1,33 @@
+import { useSyncExternalStore } from 'react';
+
+/** Hash-based routes, so the built console works as static files without server-side fallbacks. */
+export type Route =
+  | { name: 'inbox' }
+  | { name: 'cases' }
+  | { name: 'case'; id: string }
+  | { name: 'audit' }
+  | { name: 'policy' };
+
+export function parseRoute(hash: string): Route {
+  const parts = hash.replace(/^#\/?/, '').split('/').filter(Boolean);
+  switch (parts[0]) {
+    case 'cases':
+      return parts[1] ? { name: 'case', id: parts[1] } : { name: 'cases' };
+    case 'audit':
+      return { name: 'audit' };
+    case 'policy':
+      return { name: 'policy' };
+    default:
+      return { name: 'inbox' };
+  }
+}
+
+function subscribeToHash(onChange: () => void) {
+  window.addEventListener('hashchange', onChange);
+  return () => window.removeEventListener('hashchange', onChange);
+}
+
+export function useRoute(): Route {
+  const hash = useSyncExternalStore(subscribeToHash, () => window.location.hash);
+  return parseRoute(hash);
+}
