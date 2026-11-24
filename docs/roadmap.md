@@ -84,11 +84,21 @@ Work packages, in this order (each ends with green CI and updated docs):
 **Phase 2 done ✅ (2026-11-24).** All eight work packages are done and tested. The done criterion was met in a recorded run with Claude Code 2.1.314 against the real demo repository: a customer mail opened TT-1; the pipeline started intake (ticket), clarifier (questions to the customer, approved by replying to the notification mail), clarifier again on the customer's answer, planner (specification), implementer (commit, push and draft pull request from its own worktree), reviewer (review comment) and release (merge proposal), without anyone starting a run. An admin approved the merge in the console after reading the diff and the repository's green CI; Trimtab marked the draft ready and merged it, the watcher saw the merge, and intake drafted the report to the customer, which the admin edited and approved. The case page showed the conversation, eight runs with their rules, the pull request with its review and merge, every action with its decision, the edit and the timeline; `trimtab audit verify` reported 88 entries intact and matching both anchors. Eight runs, 59 turns, 0.86 USD. An earlier attempt of the same run had found the gaps listed under work package 8; it was reset and repeated after the fixes.
 
 ## Phase 3 – Damage control
-- Compensations for all T1 actions and rollback per case.
-- Kill switch per agent, per pipeline and global, in the console and via CLI.
-- Rate limits, circuit breaker and simple anomaly rules.
-- Hard budget limits (cost per run, per day and per pipeline).
-- **Done when:** a deliberately broken agent that drafts mails in a loop is stopped automatically and an incident is opened.
+
+**Goal:** when an agent goes wrong, the damage stays small and is undone where possible: people can stop any scope at once, Trimtab stops abnormal behavior on its own and says so, no budget can be outrun, and reversible actions are actually reversed.
+
+**Done when:** a deliberately broken agent that drafts mails in a loop is stopped automatically (its run ends, its held actions don't execute), an incident is opened that shows what happened, and after resolving it a person rolls the case back: the drafts are deleted, and what can't be undone is listed. The audit log verifies intact.
+
+No new prerequisites: everything runs against the demo setup of phase 2.
+
+Work packages, in this order (each ends with green CI and updated docs):
+
+1. **Kill switches** ([ADR 0014](decisions/0014-kill-switches.md)). Pausing an agent also stops its runs and holds its approved actions; the pipeline as a whole can be paused; a global halt stops all runs and execution and queues what the policy would allow. Switch state in the database, a reason with every switch, a banner in the console, `trimtab halt` / `resume` in the CLI.
+2. **Incidents** (minimal, [ADR 0015](decisions/0015-circuit-breakers-and-incidents.md)). An incident record with trigger, agent, cases, matching actions, the switch it flipped and a status; opened by hand or by a breaker. Console: an incidents page with a count in the navigation, resolving with a note and resuming what was paused. The postmortem flow is phase 4.
+3. **Circuit breakers** ([ADR 0015](decisions/0015-circuit-breakers-and-incidents.md)). `breakers:` in the policy with `repeat`, `rejections`, `failures` and `cost` conditions, watched from the audit log; `repeat` checked inside the proposal's transaction so the tripping action is held. A trip flips the named switch and opens an incident. `trimtab policy check` validates the rules.
+4. **Hard budgets** ([ADR 0016](decisions/0016-hard-budgets.md)). Action budgets counted in the proposal's transaction under a per-agent lock; cost budgets (`usd`) per agent and per period, checked before a run starts and passed on as Claude Code's limit; a pipeline's daily cost limit that pauses it and opens an incident.
+5. **Compensations and rollback** ([ADR 0017](decisions/0017-compensations-and-rollback.md)). `compensate()` for the GitHub, mail and outbox connectors from what the execution recorded; undo as `<type>.undo` actions through the policy; rollback per case from the case page; T1 requires a compensation. The agent's `compensation` field becomes a suggestion.
+6. **End to end.** A broken role in the demo that drafts the same mail in a loop; the recorded run meeting the done criterion; the guide extended by a "when things go wrong" part.
 
 ## Phase 4 – Incidents and trust ramp
 - Incident flow with a postmortem template and a proposed policy change.
