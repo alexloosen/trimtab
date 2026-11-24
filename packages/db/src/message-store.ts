@@ -174,8 +174,11 @@ export async function recordOutgoingMessage(pool: Pool, caseId: string, message:
   });
 }
 
-/** A case's conversation, oldest first. */
+/**
+ * A case's conversation, oldest first. Date headers only have second precision, so mails from the
+ * same second are ordered by when Trimtab stored them.
+ */
 export async function listMessages(pool: Pool, caseId: string): Promise<Message[]> {
-  const result = await pool.query<MessageRow>('SELECT * FROM messages WHERE case_id = $1 ORDER BY sent_at, id', [caseId]);
+  const result = await pool.query<MessageRow>('SELECT * FROM messages WHERE case_id = $1 ORDER BY sent_at, created_at, id', [caseId]);
   return result.rows.map(toMessage);
 }

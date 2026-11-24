@@ -92,6 +92,19 @@ test('the conversation is readable over the API by everyone logged in, oldest fi
   assert.equal((await api.inject({ method: 'GET', url: '/api/cases/00000000-0000-4000-8000-000000000000/messages' }, 'auditor')).statusCode, 404);
 });
 
+test('mails sent in the same second stay in the order they arrived', async () => {
+  const sameSecond = new Date('2026-11-24T10:00:00Z');
+  const first = (await context.services.messages.receive(mail({ sentAt: sameSecond, text: 'First' })))!;
+  for (const text of ['Second', 'Third', 'Fourth']) {
+    await context.services.messages.receive(mail({ inReplyTo: first.message.messageId, sentAt: sameSecond, text }));
+  }
+  const messages = await context.services.messages.ofCase(first.case.id);
+  assert.deepEqual(
+    messages.map((m) => m.text),
+    ['First', 'Second', 'Third', 'Fourth'],
+  );
+});
+
 test('raw mail is parsed into what Trimtab stores', async () => {
   const raw = Buffer.from(
     [
