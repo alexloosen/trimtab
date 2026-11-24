@@ -176,13 +176,15 @@ function ExecutionNote({ action }: { action: Action }) {
       </p>
     );
   }
-  const outbox = typeof execution.result?.outbox === 'string' ? execution.result.outbox : null;
+  const summary = typeof execution.result?.summary === 'string' ? execution.result.summary : null;
+  const simulated = execution.result?.simulated === true;
   return (
     <p className="execution done small">
       Executed {execution.finishedAt && <Time iso={execution.finishedAt} />}
-      {outbox && (
+      {summary && (
         <>
-          : <a href="#/outbox">{outbox}</a>
+          : {simulated ? <a href="#/outbox">{summary}</a> : summary}
+          {simulated && <span className="muted"> (simulated)</span>}
         </>
       )}
       {execution.attempts > 1 && <span className="muted"> (after {execution.attempts} attempts)</span>}

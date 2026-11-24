@@ -104,7 +104,7 @@ test('actions the policy allows report their result in the same call when the ex
       target: { board: 'fitness-app' },
       payload: { title: 'Export workouts as CSV' },
     });
-    assert.equal(created.text, `Executed: Ticket on fitness-app: Export workouts as CSV (action ${(created.structuredContent as { id: string }).id}).`);
+    assert.equal(created.text, `Executed: Ticket on fitness-app: Export workouts as CSV (simulated: nothing left Trimtab) (action ${(created.structuredContent as { id: string }).id}).`);
     await client.close();
   } finally {
     await app.close();

@@ -131,6 +131,49 @@ export async function receiveMessage(pool: Pool, message: IncomingMessage, by: A
   });
 }
 
+/**
+ * Files a mail Trimtab sent into its case's conversation, audited as `message.sent` (body hashed,
+ * like incoming mail). Idempotent per Message-ID, so a retried execution doesn't file it twice.
+ */
+export async function recordOutgoingMessage(pool: Pool, caseId: string, message: IncomingMessage, by: Actor): Promise<void> {
+  await withTransaction(pool, async (client) => {
+    const inserted = await client.query<MessageRow>(
+      `INSERT INTO messages (id, case_id, direction, message_id, in_reply_to, "references", from_address, from_name,
+                             to_addresses, subject, text_body, sent_at)
+       VALUES ($1, $2, 'out', $3, $4, $5, $6, $7, $8, $9, $10, $11)
+       ON CONFLICT (message_id) DO NOTHING
+       RETURNING *`,
+      [
+        randomUUID(),
+        caseId,
+        message.messageId,
+        message.inReplyTo,
+        message.references,
+        message.from.address,
+        message.from.name,
+        message.to,
+        message.subject,
+        message.text,
+        message.sentAt,
+      ],
+    );
+    const row = inserted.rows[0];
+    if (!row) return;
+    await appendAudit(client, {
+      actor: by,
+      eventType: 'message.sent',
+      subject: { type: 'message', id: row.id },
+      caseId,
+      payload: {
+        to: message.to,
+        subject: message.subject,
+        messageId: message.messageId,
+        bodySha256: createHash('sha256').update(message.text, 'utf8').digest('hex'),
+      },
+    });
+  });
+}
+
 /** A case's conversation, oldest first. */
 export async function listMessages(pool: Pool, caseId: string): Promise<Message[]> {
   const result = await pool.query<MessageRow>('SELECT * FROM messages WHERE case_id = $1 ORDER BY sent_at, id', [caseId]);

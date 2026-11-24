@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { parsePolicy, type Policy } from '@trimtab/policy';
+import type { SmtpSettings } from '@trimtab/connectors';
 import type { ImapSettings } from './mail/imap-watcher.ts';
 
 const REPO_ROOT = fileURLToPath(new URL('../../../', import.meta.url));
@@ -21,6 +22,33 @@ export interface Config {
   /** The mailbox customer mail arrives in; null leaves inbound mail off. */
   imap: ImapSettings | null;
   mailPollSeconds: number;
+  /** Outgoing mail; null keeps mail.send and mail.draft simulated in the outbox. */
+  smtp: SmtpSettings | null;
+  /** Sender of outgoing mail, e.g. "Support <support@example.com>". */
+  mailFrom: { address: string; name?: string } | null;
+  /** IMAP folder for mail.draft (needs inbound mail configured). */
+  draftsMailbox: string;
+}
+
+function smtpFrom(env: NodeJS.ProcessEnv): SmtpSettings | null {
+  if (!env.TRIMTAB_SMTP_HOST || env.TRIMTAB_SIMULATE_MAIL === 'true') return null;
+  const secure = env.TRIMTAB_SMTP_SECURE === 'true';
+  return {
+    host: env.TRIMTAB_SMTP_HOST,
+    port: positiveNumber('TRIMTAB_SMTP_PORT', env.TRIMTAB_SMTP_PORT, secure ? 465 : 587),
+    secure,
+    user: env.TRIMTAB_SMTP_USER || undefined,
+    password: env.TRIMTAB_SMTP_PASSWORD || undefined,
+  };
+}
+
+/** `Support <support@example.com>` or `support@example.com`. */
+function parseAddress(value: string | undefined): { address: string; name?: string } | null {
+  if (!value) return null;
+  const match = /^\s*(.*?)\s*<([^<>\s]+@[^<>\s]+)>\s*$/.exec(value);
+  if (match) return match[1] ? { name: match[1], address: match[2]! } : { address: match[2]! };
+  if (/^[^@\s]+@[^@\s]+$/.test(value.trim())) return { address: value.trim() };
+  throw new Error(`TRIMTAB_MAIL_FROM must be an address like "Support <support@example.com>", got "${value}"`);
 }
 
 function imapFrom(env: NodeJS.ProcessEnv): ImapSettings | null {
@@ -63,7 +91,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     anchorMinutes: positiveNumber('TRIMTAB_ANCHOR_MINUTES', env.TRIMTAB_ANCHOR_MINUTES, 15),
     imap: imapFrom(env),
     mailPollSeconds: positiveNumber('TRIMTAB_MAIL_POLL_SECONDS', env.TRIMTAB_MAIL_POLL_SECONDS, 60),
+    ...outgoingMail(env),
   };
+}
+
+function outgoingMail(env: NodeJS.ProcessEnv): Pick<Config, 'smtp' | 'mailFrom' | 'draftsMailbox'> {
+  const smtp = smtpFrom(env);
+  const mailFrom = parseAddress(env.TRIMTAB_MAIL_FROM);
+  if (smtp && !mailFrom) throw new Error('TRIMTAB_SMTP_HOST is set, so TRIMTAB_MAIL_FROM must be set too');
+  return { smtp, mailFrom, draftsMailbox: env.TRIMTAB_IMAP_DRAFTS_MAILBOX ?? 'Drafts' };
 }
 
 export async function loadPolicy(file: string): Promise<Policy> {

@@ -1,6 +1,16 @@
-import type { Action, OutboxEntry } from '@trimtab/core';
-import type { ConnectorCatalog } from '@trimtab/connectors';
-import { claimNextAction, completeAction, failAction, listOutbox, recordOutboxEntry, type Pool } from '@trimtab/db';
+import { caseReference, EXECUTOR, type Action, type OutboxEntry } from '@trimtab/core';
+import type { ConnectorCatalog, ExecutionContext } from '@trimtab/connectors';
+import {
+  claimNextAction,
+  completeAction,
+  failAction,
+  getCase,
+  listMessages,
+  listOutbox,
+  recordOutboxEntry,
+  recordOutgoingMessage,
+  type Pool,
+} from '@trimtab/db';
 
 export interface ExecutionOptions {
   /** How often to look for approved actions, on top of being kicked after every approval. */
@@ -41,13 +51,26 @@ export class ExecutionService {
     if (!action) return null;
     try {
       const connector = this.#catalog.connectorFor(action.type);
-      const result = await connector.execute(action, {
-        recordInOutbox: (summary) => recordOutboxEntry(this.#pool, action, connector.id, summary),
-      });
+      const result = await connector.execute(action, await this.#contextFor(action, connector.id));
       return await completeAction(this.#pool, action.id, result);
     } catch (error) {
       return failAction(this.#pool, action.id, error instanceof Error ? error.message : String(error));
     }
+  }
+
+  /** What a connector may use: the case, its conversation, and places to record what it did. */
+  async #contextFor(action: Action, connectorId: string): Promise<ExecutionContext> {
+    const pool = this.#pool;
+    const caseOfAction = await getCase(pool, action.caseId);
+    return {
+      case: {
+        id: caseOfAction.id,
+        reference: caseReference(caseOfAction.number),
+        messages: () => listMessages(pool, caseOfAction.id),
+      },
+      recordInOutbox: (summary) => recordOutboxEntry(pool, action, connectorId, summary),
+      recordSentMessage: (message) => recordOutgoingMessage(pool, caseOfAction.id, message, EXECUTOR),
+    };
   }
 
   /** Executes due actions until none is left. Returns how many it executed. */

@@ -10,6 +10,8 @@ export function describeEntry(entry: AuditEntry, actions: Map<string, Action>): 
       return `opened the case “${String(entry.payload.title)}”`;
     case 'message.received':
       return `received a mail from ${String(entry.payload.from)}: “${String(entry.payload.subject)}”`;
+    case 'message.sent':
+      return `sent a mail to ${(entry.payload.to as string[] | undefined)?.join(', ') ?? 'unknown'}: “${String(entry.payload.subject)}”`;
     case 'action.proposed':
       return `proposed ${type}`;
     case 'action.evaluated':
@@ -21,9 +23,9 @@ export function describeEntry(entry: AuditEntry, actions: Map<string, Action>): 
     case 'action.executing':
       return entry.payload.retry === true ? `retried ${type} (attempt ${String(entry.payload.attempt)})` : `started ${type}`;
     case 'action.executed': {
-      const result = entry.payload.result as { outbox?: unknown; note?: unknown } | null;
-      const what = typeof result?.outbox === 'string' ? result.outbox : typeof result?.note === 'string' ? result.note : 'done';
-      return `executed ${type}: ${what}`;
+      const result = entry.payload.result as { summary?: unknown; simulated?: unknown } | null;
+      const what = typeof result?.summary === 'string' ? result.summary : 'done';
+      return `executed ${type}: ${what}${result?.simulated === true ? ' (simulated)' : ''}`;
     }
     case 'action.failed':
       return `could not execute ${type}: ${String(entry.payload.error)}`;

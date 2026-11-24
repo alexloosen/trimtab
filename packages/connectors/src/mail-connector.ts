@@ -1,0 +1,144 @@
+import type { Action, Message } from '@trimtab/core';
+import { ImapFlow } from 'imapflow';
+import nodemailer, { type Transporter } from 'nodemailer';
+import MailComposer from 'nodemailer/lib/mail-composer/index.js';
+import { actionType } from './action-types.ts';
+import type { ActionTypeSpec, Connector, ConnectorResult, ExecutionContext, SentMessage } from './connector.ts';
+
+export interface SmtpSettings {
+  host: string;
+  port: number;
+  /** TLS from the start (port 465). False for plain or STARTTLS. */
+  secure: boolean;
+  /** Without user, no authentication (local test servers). */
+  user?: string;
+  password?: string;
+}
+
+export interface ImapDraftSettings {
+  host: string;
+  port: number;
+  secure: boolean;
+  user: string;
+  password: string;
+  /** Where drafts are saved; created if missing. */
+  mailbox: string;
+}
+
+export interface MailConnectorSettings {
+  smtp: SmtpSettings;
+  from: { address: string; name?: string };
+  /** Enables mail.draft: drafts are saved in this IMAP folder for a person to send. */
+  drafts?: ImapDraftSettings;
+}
+
+const CASE_REFERENCE = /\[TT-\d+\]/i;
+const MAX_REFERENCES = 20;
+
+const bracket = (id: string) => `<${id}>`;
+const unbracket = (id: string) => id.trim().replace(/^<|>$/g, '');
+
+/** How a mail fits into the case's conversation. */
+interface Threading {
+  inReplyTo: string | null;
+  references: string[];
+}
+
+/**
+ * The message a mail answers: the one named in `inReplyTo`, else the newest mail the recipient sent
+ * in this case. Agents don't need to know Message-IDs to reply in the customer's thread.
+ */
+function thread(messages: Message[], to: string, inReplyTo: string | undefined): Threading {
+  const parent = inReplyTo
+    ? messages.find((m) => m.messageId === unbracket(inReplyTo))
+    : messages.filter((m) => m.direction === 'in' && m.from.address.toLowerCase() === to.toLowerCase()).at(-1);
+  if (!parent) return { inReplyTo: inReplyTo ? unbracket(inReplyTo) : null, references: inReplyTo ? [unbracket(inReplyTo)] : [] };
+  const references = [...new Set([...parent.references, parent.messageId])].slice(-MAX_REFERENCES);
+  return { inReplyTo: parent.messageId, references };
+}
+
+/**
+ * Sends mail over SMTP and saves drafts over IMAP (phase 2, work package 2). Every mail carries the
+ * case reference in its subject and threads into the customer's conversation, so replies find
+ * their case (ADR 0009).
+ */
+export class MailConnector implements Connector {
+  readonly id = 'mail';
+  readonly actionTypes: readonly ActionTypeSpec[];
+  readonly #settings: MailConnectorSettings;
+  readonly #transport: Transporter;
+  readonly #domain: string;
+
+  constructor(settings: MailConnectorSettings) {
+    this.#settings = settings;
+    this.actionTypes = settings.drafts ? [actionType('mail.send'), actionType('mail.draft')] : [actionType('mail.send')];
+    const { host, port, secure, user, password } = settings.smtp;
+    this.#transport = nodemailer.createTransport({ host, port, secure, auth: user ? { user, pass: password } : undefined });
+    this.#domain = settings.from.address.split('@')[1] ?? 'trimtab.invalid';
+  }
+
+  /** Closes the SMTP connection pool. */
+  close(): void {
+    this.#transport.close();
+  }
+
+  async execute(action: Action, context: ExecutionContext): Promise<ConnectorResult> {
+    const to = String(action.target.to);
+    const subjectGiven = String(action.payload.subject);
+    const subject = CASE_REFERENCE.test(subjectGiven) ? subjectGiven : `${subjectGiven} [${context.case.reference}]`;
+    const messages = await context.case.messages();
+    const threading = thread(messages, to, typeof action.target.inReplyTo === 'string' ? action.target.inReplyTo : undefined);
+    // Derived from the action, so a retried execution recognises a mail it already sent.
+    const messageId = `action-${action.id}@${this.#domain}`;
+    const mail = {
+      from: this.#settings.from.name ? { name: this.#settings.from.name, address: this.#settings.from.address } : this.#settings.from.address,
+      to,
+      subject,
+      text: String(action.payload.body),
+      messageId: bracket(messageId),
+      inReplyTo: threading.inReplyTo ? bracket(threading.inReplyTo) : undefined,
+      references: threading.references.map(bracket),
+    };
+
+    if (action.type === 'mail.draft') {
+      await this.#saveDraft(new MailComposer(mail).compile());
+      return { summary: `Draft saved for ${to}: ${subject}`, messageId, draft: true };
+    }
+
+    if (messages.some((m) => m.messageId === messageId)) {
+      return { summary: `Mail to ${to}: ${subject} (sent before a retry)`, messageId, sent: true };
+    }
+    await this.#transport.sendMail(mail);
+    const sent: SentMessage = {
+      messageId,
+      inReplyTo: threading.inReplyTo,
+      references: threading.references,
+      from: { address: this.#settings.from.address, name: this.#settings.from.name ?? null },
+      to: [to],
+      subject,
+      text: mail.text,
+      sentAt: new Date(),
+    };
+    await context.recordSentMessage(sent);
+    return { summary: `Mail to ${to}: ${subject}`, messageId, sent: true };
+  }
+
+  async #saveDraft(compiled: { build(): Promise<Buffer> }): Promise<void> {
+    const settings = this.#settings.drafts!;
+    const client = new ImapFlow({
+      host: settings.host,
+      port: settings.port,
+      secure: settings.secure,
+      auth: { user: settings.user, pass: settings.password },
+      logger: false,
+    });
+    await client.connect();
+    try {
+      const existing = await client.list();
+      if (!existing.some((box) => box.path === settings.mailbox)) await client.mailboxCreate(settings.mailbox);
+      await client.append(settings.mailbox, await compiled.build(), ['\\Draft']);
+    } finally {
+      await client.logout();
+    }
+  }
+}

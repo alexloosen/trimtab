@@ -64,7 +64,7 @@ apps/server      ✅ Server process and CLI
 packages/core    ✅ Domain model: actions, cases, agents, users, roles, audit chain, errors (pure)
 packages/db      ✅ Postgres: migrations and one store per area (all SQL)
 packages/policy  ✅ Policy parser and evaluator (pure); later capabilities and budgets
-packages/connectors ✅ Connector interface, catalog with schemas, simulated outbox; later mail, github, gitlab, jira, n8n
+packages/connectors ✅ Connector interface, action type contracts, catalog, simulated outbox, mail (SMTP/IMAP); later github, gitlab, jira, n8n
 packages/runner     Agent runner (Agent SDK, Claude Code headless)
 pipelines/          Pipeline definitions (e.g. customer-request.yaml)
 policies/        ✅ Policy files

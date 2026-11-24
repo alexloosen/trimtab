@@ -34,7 +34,7 @@ test('an approved T2 action is executed only after approval, and its effect land
   const executed = await getAction(action.id);
   assert.equal(executed.status, 'executed');
   assert.equal(executed.execution?.attempts, 1);
-  assert.deepEqual(executed.execution?.result, { simulated: true, outbox: 'Mail to customer@example.com: A question about your request' });
+  assert.deepEqual(executed.execution?.result, { simulated: true, summary: 'Mail to customer@example.com: A question about your request' });
 
   const outbox = (await api.inject({ method: 'GET', url: '/api/outbox' }, 'auditor')).json<OutboxEntry[]>();
   assert.deepEqual(
@@ -59,7 +59,7 @@ test('actions the policy approves on its own are executed without a human; rejec
   const payment = await api.propose(token, opened.id, { type: 'payment.card.charge' });
 
   assert.equal(await context.services.execution.drain(), 2);
-  assert.deepEqual((await getAction(read.id)).execution?.result, { simulated: true, note: 'Read-only: nothing changed.' });
+  assert.deepEqual((await getAction(read.id)).execution?.result, { simulated: true, summary: 'Read-only: nothing changed.' });
   assert.equal((await getAction(ticket.id)).status, 'executed');
   assert.equal((await getAction(payment.id)).status, 'rejected');
 

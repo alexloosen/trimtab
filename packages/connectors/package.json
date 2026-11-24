@@ -8,6 +8,11 @@
   },
   "dependencies": {
     "@trimtab/core": "*",
-    "ajv": "^8.20.0"
+    "ajv": "^8.20.0",
+    "imapflow": "^2.12.2",
+    "nodemailer": "^10.6.1"
+  },
+  "devDependencies": {
+    "@types/nodemailer": "^8.0.2"
   }
 }

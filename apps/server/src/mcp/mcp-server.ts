@@ -135,8 +135,9 @@ function outcome(action: Action): CallToolResult {
   });
   switch (action.status) {
     case 'executed': {
-      const effect = action.execution?.result?.outbox ?? action.execution?.result?.note ?? 'done';
-      return result(`Executed: ${String(effect)} (action ${action.id}).`);
+      const effect = action.execution?.result?.summary ?? 'done';
+      const simulated = action.execution?.result?.simulated === true ? ' (simulated: nothing left Trimtab)' : '';
+      return result(`Executed: ${String(effect)}${simulated} (action ${action.id}).`);
     }
     case 'queued':
       return result(

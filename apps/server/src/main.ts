@@ -1,14 +1,17 @@
 import { createPool } from '@trimtab/db';
 import { buildApp } from './app.ts';
 import { loadConfig, loadPolicy } from './config.ts';
+import { connectorsFrom } from './connectors.ts';
 import { FileAnchorSink } from './services/index.ts';
 
 const config = loadConfig();
 const policy = await loadPolicy(config.policyFile);
 const pool = createPool(config.databaseUrl);
+const connectors = connectorsFrom(config);
 const app = buildApp({
   pool,
   policy,
+  catalog: connectors.catalog,
   secureCookies: config.secureCookies,
   sessionHours: config.sessionHours,
   consoleDir: config.consoleDir,
@@ -21,6 +24,7 @@ const app = buildApp({
 
 async function shutdown(): Promise<void> {
   await app.close();
+  connectors.close();
   await pool.end();
 }
 
@@ -31,5 +35,6 @@ if (!['127.0.0.1', 'localhost', '::1'].includes(config.host) && !config.secureCo
   app.log.warn('Listening beyond localhost without TRIMTAB_SECURE_COOKIES=true: session cookies would travel unencrypted. Put the server behind HTTPS.');
 }
 app.log.info(`Policy ${policy.version}; audit anchors every ${config.anchorMinutes} min to ${config.anchorFile}`);
+app.log.info(connectors.real.length > 0 ? `Carried out for real: ${connectors.real.join(', ')}; everything else is simulated` : 'All connectors are simulated (outbox)');
 app.log.info(config.imap ? `Inbound mail: ${config.imap.user}@${config.imap.host}, every ${config.mailPollSeconds} s` : 'Inbound mail is off (TRIMTAB_IMAP_HOST not set)');
 await app.listen({ host: config.host, port: config.port });

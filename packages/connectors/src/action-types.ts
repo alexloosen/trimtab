@@ -1,0 +1,112 @@
+import type { ActionTypeSpec, JsonSchema } from './connector.ts';
+
+/**
+ * The contract of every action type: what an agent must send. It belongs to the type, not to a
+ * connector, so a real connector and the simulated outbox accept exactly the same proposals.
+ */
+
+const text = (maxLength = 500): JsonSchema => ({ type: 'string', minLength: 1, maxLength });
+const email: JsonSchema = { type: 'string', pattern: '^[^@\\s]+@[^@\\s]+$', maxLength: 320 };
+const object = (properties: Record<string, JsonSchema>, required: string[] = Object.keys(properties)): JsonSchema => ({
+  type: 'object',
+  properties,
+  required,
+  additionalProperties: false,
+});
+const empty: JsonSchema = object({});
+
+/** The action types of the reference pipeline (see docs/concepts.md). */
+export const ACTION_TYPES: readonly ActionTypeSpec[] = [
+  {
+    type: 'mail.read',
+    description: 'Read a message from a mailbox.',
+    target: object({ mailbox: text(200), messageId: text() }),
+    payload: empty,
+  },
+  {
+    type: 'mail.draft',
+    description: 'Save a draft reply without sending it.',
+    target: object({ to: email, inReplyTo: text() }, ['to']),
+    payload: object({ subject: text(300), body: text(20000) }),
+  },
+  {
+    type: 'mail.send',
+    description:
+      'Send an email. Replies are threaded automatically into the case\'s conversation with this address; set inReplyTo only to answer a specific message.',
+    target: object({ to: email, inReplyTo: text() }, ['to']),
+    payload: object({ subject: text(300), body: text(20000) }),
+  },
+  {
+    type: 'ticket.create',
+    description: 'Create a ticket on a board.',
+    target: object({ board: text(200) }),
+    payload: object({ title: text(300), body: text(20000), labels: { type: 'array', items: text(100), maxItems: 20 } }, ['title']),
+  },
+  {
+    type: 'ticket.comment',
+    description: 'Comment on a ticket.',
+    target: object({ board: text(200), ticket: text(100) }),
+    payload: object({ body: text(20000) }),
+  },
+  {
+    type: 'ticket.close',
+    description: 'Close a ticket.',
+    target: object({ board: text(200), ticket: text(100) }),
+    payload: object({ resolution: text(2000) }, []),
+  },
+  {
+    type: 'git.push',
+    description: 'Push commits to a branch.',
+    target: object({ repo: text(200), branch: text(250) }),
+    payload: object({ commits: { type: 'integer', minimum: 1 } }, []),
+  },
+  {
+    type: 'pr.open',
+    description: 'Open a pull request.',
+    target: object({ repo: text(200), base: text(250), head: text(250) }),
+    payload: object({ title: text(300), body: text(20000), draft: { type: 'boolean' } }, ['title']),
+  },
+  {
+    type: 'pr.comment',
+    description: 'Comment on a pull request.',
+    target: object({ repo: text(200), pr: { type: 'integer', minimum: 1 } }),
+    payload: object({ body: text(20000) }),
+  },
+  {
+    type: 'pr.merge',
+    description: 'Merge a pull request.',
+    target: object({ repo: text(200), pr: { type: 'integer', minimum: 1 } }),
+    payload: object({ method: { enum: ['merge', 'squash', 'rebase'] } }, []),
+  },
+  {
+    type: 'deploy.staging',
+    description: 'Deploy a version to staging.',
+    target: object({ app: text(200), environment: { const: 'staging' } }),
+    payload: object({ version: text(100) }),
+  },
+  {
+    type: 'deploy.production',
+    description: 'Deploy a version to production.',
+    target: object({ app: text(200), environment: { const: 'production' } }),
+    payload: object({ version: text(100) }),
+  },
+  {
+    type: 'crm.contact.update',
+    description: 'Update fields of a customer contact.',
+    target: object({ contact: text(320) }),
+    payload: { type: 'object', minProperties: 1, maxProperties: 50 },
+  },
+  {
+    type: 'payment.card.charge',
+    description: 'Charge a payment card.',
+    target: object({ provider: text(100) }),
+    payload: object({ amountEur: { type: 'number', exclusiveMinimum: 0 } }),
+  },
+];
+
+/** The spec of one action type; throws for an unknown type (a programming error, not user input). */
+export function actionType(type: string): ActionTypeSpec {
+  const spec = ACTION_TYPES.find((candidate) => candidate.type === type);
+  if (!spec) throw new Error(`Unknown action type ${type}`);
+  return spec;
+}

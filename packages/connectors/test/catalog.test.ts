@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Action } from '@trimtab/core';
-import { ConnectorCatalog, defaultCatalog, OutboxConnector, type Connector } from '../src/index.ts';
+import { actionType, ConnectorCatalog, defaultCatalog, OutboxConnector, type Connector, type ExecutionContext } from '../src/index.ts';
 
 const catalog = defaultCatalog();
 
@@ -38,17 +38,29 @@ test('two connectors may not offer the same action type', () => {
 
 test('the outbox records effects and leaves reads alone', async () => {
   const recorded: string[] = [];
-  const context = { recordInOutbox: async (summary: string) => void recorded.push(summary) };
+  const context: ExecutionContext = {
+    case: { id: 'case-1', reference: 'TT-1', messages: async () => [] },
+    recordInOutbox: async (summary) => void recorded.push(summary),
+    recordSentMessage: async () => assert.fail('the outbox never sends'),
+  };
   const outbox: Connector = new OutboxConnector();
   const action = (type: string, target: object, payload: object) => ({ type, target, payload }) as unknown as Action;
 
   assert.deepEqual(await outbox.execute(action('mail.send', { to: 'c@example.com' }, { subject: 'Hi', body: '…' }), context), {
     simulated: true,
-    outbox: 'Mail to c@example.com: Hi',
+    summary: 'Mail to c@example.com: Hi',
   });
   assert.deepEqual(await outbox.execute(action('mail.read', { mailbox: 'support', messageId: '1' }, {}), context), {
     simulated: true,
-    note: 'Read-only: nothing changed.',
+    summary: 'Read-only: nothing changed.',
   });
   assert.deepEqual(recorded, ['Mail to c@example.com: Hi']);
+});
+
+test('real connectors take over their types; the outbox simulates the rest', () => {
+  const real: Connector = { id: 'real-mail', actionTypes: [actionType('mail.send')], execute: async () => ({ summary: 'sent' }) };
+  const layered = defaultCatalog([real]);
+  assert.equal(layered.connectorFor('mail.send').id, 'real-mail');
+  assert.equal(layered.connectorFor('ticket.create').id, 'outbox');
+  assert.deepEqual(layered.specs().map((s) => s.type), catalog.specs().map((s) => s.type), 'the set of types stays the same');
 });
