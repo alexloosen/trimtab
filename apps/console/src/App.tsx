@@ -5,6 +5,7 @@ import { Shell } from './components/Shell.tsx';
 import { RefreshContext } from './lib/refresh.ts';
 import { useResource } from './lib/resource.ts';
 import { useRoute, type Route } from './lib/router.ts';
+import { AgentsView } from './views/AgentsView.tsx';
 import { AuditView } from './views/AuditView.tsx';
 import { CasesView } from './views/CasesView.tsx';
 import { CaseView } from './views/CaseView.tsx';
@@ -19,6 +20,8 @@ function Page({ route, operator }: { route: Route; operator: Actor | null }) {
       return <CasesView />;
     case 'case':
       return <CaseView id={route.id} operator={operator} />;
+    case 'agents':
+      return <AgentsView />;
     case 'audit':
       return <AuditView />;
     case 'policy':

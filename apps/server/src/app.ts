@@ -5,6 +5,7 @@ import type { Pool } from '@trimtab/db';
 import type { Policy } from '@trimtab/policy';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { actionRoutes } from './routes/action-routes.ts';
+import { agentRoutes } from './routes/agent-routes.ts';
 import { auditRoutes } from './routes/audit-routes.ts';
 import { caseRoutes } from './routes/case-routes.ts';
 import { handleError } from './routes/errors.ts';
@@ -32,6 +33,7 @@ export function buildApp({ pool, policy, operator, consoleDir, logger = false }:
   app.register(
     async (api) => {
       await api.register(metaRoutes, { services, operator });
+      await api.register(agentRoutes, { services });
       await api.register(caseRoutes, { services });
       await api.register(actionRoutes, { services, operator });
       await api.register(auditRoutes, { services });

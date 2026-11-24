@@ -1,13 +1,7 @@
-import {
-  ACTION_STATUSES,
-  ACTION_TYPE_PATTERN_SOURCE,
-  ACTOR_ID_PATTERN_SOURCE,
-  type ActionStatus,
-  type Actor,
-  type JsonObject,
-} from '@trimtab/core';
+import { ACTION_STATUSES, ACTION_TYPE_PATTERN_SOURCE, type ActionStatus, type Actor, type JsonObject } from '@trimtab/core';
 import type { FastifyPluginAsync } from 'fastify';
 import type { Services } from '../services/index.ts';
+import { agentOf, requireAgent } from './agent-auth.ts';
 import { ID_PARAMS, UUID, type IdParams } from './schemas.ts';
 
 export interface ActionRoutesOptions {
@@ -16,9 +10,9 @@ export interface ActionRoutesOptions {
   operator: Actor | null;
 }
 
+/** The proposing agent is not part of the body: it is whoever the bearer token belongs to. */
 interface ProposeActionBody {
   caseId: string;
-  agentId: string;
   type: string;
   target: JsonObject;
   payload: JsonObject;
@@ -28,11 +22,10 @@ interface ProposeActionBody {
 
 const PROPOSE_ACTION_BODY = {
   type: 'object',
-  required: ['caseId', 'agentId', 'type', 'target', 'payload', 'reason'],
+  required: ['caseId', 'type', 'target', 'payload', 'reason'],
   additionalProperties: false,
   properties: {
     caseId: UUID,
-    agentId: { type: 'string', pattern: ACTOR_ID_PATTERN_SOURCE },
     type: { type: 'string', maxLength: 100, pattern: ACTION_TYPE_PATTERN_SOURCE },
     target: { type: 'object' },
     payload: { type: 'object' },
@@ -75,10 +68,15 @@ export const actionRoutes: FastifyPluginAsync<ActionRoutesOptions> = async (api,
     services.actions.list(request.query),
   );
 
-  api.post<{ Body: ProposeActionBody }>('/actions', { schema: { body: PROPOSE_ACTION_BODY } }, async (request, reply) => {
-    const action = await services.actions.propose(request.body);
-    return reply.code(201).send(action);
-  });
+  api.post<{ Body: ProposeActionBody }>(
+    '/actions',
+    // onRequest runs before the body is parsed: unauthenticated callers learn nothing about the schema.
+    { schema: { body: PROPOSE_ACTION_BODY }, onRequest: requireAgent(services.agents) },
+    async (request, reply) => {
+      const action = await services.actions.propose({ ...request.body, agentId: agentOf(request).id });
+      return reply.code(201).send(action);
+    },
+  );
 
   api.get<{ Params: IdParams }>('/actions/:id', { schema: { params: ID_PARAMS } }, async (request) =>
     services.actions.get(request.params.id),

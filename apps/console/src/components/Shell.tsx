@@ -50,6 +50,7 @@ export function Shell({ route, version, queuedCount, operator, children }: Shell
         <nav className="nav">
           <NavLink href="#/" label="Inbox" active={route.name === 'inbox'} count={queuedCount} />
           <NavLink href="#/cases" label="Cases" active={route.name === 'cases' || route.name === 'case'} />
+          <NavLink href="#/agents" label="Agents" active={route.name === 'agents'} />
           <NavLink href="#/audit" label="Audit log" active={route.name === 'audit'} />
           <NavLink href="#/policy" label="Policy" active={route.name === 'policy'} />
         </nav>

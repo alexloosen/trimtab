@@ -1,4 +1,4 @@
-import { ConflictError, NotFoundError } from '@trimtab/db';
+import { AuthenticationError, ConflictError, NotFoundError, PermissionError, ValidationError } from '@trimtab/core';
 import type { FastifyError, FastifyReply, FastifyRequest } from 'fastify';
 
 /**
@@ -6,6 +6,9 @@ import type { FastifyError, FastifyReply, FastifyRequest } from 'fastify';
  * anything unexpected is logged and answered with a generic 500.
  */
 export function handleError(error: FastifyError | Error, request: FastifyRequest, reply: FastifyReply) {
+  if (error instanceof ValidationError) return reply.code(400).send({ error: error.message });
+  if (error instanceof AuthenticationError) return reply.code(401).header('www-authenticate', 'Bearer').send({ error: error.message });
+  if (error instanceof PermissionError) return reply.code(403).send({ error: error.message });
   if (error instanceof NotFoundError) return reply.code(404).send({ error: error.message });
   if (error instanceof ConflictError) return reply.code(409).send({ error: error.message });
   const status = (error as Partial<FastifyError>).statusCode;

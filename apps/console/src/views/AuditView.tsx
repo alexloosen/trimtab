@@ -5,6 +5,12 @@ import { useRefresh } from '../lib/refresh.ts';
 import { useResource } from '../lib/resource.ts';
 
 const PAGE_SIZE = 1000;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** UUIDs are shortened like hashes; readable ids such as agent names are shown in full. */
+function SubjectId({ id }: { id: string }) {
+  return UUID.test(id) ? <Hash value={id} length={8} /> : <code>{id}</code>;
+}
 
 /** The whole audit log, newest first, with the result of verifying the hash chain. */
 export function AuditView() {
@@ -56,7 +62,7 @@ export function AuditView() {
               {entries.map((entry) => {
                 const subject = (
                   <>
-                    {entry.subject.type} <Hash value={entry.subject.id} length={8} />
+                    {entry.subject.type} <SubjectId id={entry.subject.id} />
                   </>
                 );
                 return (

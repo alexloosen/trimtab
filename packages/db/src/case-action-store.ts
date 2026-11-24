@@ -1,6 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import {
   assertTransition,
+  ConflictError,
+  NotFoundError,
+  PermissionError,
   POLICY_ENGINE,
   type Action,
   type ActionStatus,
@@ -14,21 +17,6 @@ import {
 } from '@trimtab/core';
 import { appendAudit } from './audit-store.ts';
 import { withTransaction, type Pool } from './pool.ts';
-
-export class NotFoundError extends Error {
-  constructor(what: string, id: string) {
-    super(`${what} ${id} not found`);
-    this.name = 'NotFoundError';
-  }
-}
-
-/** The request conflicts with the current state, e.g. deciding an action that is no longer queued. */
-export class ConflictError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'ConflictError';
-  }
-}
 
 interface CaseRow {
   id: string;
@@ -182,6 +170,10 @@ export async function proposeAction(pool: Pool, input: ProposeActionInput, evalu
   return withTransaction(pool, async (client) => {
     const parent = await client.query('SELECT 1 FROM cases WHERE id = $1 FOR SHARE', [input.caseId]);
     if (parent.rowCount === 0) throw new NotFoundError('Case', input.caseId);
+    // Checked inside the transaction, so pausing an agent takes effect even for proposals already in flight.
+    const agent = await client.query<{ status: string }>('SELECT status FROM agents WHERE id = $1 FOR SHARE', [input.agentId]);
+    if (!agent.rows[0]) throw new NotFoundError('Agent', input.agentId);
+    if (agent.rows[0].status !== 'active') throw new PermissionError(`Agent ${input.agentId} is ${agent.rows[0].status}`);
 
     const status = STATUS_FOR_DECISION[evaluation.decision];
     assertTransition('proposed', status);

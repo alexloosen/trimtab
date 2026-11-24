@@ -12,6 +12,21 @@ export interface Actor {
   id: string;
 }
 
+export const AGENT_STATUSES = ['active', 'paused'] as const;
+export type AgentStatus = (typeof AGENT_STATUSES)[number];
+
+/** A registered agent. Its token is never part of this type; only whether it has one. */
+export interface Agent {
+  id: string;
+  description: string;
+  /** A paused agent's token is refused and it cannot propose actions. */
+  status: AgentStatus;
+  hasToken: boolean;
+  tokenCreatedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export const CASE_STATUSES = ['open', 'closed'] as const;
 export type CaseStatus = (typeof CASE_STATUSES)[number];
 

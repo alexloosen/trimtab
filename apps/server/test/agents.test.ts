@@ -1,0 +1,102 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import type { Action, Agent } from '@trimtab/core';
+import { apiClient, TEST_ADMIN, useTestApp } from './helpers.ts';
+
+const context = useTestApp();
+const api = apiClient(context);
+
+test('registering an agent returns a token once and stores only its hash', async () => {
+  const { agent, token } = await context.services.agents.register('intake', 'Reads mail', TEST_ADMIN);
+  assert.match(token, /^tt_[A-Za-z0-9_-]{43}$/);
+  assert.deepEqual([agent.id, agent.description, agent.status, agent.hasToken], ['intake', 'Reads mail', 'active', true]);
+
+  const stored = await context.pool.query<{ token_hash: string }>('SELECT token_hash FROM agents WHERE id = $1', ['intake']);
+  assert.notEqual(stored.rows[0]?.token_hash, token);
+  assert.equal(stored.rows[0]?.token_hash.length, 64);
+
+  const listed = await api.inject({ method: 'GET', url: '/api/agents' });
+  assert.deepEqual(listed.json<Agent[]>(), [agent]);
+  assert.ok(!listed.body.includes(stored.rows[0]!.token_hash), 'the API must not expose the token hash');
+
+  const entry = (await api.auditEntries()).at(-1);
+  assert.deepEqual([entry?.eventType, entry?.subject.id, entry?.actor], ['agent.registered', 'intake', TEST_ADMIN]);
+});
+
+test('agent ids are validated and unique', async () => {
+  await assert.rejects(context.services.agents.register('Bad Agent', '', TEST_ADMIN), { name: 'ValidationError' });
+  await api.registerAgent('intake');
+  await assert.rejects(context.services.agents.register('intake', '', TEST_ADMIN), { name: 'ConflictError' });
+});
+
+test('the proposing agent comes from the token, not from the body', async () => {
+  const token = await api.registerAgent('clarifier');
+  await api.registerAgent('release');
+  const opened = await api.openCase();
+
+  const impersonating = await api.proposeRaw(token, { ...api.actionBody(opened.id), agentId: 'release' });
+  assert.equal(impersonating.statusCode, 400, 'agentId is not an accepted field');
+
+  const action = await api.propose(token, opened.id);
+  assert.equal(action.agentId, 'clarifier');
+});
+
+test('proposals without a valid token are refused before the body is looked at', async () => {
+  await api.registerAgent('clarifier');
+  const opened = await api.openCase();
+  const before = (await api.auditEntries()).length;
+
+  const missing = await api.proposeRaw(null, api.actionBody(opened.id));
+  assert.equal(missing.statusCode, 401);
+  assert.equal(missing.headers['www-authenticate'], 'Bearer');
+
+  for (const bad of ['tt_not-a-real-token', 'something-else']) {
+    assert.equal((await api.proposeRaw(bad, api.actionBody(opened.id))).statusCode, 401);
+  }
+  assert.equal((await api.proposeRaw(null, { nonsense: true })).statusCode, 401, 'auth comes before validation');
+  assert.equal((await api.auditEntries()).length, before);
+});
+
+test('a paused agent is refused until it is resumed', async () => {
+  const token = await api.registerAgent('clarifier');
+  const opened = await api.openCase();
+  await context.services.agents.pause('clarifier', TEST_ADMIN);
+
+  const refused = await api.proposeRaw(token, api.actionBody(opened.id));
+  assert.equal(refused.statusCode, 403);
+  assert.match(refused.json<{ error: string }>().error, /paused/);
+  await assert.rejects(context.services.agents.pause('clarifier', TEST_ADMIN), { name: 'ConflictError' });
+
+  await context.services.agents.resume('clarifier', TEST_ADMIN);
+  await api.propose(token, opened.id);
+
+  const events = (await api.auditEntries()).filter((e) => e.subject.type === 'agent').map((e) => e.eventType);
+  assert.deepEqual(events, ['agent.registered', 'agent.paused', 'agent.resumed']);
+});
+
+test('a paused agent cannot propose through the service either', async () => {
+  await api.registerAgent('intake');
+  const opened = await api.openCase();
+  await context.services.agents.pause('intake', TEST_ADMIN);
+  await assert.rejects(
+    context.services.actions.propose({ ...api.actionBody(opened.id), agentId: 'intake' }),
+    { name: 'PermissionError' },
+  );
+});
+
+test('rotating a token invalidates the old one at once', async () => {
+  const oldToken = await api.registerAgent('clarifier');
+  const opened = await api.openCase();
+  const { token: newToken } = await context.services.agents.rotateToken('clarifier', TEST_ADMIN);
+
+  assert.equal((await api.proposeRaw(oldToken, api.actionBody(opened.id))).statusCode, 401);
+  const action: Action = await api.propose(newToken, opened.id);
+  assert.equal(action.agentId, 'clarifier');
+  assert.equal((await api.auditEntries()).some((e) => e.eventType === 'agent.token_rotated'), true);
+  assert.equal((await api.verify()).ok, true);
+});
+
+test('unknown agents are a 404', async () => {
+  assert.equal((await api.inject({ method: 'GET', url: '/api/agents/nobody' })).statusCode, 404);
+  await assert.rejects(context.services.agents.rotateToken('nobody', TEST_ADMIN), { name: 'NotFoundError' });
+});

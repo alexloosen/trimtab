@@ -1,4 +1,4 @@
-import type { Action, ActionStatus, Actor, AuditEntry, Case, CaseSummary } from '@trimtab/core';
+import type { Action, ActionStatus, Actor, Agent, AuditEntry, Case, CaseSummary } from '@trimtab/core';
 import type { Policy } from '@trimtab/policy';
 
 export class ApiError extends Error {
@@ -43,6 +43,7 @@ export interface AuditPage {
 export const api = {
   me: () => request<{ operator: Actor | null }>('GET', '/me'),
   policy: () => request<Policy>('GET', '/policy'),
+  agents: () => request<Agent[]>('GET', '/agents'),
   cases: () => request<CaseSummary[]>('GET', '/cases'),
   case: (id: string) => request<Case>('GET', `/cases/${id}`),
   caseActions: (id: string) => request<Action[]>('GET', `/cases/${id}/actions`),

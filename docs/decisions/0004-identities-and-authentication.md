@@ -1,6 +1,6 @@
 # 0004. Local accounts with sessions for humans, tokens for agents
 
-Status: Proposed
+Status: Accepted (agents implemented; human accounts follow in phase 1b, work package 3)
 Date: 2026-11-24
 
 ## Context

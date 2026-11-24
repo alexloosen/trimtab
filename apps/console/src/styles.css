@@ -330,6 +330,13 @@ h4 {
   background: color-mix(in srgb, var(--danger) 10%, transparent);
 }
 
+.agent-active {
+  color: var(--ok);
+  border-color: color-mix(in srgb, var(--ok) 40%, transparent);
+  background: color-mix(in srgb, var(--ok) 10%, transparent);
+}
+
+.agent-paused,
 .status-queued {
   color: var(--t2);
   border-color: color-mix(in srgb, var(--t2) 40%, transparent);
@@ -664,6 +671,11 @@ a:focus-visible {
 
 .table tbody tr:last-child td {
   border-bottom: 0;
+}
+
+/* A text column that should get the room rather than wrap word by word. */
+.table .wide {
+  min-width: 240px;
 }
 
 .table .num {

@@ -5,6 +5,7 @@ export type Route =
   | { name: 'inbox' }
   | { name: 'cases' }
   | { name: 'case'; id: string }
+  | { name: 'agents' }
   | { name: 'audit' }
   | { name: 'policy' };
 
@@ -13,6 +14,8 @@ export function parseRoute(hash: string): Route {
   switch (parts[0]) {
     case 'cases':
       return parts[1] ? { name: 'case', id: parts[1] } : { name: 'cases' };
+    case 'agents':
+      return { name: 'agents' };
     case 'audit':
       return { name: 'audit' };
     case 'policy':

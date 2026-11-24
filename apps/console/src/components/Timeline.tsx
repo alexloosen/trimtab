@@ -16,6 +16,14 @@ export function describeEntry(entry: AuditEntry, actions: Map<string, Action>): 
       return `approved ${type}`;
     case 'action.rejected':
       return `rejected ${type}`;
+    case 'agent.registered':
+      return `registered agent ${entry.subject.id}`;
+    case 'agent.paused':
+      return `paused agent ${entry.subject.id}`;
+    case 'agent.resumed':
+      return `resumed agent ${entry.subject.id}`;
+    case 'agent.token_rotated':
+      return `issued a new token for agent ${entry.subject.id}`;
     default:
       return entry.eventType;
   }

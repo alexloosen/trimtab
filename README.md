@@ -8,7 +8,7 @@ Orchestration and governance for AI agents: agents act only through a gateway th
 - [Decisions](docs/decisions/README.md): architecture decision records
 - [Contributing](AGENTS.md): code quality, testing and governance rules for humans and AI agents
 
-Status: **phase 1a**. Agents propose actions through the API, a YAML policy rates each one and decides whether it runs on its own, waits for a human or is rejected, and a web console lets a human work through the queue. Everything lands in a hash-chained audit log. Approved actions are not executed yet, and there is no authentication yet.
+Status: **phase 1b in progress**. Registered agents propose actions through the API with their own tokens, a YAML policy rates each one and decides whether it runs on its own, waits for a human or is rejected, and a web console lets a human work through the queue. Everything lands in a hash-chained audit log. Approved actions are not executed yet, and humans don't log in yet.
 
 ## Requirements
 
@@ -22,7 +22,7 @@ npm install
 copy .env.example .env   # then set TRIMTAB_OPERATOR to your name, e.g. TRIMTAB_OPERATOR=jane
 npm run db:up            # Postgres on 127.0.0.1:5432 (databases trimtab and trimtab_test)
 npm run db:migrate
-npm run demo:seed        # three demo cases from the reference pipeline
+npm run demo:seed        # demo agents and three cases from the reference pipeline
 npm run dev              # API on :4100, console on http://127.0.0.1:5173
 ```
 
@@ -35,7 +35,9 @@ On Windows, if PowerShell refuses to run `npm` ("running scripts is disabled"), 
 | `npm run dev` | API server and console with hot reload |
 | `npm run build` then `npm start` | Build the console; the API server then serves it at http://127.0.0.1:4100 |
 | `npm run check` | Lint, typecheck and all tests (the tests need Postgres running) |
-| `npm run demo:seed` | Add the demo cases again (new ones on every run) |
+| `npm run demo:seed` | Add the demo cases again (new ones on every run; agents only once) |
+| `npm run trimtab -- agent add <id> --description "…"` | Register an agent and print its token, once |
+| `npm run trimtab -- agent list` · `pause <id>` · `resume <id>` · `rotate <id>` | Manage agents; `rotate` issues a new token and invalidates the old one |
 | `npm run trimtab -- audit verify` | Verify the audit log's hash chain, exit code 1 if broken |
 | `npm run trimtab -- policy check` | Validate the policy file and print its version |
 | `npm run trimtab -- db migrate` | Apply pending migrations |
@@ -56,21 +58,40 @@ rules:
 
 Rules are checked top to bottom and the first match wins; a rule can override its tier's decision (e.g. `decision: deny`). Anything no rule covers falls back to `fallback`. The policy's version is its id plus a hash of the file, and it is recorded with every decision. Restart the server after changing the file.
 
+## Agents
+
+Every agent is registered and proposes actions with its own bearer token. The audit log records the agent the token belongs to; a request body cannot claim another identity.
+
+```powershell
+npm run trimtab -- agent add clarifier --description "Asks customers follow-up questions"
+```
+
+The token is printed once and only its hash is stored. Send it with every proposal:
+
+```powershell
+$headers = @{ Authorization = "Bearer tt_…" }
+$body = '{"caseId":"…","type":"mail.send","target":{"to":"customer@example.com"},"payload":{"subject":"…","body":"…"},"reason":"…"}'
+Invoke-RestMethod -Method Post -Uri http://127.0.0.1:4100/api/actions -Headers $headers -ContentType application/json -Body $body
+```
+
+A paused agent's token is refused (`403`) until it is resumed; an unknown or rotated token gets `401`.
+
 ## API
 
-All routes are under `/api`. No authentication yet, so the server only listens on `127.0.0.1`.
+All routes are under `/api`. Proposing actions needs an agent token; humans don't log in yet, so the server only listens on `127.0.0.1`.
 
 | Method | Path | Purpose |
 |---|---|---|
 | `POST` | `/cases` | Open a case (`title`, optional `source`) |
 | `GET` | `/cases` | Cases with action counts |
 | `GET` | `/cases/:id` · `/cases/:id/actions` | A case and its actions |
-| `POST` | `/actions` | Propose an action (`caseId`, `agentId`, `type`, `target`, `payload`, `reason`, optional `compensation`); the policy decides at once |
+| `POST` | `/actions` | Propose an action as the agent of the bearer token (`caseId`, `type`, `target`, `payload`, `reason`, optional `compensation`); the policy decides at once |
 | `GET` | `/actions?status=&caseId=` | List actions, oldest first |
 | `GET` | `/actions/:id` | Read an action |
 | `POST` | `/actions/:id/approve` · `/actions/:id/reject` | Decide a queued action (optional `comment`) |
 | `GET` | `/audit?afterSeq=&limit=&caseId=` | Read the audit log page by page |
 | `GET` | `/audit/verify` | Verify the hash chain |
+| `GET` | `/agents` · `/agents/:id` | Registered agents and their status (never their tokens) |
 | `GET` | `/policy` · `/me` | The active policy; the configured operator |
 
 ## Layout

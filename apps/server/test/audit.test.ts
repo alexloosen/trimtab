@@ -1,0 +1,96 @@
+import assert from 'node:assert/strict';
+import { beforeEach, test } from 'node:test';
+import type { Action, AuditEntry } from '@trimtab/core';
+import { seedDemo } from '../src/demo.ts';
+import { apiClient, useTestApp } from './helpers.ts';
+
+const context = useTestApp();
+const api = apiClient(context);
+let token: string;
+
+beforeEach(async () => {
+  token = await api.registerAgent('clarifier');
+});
+
+test('the audit log can be filtered by case and paged', async () => {
+  const first = await api.openCase('A');
+  const second = await api.openCase('B');
+  await api.propose(token, first.id);
+
+  const byCase = await api.inject({ method: 'GET', url: `/api/audit?caseId=${first.id}` });
+  assert.deepEqual(
+    byCase.json<{ entries: AuditEntry[] }>().entries.map((e) => e.eventType),
+    ['case.opened', 'action.proposed', 'action.evaluated'],
+  );
+
+  // Entry 1 is the agent's registration, 2 the first case.
+  const page = await api.inject({ method: 'GET', url: '/api/audit?afterSeq=2&limit=1' });
+  const body = page.json<{ entries: AuditEntry[]; nextAfterSeq: number }>();
+  assert.deepEqual(body.entries.map((e) => e.subject.id), [second.id]);
+  assert.equal(body.nextAfterSeq, 3);
+});
+
+test('verify reports the whole chain', async () => {
+  const opened = await api.openCase();
+  await api.propose(token, opened.id);
+  const entries = await api.auditEntries();
+  assert.deepEqual(await api.verify(), { ok: true, checked: entries.length, lastSeq: entries.length, lastHash: entries.at(-1)?.hash });
+});
+
+test('the database refuses to change or delete audit entries', async () => {
+  await assert.rejects(context.pool.query(`UPDATE audit_entries SET payload = '{}'`), /append-only: UPDATE/);
+  await assert.rejects(context.pool.query('DELETE FROM audit_entries'), /append-only: DELETE/);
+  await assert.rejects(context.pool.query('TRUNCATE audit_entries'), /append-only: TRUNCATE/);
+});
+
+test('a change made around the trigger is detected by verify', async () => {
+  const opened = await api.openCase();
+  await api.propose(token, opened.id);
+  const proposed = (await api.auditEntries()).find((e) => e.eventType === 'action.proposed')!;
+
+  await context.pool.query('ALTER TABLE audit_entries DISABLE TRIGGER audit_entries_no_update_delete');
+  await context.pool.query(`UPDATE audit_entries SET payload = jsonb_set(payload, '{reason}', '"harmless"') WHERE seq = $1`, [proposed.seq]);
+  await context.pool.query('ALTER TABLE audit_entries ENABLE TRIGGER audit_entries_no_update_delete');
+
+  assert.deepEqual(await api.verify(), {
+    ok: false,
+    checked: proposed.seq - 1,
+    seq: proposed.seq,
+    reason: 'content does not match its hash',
+  });
+});
+
+test('parallel proposals still form one unbroken chain', async () => {
+  const opened = await api.openCase();
+  const before = (await api.auditEntries()).length;
+  const count = 25;
+  const responses = await Promise.all(
+    Array.from({ length: count }, (_, i) => api.proposeRaw(token, api.actionBody(opened.id, { payload: { n: i } }))),
+  );
+  assert.ok(responses.every((res) => res.statusCode === 201));
+
+  const entries = await api.auditEntries();
+  const expected = before + 2 * count;
+  assert.deepEqual(
+    entries.map((e) => e.seq),
+    Array.from({ length: expected }, (_, i) => i + 1),
+  );
+  const result = await api.verify();
+  assert.equal(result.ok, true);
+  assert.equal(result.checked, expected);
+});
+
+test('the demo seed registers its agents once, fills the inbox and keeps the chain intact', async () => {
+  const first = await seedDemo(context.services);
+  // Five demo agents, but clarifier already exists (beforeEach), so the seed adds four.
+  assert.deepEqual(first, { agents: 4, cases: 3, actions: 10, queued: 4 });
+  const second = await seedDemo(context.services);
+  assert.equal(second.agents, 0);
+
+  const inbox = (await api.inject({ method: 'GET', url: '/api/actions?status=queued' })).json<Action[]>();
+  assert.deepEqual(
+    [...new Set(inbox.map((a) => a.type))].sort(),
+    ['crm.contact.update', 'deploy.production', 'mail.send', 'pr.merge'],
+  );
+  assert.equal((await api.verify()).ok, true);
+});

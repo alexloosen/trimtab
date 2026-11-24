@@ -1,5 +1,16 @@
-import type { JsonObject } from '@trimtab/core';
+import { NotFoundError, type Actor, type JsonObject } from '@trimtab/core';
 import type { Services } from './services/index.ts';
+
+const SEED: Actor = { type: 'system', id: 'demo-seed' };
+
+/** The agent roles of the reference pipeline (see docs/concepts.md). */
+const DEMO_AGENTS: Record<string, string> = {
+  intake: 'Reads customer mail and turns requests into tickets.',
+  clarifier: 'Asks the customer until a requirement is testable.',
+  planner: 'Writes the specification with acceptance criteria.',
+  implementer: 'Implements a ticket on its own branch.',
+  release: 'Merges and deploys once checks and reviews pass.',
+};
 
 interface DemoAction {
   agentId: string;
@@ -115,16 +126,30 @@ const DEMO_CASES: DemoCase[] = [
 ];
 
 export interface SeedResult {
+  /** Agents registered by this run; their tokens are discarded (rotate one to use it). */
+  agents: number;
   cases: number;
   actions: number;
   queued: number;
 }
 
-/** Plays the demo cases through the policy, as the agents would. Adds new cases on every run. */
-export async function seedDemo({ cases, actions }: Pick<Services, 'cases' | 'actions'>): Promise<SeedResult> {
-  const result: SeedResult = { cases: 0, actions: 0, queued: 0 };
+/**
+ * Registers the demo agents if they don't exist yet, then plays the demo cases through the policy,
+ * as the agents would. Adds new cases on every run.
+ */
+export async function seedDemo({ agents, cases, actions }: Pick<Services, 'agents' | 'cases' | 'actions'>): Promise<SeedResult> {
+  const result: SeedResult = { agents: 0, cases: 0, actions: 0, queued: 0 };
+  for (const [id, description] of Object.entries(DEMO_AGENTS)) {
+    try {
+      await agents.get(id);
+    } catch (error) {
+      if (!(error instanceof NotFoundError)) throw error;
+      await agents.register(id, description, SEED);
+      result.agents += 1;
+    }
+  }
   for (const demo of DEMO_CASES) {
-    const opened = await cases.open({ title: demo.title, source: demo.source, openedBy: { type: 'system', id: 'demo-seed' } });
+    const opened = await cases.open({ title: demo.title, source: demo.source, openedBy: SEED });
     result.cases += 1;
     for (const action of demo.actions) {
       const created = await actions.propose({ ...action, caseId: opened.id });

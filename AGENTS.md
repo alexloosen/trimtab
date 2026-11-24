@@ -40,7 +40,7 @@ These are the product. Breaking one is a critical bug, whatever else the change 
 
 - **The audit log is append-only.** Never update or delete entries. Every state change writes its audit entry in the same transaction (`appendAudit` inside `withTransaction`).
 - **Agents never act directly.** Every external effect is an action that goes through the policy and, where required, a human.
-- **Identities come from credentials, not from request bodies.** Whoever is recorded as actor must have been authenticated as that actor. (Known gap until phase 1b: agents still name themselves.)
+- **Identities come from credentials, not from request bodies.** Whoever is recorded as actor must have been authenticated as that actor. Agents authenticate with their token. (Known gap until phase 1b, work package 3: the deciding human is configured through `TRIMTAB_OPERATOR`, and CLI changes are recorded as `system:cli`.)
 - **Every decision records the policy version it was made under.**
 - **No secrets in the repository.** Configuration through environment variables; `.env` is ignored.
 
