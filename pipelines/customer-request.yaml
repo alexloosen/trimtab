@@ -1,0 +1,81 @@
+# Who acts next on a customer request (ADR 0012). The policy says what each agent may do; this file
+# only says which agent Trimtab starts when something happens on a case. Rules fire in this order.
+# Human gates come from the policy: mails to the customer and merges wait for a person, and a run
+# that proposes them ends; the rule for what happens next fires once the person has decided.
+id: customer-request
+description: A customer mail, clarified with the customer, specified, implemented, reviewed, merged and reported back.
+# A case that needs more runs than this is looping; a person takes over.
+maxRunsPerCase: 12
+
+rules:
+  - name: intake-new-mail
+    stage: Intake
+    on: message.received
+    when: { first: true }
+    run: intake
+    task: A new customer mail opened this case. Read it and turn the request into a ticket.
+
+  - name: clarify-new-ticket
+    stage: Clarifying
+    on: action.executed
+    when: { type: ticket.create }
+    run: clarifier
+    task: Intake created a ticket for this request. Find out whether the requirement is clear enough to test; if not, ask the customer.
+
+  - name: clarify-customer-reply
+    stage: Clarifying
+    on: message.received
+    when: { first: false }
+    run: clarifier
+    task: The customer replied. Read the whole conversation and decide whether the requirement is clear now.
+
+  - name: clarify-again-after-rejection
+    stage: Clarifying
+    on: action.rejected
+    when: { type: mail.send, agent: clarifier }
+    run: clarifier
+    task: >
+      A person rejected your last mail to the customer. Read their comment on it with case_actions.
+      Write a better mail if the comment asks for one; otherwise stop and say so.
+
+  - name: specify-clarified-requirement
+    stage: Specifying
+    on: action.executed
+    when: { type: ticket.comment, agent: clarifier }
+    run: planner
+    task: The clarifier recorded the clarified requirement on the ticket. Write the specification with acceptance criteria.
+
+  - name: implement-specification
+    stage: Implementing
+    on: action.executed
+    when: { type: ticket.comment, agent: planner }
+    run: implementer
+    task: The planner wrote the specification. Implement it, push your commit and open a pull request.
+
+  - name: review-pull-request
+    stage: Review
+    on: pr.opened
+    run: reviewer
+    task: The implementer opened a pull request. Review it against the specification.
+
+  - name: rework-requested-changes
+    stage: Implementing
+    on: pr.reviewed
+    when: { verdict: changes_requested }
+    run: implementer
+    task: A reviewer asked for changes on the pull request. Read the review with case_pull_requests, address it, and push again.
+
+  - name: release-approved-pull-request
+    stage: Release
+    on: pr.reviewed
+    when: { verdict: approved }
+    run: release
+    task: A reviewer approved the pull request. Check that it can be merged, and propose the merge.
+
+  - name: report-back-after-merge
+    stage: Reporting back
+    on: pr.merged
+    run: intake
+    task: >
+      The change was merged. Tell the customer by mail, in their language and in a few sentences, what changed
+      and how to use it. Close the ticket.

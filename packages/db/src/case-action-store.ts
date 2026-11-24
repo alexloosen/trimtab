@@ -85,6 +85,8 @@ interface CaseSummaryRow extends CaseRow {
   action_count: string;
   queued_count: string;
   last_activity_at: Date;
+  stage: string | null;
+  pipeline_paused_at: Date | null;
 }
 
 /** Cases with their action counts, most recently active first. */
@@ -93,7 +95,9 @@ export async function listCases(pool: Pool, limit = 100): Promise<CaseSummary[]>
     `SELECT c.*,
             count(a.id) AS action_count,
             count(a.id) FILTER (WHERE a.status = 'queued') AS queued_count,
-            greatest(c.created_at, max(a.updated_at)) AS last_activity_at
+            greatest(c.created_at, max(a.updated_at)) AS last_activity_at,
+            (SELECT t.stage FROM pipeline_triggers t
+              WHERE t.case_id = c.id AND t.status = 'started' ORDER BY t.created_at DESC, t.event_seq DESC, t.id LIMIT 1) AS stage
      FROM cases c
      LEFT JOIN actions a ON a.case_id = c.id
      GROUP BY c.id
@@ -106,6 +110,8 @@ export async function listCases(pool: Pool, limit = 100): Promise<CaseSummary[]>
     actionCount: Number(row.action_count),
     queuedCount: Number(row.queued_count),
     lastActivityAt: row.last_activity_at.toISOString(),
+    stage: row.stage,
+    pipelinePaused: row.pipeline_paused_at !== null,
   }));
 }
 

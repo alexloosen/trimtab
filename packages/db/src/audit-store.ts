@@ -112,7 +112,7 @@ export interface AuditQuery {
   caseId?: string;
 }
 
-export async function readAudit(pool: Pool, query: AuditQuery = {}): Promise<AuditEntry[]> {
+export async function readAudit(pool: Pool | PoolClient, query: AuditQuery = {}): Promise<AuditEntry[]> {
   const result = await pool.query<AuditRow>(
     `SELECT * FROM audit_entries
      WHERE seq > $1 AND ($2::uuid IS NULL OR case_id = $2)

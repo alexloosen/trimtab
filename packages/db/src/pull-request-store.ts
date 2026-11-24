@@ -103,6 +103,8 @@ export interface ObservedPullRequestEvent {
   body: string;
   url: string | null;
   occurredAt: Date;
+  /** For reviews: approved, changes_requested, commented or dismissed. */
+  verdict?: string;
 }
 
 /**
@@ -142,6 +144,7 @@ export async function recordPullRequestEvents(
           author: event.author,
           url: event.url,
           bodySha256: createHash('sha256').update(event.body, 'utf8').digest('hex'),
+          ...(event.verdict ? { verdict: event.verdict } : {}),
         },
       });
       stored.push(toEvent(row));

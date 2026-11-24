@@ -15,7 +15,7 @@ One short record per decision a newcomer would otherwise question. Records are n
 | [0009](0009-inbound-mail-and-conversations.md) | Inbound mail opens and continues cases | Accepted |
 | [0010](0010-agent-runner-and-run-tokens.md) | Trimtab starts agents itself, each run with its own token | Accepted |
 | [0011](0011-human-decisions-outside-the-console.md) | Editing before approving, and approving by email reply | Accepted |
-| [0012](0012-pipelines-as-event-rules.md) | Pipelines as event rules that start agent runs | Proposed |
+| [0012](0012-pipelines-as-event-rules.md) | Pipelines as event rules that start agent runs | Accepted |
 | [0013](0013-github-connector-and-pull-request-tracking.md) | GitHub connector and pull request tracking | Accepted |
 
 ## Template

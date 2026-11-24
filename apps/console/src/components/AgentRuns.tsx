@@ -41,6 +41,11 @@ function RunCard({ run, mayDecide }: { run: AgentRun; mayDecide: boolean }) {
       <header className="message-head">
         <span className={`badge status ${STATUS_CLASSES[run.status]}`}>{run.status.replace('_', ' ')}</span>
         <strong>{run.agentId}</strong>
+        {run.trigger && (
+          <span className="muted small">
+            rule <code>{run.trigger.rule}</code>
+          </span>
+        )}
         {run.workspace && (
           <span className="muted small">
             <code>{run.workspace.branch}</code> of {run.workspace.repo}

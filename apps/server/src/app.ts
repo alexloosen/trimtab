@@ -3,6 +3,7 @@ import fastifyCookie from '@fastify/cookie';
 import fastifyStatic from '@fastify/static';
 import type { ConnectorCatalog, GithubApi } from '@trimtab/connectors';
 import type { Pool } from '@trimtab/db';
+import type { Pipeline } from '@trimtab/pipeline';
 import type { Policy } from '@trimtab/policy';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { actionRoutes } from './routes/action-routes.ts';
@@ -18,6 +19,7 @@ import { handleError } from './routes/errors.ts';
 import { executionRoutes } from './routes/execution-routes.ts';
 import { mcpRoutes } from './routes/mcp-routes.ts';
 import { metaRoutes } from './routes/meta-routes.ts';
+import { pipelineRoutes } from './routes/pipeline-routes.ts';
 import { runRoutes } from './routes/run-routes.ts';
 import { userRoutes } from './routes/user-routes.ts';
 import {
@@ -26,6 +28,7 @@ import {
   DEFAULT_AUTH_OPTIONS,
   DEFAULT_EXECUTION_OPTIONS,
   DEFAULT_NOTIFICATION_OPTIONS,
+  DEFAULT_PIPELINE_OPTIONS,
   DEFAULT_RUNNER_OPTIONS,
   type RunnerOptions,
   type AnchorSink,
@@ -49,6 +52,8 @@ export interface AppOptions {
   publicUrl?: string;
   /** Starting agents on cases (ADR 0010); off if not given. */
   runner?: Omit<RunnerOptions, 'onError'>;
+  /** Starts runs when things happen on cases (ADR 0012), while background jobs run; needs the runner. */
+  pipeline?: Pipeline | null;
   /** Where audit anchors are kept; in memory if not given. */
   anchors?: AnchorSink;
   anchorIntervalMs?: number;
@@ -82,6 +87,7 @@ export function buildApp(options: AppOptions): FastifyInstance {
       onError: (error) => app.log.error(error, 'Anchoring error'),
     },
     runner: { ...(options.runner ?? DEFAULT_RUNNER_OPTIONS), onError: (error) => app.log.error(error, 'Runner error') },
+    pipeline: { ...DEFAULT_PIPELINE_OPTIONS, pipeline: options.pipeline ?? null, onError: (error) => app.log.error(error, 'Pipeline error') },
     notifications: {
       ...DEFAULT_NOTIFICATION_OPTIONS,
       mailer: options.mailer ?? null,
@@ -104,6 +110,7 @@ export function buildApp(options: AppOptions): FastifyInstance {
       await api.register(caseRoutes, { services });
       await api.register(actionRoutes, { services });
       await api.register(runRoutes, { services });
+      await api.register(pipelineRoutes, { services });
       await api.register(executionRoutes, { services });
       await api.register(auditRoutes, { services });
     },
@@ -137,6 +144,7 @@ export function buildApp(options: AppOptions): FastifyInstance {
     app.addHook('onReady', async () => {
       services.execution.start();
       await services.runs.resume();
+      services.pipeline.start();
       services.audit.startAnchoring();
       mailWatcher?.start();
       pullRequestWatcher?.start();
@@ -144,6 +152,7 @@ export function buildApp(options: AppOptions): FastifyInstance {
     app.addHook('onClose', async () => {
       await mailWatcher?.stop();
       await pullRequestWatcher?.stop();
+      await services.pipeline.stop();
       // Before the executor: a stopping agent may still propose its last action.
       await services.runs.stop();
       await services.execution.stop();

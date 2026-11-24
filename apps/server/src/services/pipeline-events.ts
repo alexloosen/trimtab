@@ -1,0 +1,58 @@
+import type { AuditEntry } from '@trimtab/core';
+import { getAction, type Pool } from '@trimtab/db';
+import type { PipelineEvent, PipelineEventName } from '@trimtab/pipeline';
+
+const text = (value: unknown) => (typeof value === 'string' ? value : '');
+
+/** Audit events that carry no more than their name and the repository. */
+const PULL_REQUEST_EVENTS: Record<string, PipelineEventName> = {
+  'pull_request.tracked': 'pr.opened',
+  'pull_request.merged': 'pr.merged',
+  'pull_request.closed': 'pr.closed',
+};
+
+/** Audit events about an action, named after what happened to it. */
+const ACTION_EVENTS: Record<string, PipelineEventName> = {
+  'action.executed': 'action.executed',
+  'action.rejected': 'action.rejected',
+  'action.failed': 'action.failed',
+};
+
+/**
+ * The pipeline event an audit entry stands for, if any (ADR 0012). Entries without a case, and
+ * the pipeline's own entries, are none.
+ */
+export async function pipelineEventOf(pool: Pool, entry: AuditEntry): Promise<PipelineEvent | null> {
+  const { caseId, payload } = entry;
+  if (!caseId) return null;
+  const event = (name: PipelineEventName, attributes: PipelineEvent['attributes']): PipelineEvent => ({
+    name,
+    caseId,
+    seq: entry.seq,
+    attributes,
+  });
+
+  const actionEvent =
+    ACTION_EVENTS[entry.eventType] ?? (entry.eventType === 'action.evaluated' && payload.decision === 'deny' ? 'action.rejected' : null);
+  if (actionEvent && entry.subject.type === 'action') {
+    const action = await getAction(pool, entry.subject.id);
+    return event(actionEvent, { type: action.type, agent: action.agentId });
+  }
+  const pullRequestEvent = PULL_REQUEST_EVENTS[entry.eventType];
+  if (pullRequestEvent) return event(pullRequestEvent, { repo: text(payload.repo) });
+
+  switch (entry.eventType) {
+    case 'case.opened':
+      return event('case.opened', { source: text(payload.source) });
+    case 'message.received':
+      return event('message.received', { first: payload.openedCase === true });
+    case 'agent.run_finished':
+      return event('run.finished', { agent: text(payload.agentId), status: text(payload.status) });
+    case 'pull_request.comment':
+      return event('pr.commented', { repo: text(payload.repo), author: text(payload.author) });
+    case 'pull_request.review':
+      return event('pr.reviewed', { repo: text(payload.repo), author: text(payload.author), verdict: text(payload.verdict) || 'commented' });
+    default:
+      return null;
+  }
+}

@@ -24,6 +24,8 @@ interface RunRow {
   started_by_id: string;
   workspace_repo: string | null;
   workspace_branch: string | null;
+  pipeline_version: string | null;
+  trigger_rule: string | null;
   session_id: string | null;
   result: string | null;
   error: string | null;
@@ -43,6 +45,7 @@ function toRun(row: RunRow): AgentRun {
     status: row.status,
     startedBy: { type: row.started_by_type, id: row.started_by_id },
     workspace: row.workspace_repo && row.workspace_branch ? { repo: row.workspace_repo, branch: row.workspace_branch } : null,
+    trigger: row.pipeline_version && row.trigger_rule ? { pipelineVersion: row.pipeline_version, rule: row.trigger_rule } : null,
     sessionId: row.session_id,
     result: row.result,
     error: row.error,
@@ -64,6 +67,8 @@ export interface CreateRunInput {
   task: string;
   workspace: { repo: string; branch: string } | null;
   startedBy: Actor;
+  /** Set when a pipeline rule starts the run. */
+  trigger?: { pipelineVersion: string; rule: string } | null;
 }
 
 /**
@@ -81,8 +86,9 @@ export async function createRun(pool: Pool, input: CreateRunInput): Promise<Agen
     let row: RunRow | undefined;
     try {
       const inserted = await client.query<RunRow>(
-        `INSERT INTO agent_runs (id, case_id, agent_id, task, started_by_type, started_by_id, workspace_repo, workspace_branch)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+        `INSERT INTO agent_runs (id, case_id, agent_id, task, started_by_type, started_by_id, workspace_repo, workspace_branch,
+                                 pipeline_version, trigger_rule)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
          RETURNING *`,
         [
           randomUUID(),
@@ -93,6 +99,8 @@ export async function createRun(pool: Pool, input: CreateRunInput): Promise<Agen
           input.startedBy.id,
           input.workspace?.repo ?? null,
           input.workspace?.branch ?? null,
+          input.trigger?.pipelineVersion ?? null,
+          input.trigger?.rule ?? null,
         ],
       );
       row = inserted.rows[0];
@@ -109,7 +117,7 @@ export async function createRun(pool: Pool, input: CreateRunInput): Promise<Agen
       eventType: 'agent.run_requested',
       subject: { type: 'agent_run', id: run.id },
       caseId: run.caseId,
-      payload: { agentId: run.agentId, taskSha256: sha256(run.task), workspace: run.workspace },
+      payload: { agentId: run.agentId, taskSha256: sha256(run.task), workspace: run.workspace, trigger: run.trigger },
     });
     return run;
   });
@@ -225,4 +233,10 @@ export async function getRun(pool: Pool, id: string): Promise<AgentRun> {
 export async function listRunsOfCase(pool: Pool, caseId: string): Promise<AgentRun[]> {
   const result = await pool.query<RunRow>('SELECT * FROM agent_runs WHERE case_id = $1 ORDER BY created_at DESC, id', [caseId]);
   return result.rows.map(toRun);
+}
+
+/** How many runs a case has had, in any state; the pipeline stops at its limit. */
+export async function countRunsOfCase(pool: Pool, caseId: string): Promise<number> {
+  const result = await pool.query<{ count: string }>('SELECT count(*) AS count FROM agent_runs WHERE case_id = $1', [caseId]);
+  return Number(result.rows[0]?.count ?? 0);
 }

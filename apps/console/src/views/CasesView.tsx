@@ -26,6 +26,7 @@ export function CasesView() {
             <thead>
               <tr>
                 <th>Case</th>
+                <th>Stage</th>
                 <th>Source</th>
                 <th className="num">Actions</th>
                 <th className="num">Waiting</th>
@@ -37,6 +38,10 @@ export function CasesView() {
                 <tr key={c.id}>
                   <td>
                     <a href={`#/cases/${c.id}`}>{c.title}</a>
+                  </td>
+                  <td className="nowrap">
+                    {c.stage ?? <span className="muted">—</span>}
+                    {c.pipelinePaused && <span className="badge status status-queued"> paused</span>}
                   </td>
                   <td className="muted">{c.source ?? '—'}</td>
                   <td className="num">{c.actionCount}</td>

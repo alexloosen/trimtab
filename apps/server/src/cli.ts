@@ -2,7 +2,8 @@
 import { parseArgs } from 'node:util';
 import type { Actor, Agent, Role, User } from '@trimtab/core';
 import { createPool, migrate, type Pool } from '@trimtab/db';
-import { loadConfig, loadPolicy } from './config.ts';
+import { loadConfig, loadPipeline, loadPolicy } from './config.ts';
+import { loadRoles } from './runner/roles.ts';
 import { seedDemo } from './demo.ts';
 import { createServices, FileAnchorSink, type AgentWithToken, type Services, type UserWithPassword } from './services/index.ts';
 
@@ -13,6 +14,7 @@ Commands:
   audit verify                            Check the hash chain and the anchors (exit code 1 if broken)
   audit anchor                            Anchor the newest entry now (the server also does it on a schedule)
   policy check                            Validate the policy file and print its version
+  pipeline check                          Validate the pipeline file against the known events and roles
   demo seed                               Add demo agents and cases from the reference pipeline
   agent add <id> [--description <text>]   Register an agent and print its token (shown once)
   agent list                              List agents and their status
@@ -196,6 +198,18 @@ async function run(argv: string[]): Promise<number> {
     const policy = await loadPolicy(config.policyFile);
     const agents = policy.agents ? `${Object.keys(policy.agents).length} agents with capabilities` : 'no capabilities (every agent may propose everything)';
     console.log(`${config.policyFile} is valid: ${policy.version}, ${policy.rules.length} rules, ${agents}, ${policy.budgets.length} budgets`);
+    return 0;
+  }
+
+  if (name === 'pipeline check') {
+    const config = loadConfig();
+    if (!config.pipelineFile) {
+      console.log('The pipeline is off (TRIMTAB_PIPELINE=off).');
+      return 0;
+    }
+    const roles = await loadRoles(config.rolesDir);
+    const pipeline = await loadPipeline(config.pipelineFile, roles.keys());
+    console.log(`${config.pipelineFile} is valid: ${pipeline.version}, ${pipeline.rules.length} rules, at most ${pipeline.maxRunsPerCase} runs per case`);
     return 0;
   }
 

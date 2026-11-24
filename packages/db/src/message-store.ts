@@ -122,6 +122,7 @@ export async function receiveMessage(pool: Pool, message: IncomingMessage, by: A
         subject: stored.subject,
         messageId: stored.messageId,
         bodySha256: createHash('sha256').update(stored.text, 'utf8').digest('hex'),
+        openedCase: !thread,
       },
     });
     return { message: stored, case: caseOfMessage, openedCase: !thread };

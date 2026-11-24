@@ -2,6 +2,7 @@
 import { api } from '../api.ts';
 import { ActionCard } from '../components/ActionCard.tsx';
 import { AgentRuns } from '../components/AgentRuns.tsx';
+import { CasePipelineSection } from '../components/CasePipelineSection.tsx';
 import { Conversation } from '../components/Conversation.tsx';
 import { StatusBadge, TierBadge } from '../components/badges.tsx';
 import { ErrorNote, PageHeader } from '../components/page.tsx';
@@ -22,6 +23,8 @@ export function CaseView({ id }: { id: string }) {
   const messages = useResource(`case-messages:${id}:${version}`, () => api.caseMessages(id), 10000);
   const runs = useResource(`case-runs:${id}:${version}`, () => api.caseRuns(id), 3000);
   const runner = useResource('runner', api.runner);
+  const pipelineInfo = useResource('pipeline', api.pipeline);
+  const casePipeline = useResource(`case-pipeline:${id}:${version}`, () => api.casePipeline(id), 3000);
   const pullRequests = useResource(`case-pull-requests:${id}:${version}`, () => api.casePullRequests(id), 10000);
 
   if (detail.error) return <ErrorNote error={detail.error} />;
@@ -45,6 +48,13 @@ export function CaseView({ id }: { id: string }) {
         <section className="section">
           <h2>Conversation</h2>
           <Conversation messages={messages.data} />
+        </section>
+      )}
+
+      {casePipeline.data && (pipelineInfo.data?.enabled || casePipeline.data.triggers.length > 0) && (
+        <section className="section">
+          <h2>Pipeline</h2>
+          <CasePipelineSection caseId={id} state={casePipeline.data} mayDecide={can(user, 'approver')} />
         </section>
       )}
 

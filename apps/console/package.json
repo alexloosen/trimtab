@@ -9,6 +9,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@trimtab/pipeline": "*",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },

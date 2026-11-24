@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
+import { parsePipeline, unknownRoles, type Pipeline } from '@trimtab/pipeline';
 import { parsePolicy, type Policy } from '@trimtab/policy';
 import type { GithubConnectorSettings, SmtpSettings } from '@trimtab/connectors';
 import type { ImapSettings } from './mail/imap-watcher.ts';
@@ -34,6 +35,8 @@ export interface Config {
   draftsMailbox: string;
   /** Starting agents with Claude Code (TRIMTAB_RUNNER=claude-code); null: Trimtab starts no agents. */
   runner: { command: string; maxBudgetUsd: number | null; timeoutMinutes: number; concurrency: number } | null;
+  /** The pipeline that starts runs when things happen on cases; null if TRIMTAB_PIPELINE=off. Needs the runner. */
+  pipelineFile: string | null;
   /** Role definitions, `<rolesDir>/<agent>.md`. */
   rolesDir: string;
   /** Working directories of runs; removed when a run ends. */
@@ -42,6 +45,13 @@ export interface Config {
   runnerMcpUrl: string;
   /** GitHub: git.push and pull requests for real, and watching them; null leaves them simulated. */
   github: (GithubConnectorSettings & { pollSeconds: number }) | null;
+}
+
+function pipelineFileFrom(env: NodeJS.ProcessEnv): string | null {
+  const setting = env.TRIMTAB_PIPELINE ?? 'on';
+  if (setting === 'off') return null;
+  if (setting !== 'on') throw new Error(`TRIMTAB_PIPELINE must be "on" or "off", got "${setting}"`);
+  return env.TRIMTAB_PIPELINE_FILE ?? `${REPO_ROOT}pipelines/customer-request.yaml`;
 }
 
 function runnerFrom(env: NodeJS.ProcessEnv): Config['runner'] {
@@ -137,6 +147,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     publicUrl: env.TRIMTAB_PUBLIC_URL ?? `http://127.0.0.1:${port}`,
     github: githubFrom(env),
     runner: runnerFrom(env),
+    pipelineFile: pipelineFileFrom(env),
     rolesDir: env.TRIMTAB_ROLES_DIR ?? `${REPO_ROOT}agents/roles`,
     runsDir: env.TRIMTAB_RUNS_DIR ?? `${REPO_ROOT}data/runs`,
     // Agents run on this host: a server listening on all interfaces is still reached locally.
@@ -153,4 +164,12 @@ function outgoingMail(env: NodeJS.ProcessEnv): Pick<Config, 'smtp' | 'simulateMa
 
 export async function loadPolicy(file: string): Promise<Policy> {
   return parsePolicy(await readFile(file, 'utf8'));
+}
+
+/** Loads a pipeline and checks that every agent it starts has a role definition. */
+export async function loadPipeline(file: string, roles: Iterable<string>): Promise<Pipeline> {
+  const pipeline = parsePipeline(await readFile(file, 'utf8'));
+  const missing = unknownRoles(pipeline, roles);
+  if (missing.length > 0) throw new Error(`${file} starts agents without a role definition: ${missing.join(', ')}`);
+  return pipeline;
 }

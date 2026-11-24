@@ -139,6 +139,42 @@ export interface CaseSummary extends Case {
   actionCount: number;
   queuedCount: number;
   lastActivityAt: string;
+  /** Where the pipeline has taken the case: the stage of the last rule that started a run. */
+  stage: string | null;
+  pipelinePaused: boolean;
+}
+
+export const TRIGGER_STATUSES = ['pending', 'started', 'skipped'] as const;
+export type TriggerStatus = (typeof TRIGGER_STATUSES)[number];
+
+/** A pipeline rule that fired for an event on a case (ADR 0012), and what came of it. */
+export interface PipelineTrigger {
+  id: string;
+  caseId: string;
+  pipelineVersion: string;
+  rule: string;
+  stage: string;
+  agentId: string;
+  task: string;
+  /** The event's name, e.g. `message.received`. */
+  event: string;
+  /** The audit entry the event comes from. */
+  eventSeq: number;
+  /** `pending` waits for the case's current run to end. */
+  status: TriggerStatus;
+  /** Why it was skipped. */
+  reason: string | null;
+  runId: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** A case as the pipeline sees it. */
+export interface CasePipeline {
+  stage: string | null;
+  paused: { by: Actor; at: string } | null;
+  /** Newest first. */
+  triggers: PipelineTrigger[];
 }
 
 export const ACTION_STATUSES = [
@@ -205,6 +241,8 @@ export interface AgentRun {
   startedBy: Actor;
   /** For roles that write code: the repository and the branch of the run's worktree. */
   workspace: { repo: string; branch: string } | null;
+  /** The pipeline rule that started it (ADR 0012); null if a person started it. */
+  trigger: { pipelineVersion: string; rule: string } | null;
   /** Claude Code's session, to resume the conversation. */
   sessionId: string | null;
   /** The agent's final answer. */
@@ -254,6 +292,9 @@ export interface OutboxEntry {
 
 /** The actor recorded for execution steps. */
 export const EXECUTOR: Actor = { type: 'system', id: 'executor' };
+
+/** The actor recorded for what the pipeline engine does (ADR 0012). */
+export const PIPELINE: Actor = { type: 'system', id: 'pipeline' };
 
 /** The actor recorded for starting and finishing agent runs (ADR 0010). */
 export const RUNNER: Actor = { type: 'system', id: 'runner' };

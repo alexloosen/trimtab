@@ -6,6 +6,7 @@ import type {
   AuditAnchor,
   AuditEntry,
   Case,
+  CasePipeline,
   CaseSummary,
   ChainStatus,
   JsonObject,
@@ -16,6 +17,7 @@ import type {
   User,
   UserStatus,
 } from '@trimtab/core';
+import type { Pipeline } from '@trimtab/pipeline';
 import type { Policy } from '@trimtab/policy';
 
 export class ApiError extends Error {
@@ -99,6 +101,10 @@ export const api = {
   startRun: (caseId: string, run: { agentId: string; task: string }) => request<AgentRun>('POST', `/cases/${caseId}/runs`, run),
   cancelRun: (id: string) => request<AgentRun>('POST', `/runs/${id}/cancel`),
   runner: () => request<RunnerInfo>('GET', '/runner'),
+  casePipeline: (id: string) => request<CasePipeline>('GET', `/cases/${id}/pipeline`),
+  pausePipeline: (caseId: string) => request<CasePipeline>('POST', `/cases/${caseId}/pipeline/pause`),
+  resumePipeline: (caseId: string) => request<CasePipeline>('POST', `/cases/${caseId}/pipeline/resume`),
+  pipeline: () => request<{ enabled: boolean; pipeline: Pipeline | null }>('GET', '/pipeline'),
   casePullRequests: (id: string) => request<PullRequestWithEvents[]>('GET', `/cases/${id}/pull-requests`),
   actions: (status?: ActionStatus) => request<Action[]>('GET', status ? `/actions?status=${status}` : '/actions'),
   approve: (id: string, comment: string) => request<Action>('POST', `/actions/${id}/approve`, comment ? { comment } : {}),

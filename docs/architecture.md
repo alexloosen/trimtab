@@ -65,10 +65,11 @@ apps/server      ✅ Server process and CLI
   src/app.ts         wires services to the adapters
 packages/core    ✅ Domain model: actions, cases, agents, users, roles, audit chain, errors (pure)
 packages/db      ✅ Postgres: migrations and one store per area (all SQL)
-packages/policy  ✅ Policy parser and evaluator (pure); later capabilities and budgets
+packages/policy  ✅ Policy parser and evaluator (pure), with capabilities and budgets
+packages/pipeline ✅ Pipeline parser, event catalog and rule matching (pure)
 packages/connectors ✅ Connector interface, action type contracts, catalog, simulated outbox, mail (SMTP/IMAP), GitHub (git push, pull requests); later gitlab, jira, n8n
 agents/roles/    ✅ Role definitions: tools and instructions per agent role (ADR 0010)
-pipelines/          Pipeline definitions (e.g. customer-request.yaml)
+pipelines/       ✅ Pipeline definitions (customer-request.yaml)
 policies/        ✅ Policy files
 ```
 

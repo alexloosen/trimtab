@@ -46,6 +46,8 @@ export interface StartRunCommand {
   /** For roles that write code; may be left out if only one repository is configured. */
   repo?: string;
   by: Actor;
+  /** Set when a pipeline rule starts the run. */
+  trigger?: { pipelineVersion: string; rule: string };
 }
 
 /** Why a run's process was stopped early. */
@@ -131,6 +133,7 @@ export class AgentRunService {
       task,
       workspace: role.workspace ? this.#workspaceFor(role, caseOfRun, command.repo) : null,
       startedBy: command.by,
+      trigger: command.trigger ?? null,
     });
     await this.#pump();
     return getRun(this.#pool, run.id);

@@ -13,6 +13,7 @@
     "@trimtab/connectors": "*",
     "@trimtab/core": "*",
     "@trimtab/db": "*",
+    "@trimtab/pipeline": "*",
     "@trimtab/policy": "*",
     "fastify": "^5.12.8",
     "imapflow": "^2.12.2",

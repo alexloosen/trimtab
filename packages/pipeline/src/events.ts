@@ -1,0 +1,46 @@
+/**
+ * The case events a pipeline can react to (ADR 0012), with the attributes a rule's `when` can test.
+ * Each is derived from an audit entry, so the pipeline sees exactly what the audit log records.
+ */
+
+export type AttributeType = 'string' | 'boolean';
+
+export const PIPELINE_EVENTS = {
+  /** A case was opened by an agent, a person or mail. */
+  'case.opened': { source: 'string' },
+  /** A mail arrived in the case; `first` if it opened the case. */
+  'message.received': { first: 'boolean' },
+  /** An action was carried out. */
+  'action.executed': { type: 'string', agent: 'string' },
+  /** A person or the policy rejected an action. */
+  'action.rejected': { type: 'string', agent: 'string' },
+  /** Carrying out an action failed. */
+  'action.failed': { type: 'string', agent: 'string' },
+  /** An agent run ended: succeeded, failed, timed_out, cancelled or interrupted. */
+  'run.finished': { agent: 'string', status: 'string' },
+  /** A pull request of the case was opened. */
+  'pr.opened': { repo: 'string' },
+  /** Someone other than Trimtab commented on it. */
+  'pr.commented': { repo: 'string', author: 'string' },
+  /** A review was submitted: approved, changes_requested, commented or dismissed. */
+  'pr.reviewed': { repo: 'string', author: 'string', verdict: 'string' },
+  'pr.merged': { repo: 'string' },
+  'pr.closed': { repo: 'string' },
+} as const satisfies Record<string, Record<string, AttributeType>>;
+
+export type PipelineEventName = keyof typeof PIPELINE_EVENTS;
+
+export const PIPELINE_EVENT_NAMES = Object.keys(PIPELINE_EVENTS) as PipelineEventName[];
+
+export function isPipelineEventName(name: string): name is PipelineEventName {
+  return Object.hasOwn(PIPELINE_EVENTS, name);
+}
+
+/** One event on one case, as the engine hands it to the rules. */
+export interface PipelineEvent {
+  name: PipelineEventName;
+  caseId: string;
+  /** The audit entry it comes from. */
+  seq: number;
+  attributes: Record<string, string | boolean>;
+}

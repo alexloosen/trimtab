@@ -43,8 +43,16 @@ export function describeEntry(entry: AuditEntry, actions: Map<string, Action>): 
     }
     case 'action.failed':
       return `could not execute ${type}: ${String(entry.payload.error)}`;
-    case 'agent.run_requested':
-      return `asked agent ${String(entry.payload.agentId)} to work on the case`;
+    case 'agent.run_requested': {
+      const trigger = entry.payload.trigger as { rule?: unknown } | null | undefined;
+      return `asked agent ${String(entry.payload.agentId)} to work on the case${trigger ? ` (rule ${String(trigger.rule)})` : ''}`;
+    }
+    case 'pipeline.paused':
+      return 'paused the case’s pipeline';
+    case 'pipeline.resumed':
+      return 'resumed the case’s pipeline';
+    case 'pipeline.trigger_skipped':
+      return `did not start rule ${String(entry.payload.rule)}: ${String(entry.payload.reason)}`;
     case 'agent.run_started':
       return `started agent ${String(entry.payload.agentId)} with a token for this case`;
     case 'agent.run_finished':

@@ -8,34 +8,12 @@ import { fileURLToPath } from 'node:url';
 import { GitWorkspace } from '@trimtab/connectors';
 import type { AgentRun } from '@trimtab/core';
 import { claimNextQueuedRun, createRun } from '@trimtab/db';
-import type { AgentLauncher, LaunchResult, LaunchSpec } from '../src/runner/agent-launcher.ts';
+import type { LaunchSpec } from '../src/runner/agent-launcher.ts';
 import { agentEnvironment, ClaudeCodeLauncher, claudeArguments } from '../src/runner/claude-code-launcher.ts';
-import { loadRoles, parseRole, type RoleDefinition } from '../src/runner/roles.ts';
+import { loadRoles, parseRole } from '../src/runner/roles.ts';
 import { createServices, DEFAULT_RUNNER_OPTIONS, type RunnerOptions } from '../src/services/index.ts';
 import { apiClient, TEST_SETUP, useTestApp } from './helpers.ts';
-
-/** A launcher whose agent is a function: it gets the spec, acts with the token, and returns the outcome. */
-class ScriptedLauncher implements AgentLauncher {
-  readonly launches: LaunchSpec[] = [];
-  script: (spec: LaunchSpec) => Promise<Partial<LaunchResult>> = async () => ({ result: 'Done.' });
-
-  async launch(spec: LaunchSpec): Promise<LaunchResult> {
-    this.launches.push(spec);
-    const outcome = await this.script(spec);
-    return { ok: true, result: null, error: null, sessionId: null, costUsd: null, turns: null, ...outcome };
-  }
-}
-
-const role = (id: string, extra: Partial<RoleDefinition> = {}): RoleDefinition => ({
-  id,
-  description: `Test role ${id}`,
-  instructions: `You are ${id}.`,
-  tools: [],
-  allow: [],
-  workspace: false,
-  model: null,
-  ...extra,
-});
+import { gate, testRole as role, ScriptedLauncher } from './scripted-launcher.ts';
 
 const runsDir = mkdtempSync(join(tmpdir(), 'trimtab-runs-'));
 after(() => rmSync(runsDir, { recursive: true, force: true }));
@@ -75,13 +53,6 @@ async function finished(runId: string): Promise<AgentRun> {
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
   assert.fail(`run ${runId} did not end`);
-}
-
-/** Lets a test hold a scripted agent in the middle of its run. */
-function gate() {
-  let open!: () => void;
-  const opened = new Promise<void>((resolve) => (open = resolve));
-  return { open, opened };
 }
 
 const asAgent = (token: string, method: 'GET' | 'POST', url: string, payload?: Record<string, unknown>) =>
