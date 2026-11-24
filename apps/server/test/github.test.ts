@@ -250,3 +250,41 @@ test('the demo reset refuses databases that are not demo databases', async () =>
     /only works on a database whose name ends in _demo/,
   );
 });
+
+test('undoing on GitHub: a push goes back or away, a pull request closes, a comment is deleted', async () => {
+  const approver = { type: 'human' as const, id: 'approver' };
+  const undo = async (action: { id: string }) => {
+    const proposed = await services.undo.undo(action.id, 'Wrong turn.', approver);
+    await services.execution.drain();
+    return services.actions.get(proposed.id);
+  };
+
+  const first = commit('feature.txt', 'one');
+  const created = await carryOut('git.push', { repo: REPO, branch: 'agent/fix' }, { commit: first });
+  const second = commit('feature.txt', 'two');
+  const advanced = await carryOut('git.push', { repo: REPO, branch: 'agent/fix' }, { commit: second });
+  const back = await undo(advanced);
+  assert.deepEqual([back.status, back.execution?.result?.summary], ['executed', `acme/app:agent/fix back to ${first.slice(0, 7)}`]);
+  assert.equal(remoteHead('agent/fix'), first);
+  assert.equal((await undo(created)).status, 'executed');
+  assert.equal(remoteHead('agent/fix'), null, 'a branch the push created is deleted');
+
+  // Someone pushed on top since: the undo refuses instead of losing their commit.
+  const third = commit('feature.txt', 'three');
+  const pushed = await carryOut('git.push', { repo: REPO, branch: 'agent/fix' }, { commit: third });
+  const theirs = commit('feature.txt', 'theirs');
+  git(workingCopy, 'push', '-q', join(remoteRoot, 'acme', 'app.git'), `${theirs}:refs/heads/agent/fix`);
+  const refused = await undo(pushed);
+  assert.equal(refused.status, 'failed');
+  assert.match(String(refused.execution?.error), /agent\/fix is no longer at .{7}; someone pushed since, so undo it by hand/);
+  assert.equal(remoteHead('agent/fix'), theirs);
+
+  const opened = await carryOut('pr.open', { repo: REPO, base: 'main', head: 'agent/fix' }, { title: 'Fix' });
+  const comment = await carryOut('pr.comment', { repo: REPO, pr: 1 }, { body: 'Done.' });
+  assert.equal((await undo(comment)).execution?.result?.summary, 'Deleted the comment on acme/app#1');
+  assert.equal(github.comments.get(`${REPO}#1`)?.length, 0);
+  assert.equal((await undo(opened)).execution?.result?.summary, 'Closed acme/app#1');
+  assert.equal(github.pulls.get(REPO)?.[0]?.state, 'closed');
+
+  assert.equal(services.actions.catalog.canUndo('pr.merge'), false, 'a merge is undone by a revert commit, new work for a person');
+});

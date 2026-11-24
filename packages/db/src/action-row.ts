@@ -30,6 +30,8 @@ export interface ActionRow {
   amended_at: Date | null;
   amendment_comment: string | null;
   run_id: string | null;
+  requested_by_type: ActorType | null;
+  requested_by_id: string | null;
   created_at: Date;
   updated_at: Date;
 }
@@ -75,6 +77,7 @@ export function toAction(row: ActionRow): Action {
           }
         : null,
     runId: row.run_id,
+    requestedBy: row.requested_by_type && row.requested_by_id ? { type: row.requested_by_type, id: row.requested_by_id } : null,
     createdAt: row.created_at.toISOString(),
     updatedAt: row.updated_at.toISOString(),
   };

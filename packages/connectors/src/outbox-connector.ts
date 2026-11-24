@@ -34,6 +34,17 @@ export class OutboxConnector implements Connector {
     this.actionTypes = ACTION_TYPES.filter((spec) => !except.includes(spec.type));
   }
 
+  /** Everything it records can be undone in the outbox; reads changed nothing to undo. */
+  get undoableTypes(): readonly string[] {
+    return this.actionTypes.map((spec) => spec.type).filter((type) => SUMMARIES[type] !== undefined);
+  }
+
+  async compensate(original: Action, context: ExecutionContext): Promise<ConnectorResult> {
+    const summary = `Undid: ${SUMMARIES[original.type]?.(original) ?? original.type}`;
+    await context.recordInOutbox(summary);
+    return { simulated: true, summary };
+  }
+
   async execute(action: Action, context: ExecutionContext): Promise<ConnectorResult> {
     const summarize = SUMMARIES[action.type];
     if (!summarize) return { simulated: true, summary: 'Read-only: nothing changed.' };

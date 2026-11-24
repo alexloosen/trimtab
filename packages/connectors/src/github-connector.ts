@@ -34,6 +34,8 @@ const REPO_NAME = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 export class GithubConnector implements Connector {
   readonly id = 'github';
   readonly actionTypes: readonly ActionTypeSpec[] = ['git.push', 'pr.open', 'pr.comment', 'pr.merge'].map(actionType);
+  /** A merge is undone by a revert commit, which is new work for a person, not a compensation. */
+  readonly undoableTypes = ['git.push', 'pr.open', 'pr.comment'] as const;
   readonly #settings: GithubConnectorSettings;
   readonly #api: GithubApi;
   readonly #workspace: GitWorkspace;
@@ -42,6 +44,36 @@ export class GithubConnector implements Connector {
     this.#settings = settings;
     this.#api = new GithubApi({ token: settings.token, baseUrl: settings.apiUrl });
     this.#workspace = new GitWorkspace(settings);
+  }
+
+  async compensate(original: Action): Promise<ConnectorResult> {
+    const repo = this.#allowedRepo(String(original.target.repo));
+    const result = original.execution?.result ?? {};
+    switch (original.type) {
+      case 'git.push': {
+        const branch = String(original.target.branch);
+        const pushed = String(result.commit ?? original.payload.commit);
+        const previous = typeof result.previous === 'string' ? result.previous : null;
+        const reverted = await this.#workspace.revertPush(repo, branch, pushed, previous);
+        const what = previous ? `back to ${previous.slice(0, 7)}` : 'deleted';
+        return { summary: `${repo}:${branch} ${what}${reverted ? '' : ' already'}`, branch, restored: previous };
+      }
+      case 'pr.open': {
+        const number = Number(result.number);
+        if (!Number.isInteger(number)) throw new Error('The pull request was never opened, so there is nothing to close');
+        const pull = await this.#api.getPull(repo, number);
+        if (pull.state === 'closed') return { summary: `${repo}#${number} was closed already`, url: pull.html_url };
+        await this.#api.closePull(repo, number);
+        return { summary: `Closed ${repo}#${number}`, url: pull.html_url };
+      }
+      case 'pr.comment': {
+        if (typeof result.commentId !== 'number') throw new Error("The comment's id was not recorded; delete it on GitHub");
+        const deleted = await this.#api.deleteComment(repo, result.commentId);
+        return { summary: `${deleted ? 'Deleted' : 'Already deleted:'} the comment on ${repo}#${String(original.target.pr)}` };
+      }
+      default:
+        throw new Error(`The GitHub connector can't undo ${original.type}`);
+    }
   }
 
   async execute(action: Action, context: ExecutionContext): Promise<ConnectorResult> {
@@ -111,7 +143,7 @@ export class GithubConnector implements Connector {
     const marker = actionMarker(action.id);
     const earlier = (await this.#api.listComments(repo, pr)).find((comment) => comment.body.includes(marker));
     const comment = earlier ?? (await this.#api.createComment(repo, pr, `${String(action.payload.body)}\n\n${marker}`));
-    return { summary: `Comment on ${repo}#${pr}${earlier ? ' (posted before a retry)' : ''}`, url: comment.html_url };
+    return { summary: `Comment on ${repo}#${pr}${earlier ? ' (posted before a retry)' : ''}`, url: comment.html_url, commentId: comment.id };
   }
 
   async #merge(repo: string, pr: number, method: string): Promise<ConnectorResult> {

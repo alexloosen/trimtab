@@ -289,6 +289,8 @@ export interface Action {
   amendment: ActionAmendment | null;
   /** The agent run that proposed it, if Trimtab started the agent (ADR 0010); null for agents run elsewhere. */
   runId: string | null;
+  /** The person who asked for it, for actions Trimtab proposes on someone's behalf (undoing, ADR 0017). */
+  requestedBy: Actor | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -364,6 +366,24 @@ export interface OutboxEntry {
 
 /** The actor recorded for execution steps. */
 export const EXECUTOR: Actor = { type: 'system', id: 'executor' };
+
+/**
+ * Trimtab's own agent (ADR 0017): it proposes undo actions when a person asks for them, so they go
+ * through the policy and the executor like any action. It has no token and runs nowhere.
+ */
+export const TRIMTAB_AGENT_ID = 'trimtab';
+
+const UNDO_SUFFIX = '.undo';
+
+/** `git.push` → `git.push.undo`: the action type that undoes another (ADR 0017). */
+export function undoTypeOf(type: string): string {
+  return type + UNDO_SUFFIX;
+}
+
+/** `git.push.undo` → `git.push`; null for a type that undoes nothing. */
+export function undoneTypeOf(type: string): string | null {
+  return type.endsWith(UNDO_SUFFIX) ? type.slice(0, -UNDO_SUFFIX.length) : null;
+}
 
 /** The actor recorded for what circuit breakers do (ADR 0015). */
 export const BREAKER: Actor = { type: 'system', id: 'breaker' };

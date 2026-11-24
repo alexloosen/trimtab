@@ -82,6 +82,40 @@ export class MailConnector implements Connector {
     this.#transport.close();
   }
 
+  /** A draft can be deleted; a sent mail can't be taken back. */
+  get undoableTypes(): readonly string[] {
+    return this.#settings.drafts ? ['mail.draft'] : [];
+  }
+
+  async compensate(original: Action): Promise<ConnectorResult> {
+    const settings = this.#settings.drafts;
+    const messageId = original.execution?.result?.messageId;
+    if (original.type !== 'mail.draft' || !settings || typeof messageId !== 'string') {
+      throw new Error(`The mail connector can't undo this ${original.type}`);
+    }
+    const client = new ImapFlow({
+      host: settings.host,
+      port: settings.port,
+      secure: settings.secure,
+      auth: { user: settings.user, pass: settings.password },
+      logger: false,
+    });
+    await client.connect();
+    try {
+      const lock = await client.getMailboxLock(settings.mailbox);
+      try {
+        const found = (await client.search({ header: { 'message-id': bracket(messageId) } }, { uid: true })) || [];
+        if (found.length === 0) return { summary: `The draft to ${String(original.target.to)} was deleted already` };
+        await client.messageDelete(found, { uid: true });
+        return { summary: `Deleted the draft to ${String(original.target.to)}` };
+      } finally {
+        lock.release();
+      }
+    } finally {
+      await client.logout();
+    }
+  }
+
   async execute(action: Action, context: ExecutionContext): Promise<ConnectorResult> {
     const to = String(action.target.to);
     const subjectGiven = String(action.payload.subject);

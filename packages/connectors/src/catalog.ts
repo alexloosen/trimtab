@@ -1,5 +1,6 @@
-import { ValidationError, type JsonObject } from '@trimtab/core';
+import { undoTypeOf, ValidationError, type JsonObject } from '@trimtab/core';
 import AjvModule, { type ErrorObject, type ValidateFunction } from 'ajv';
+import { undoSpec } from './action-types.ts';
 import type { ActionTypeSpec, Connector } from './connector.ts';
 
 // Ajv is CommonJS; under Node's ESM interop its class is the default export's `default`.
@@ -33,7 +34,8 @@ export class ConnectorCatalog {
   constructor(connectors: readonly Connector[]) {
     const ajv = new Ajv({ allErrors: true, strict: true });
     for (const connector of connectors) {
-      for (const spec of connector.actionTypes) {
+      const undoable = (connector.undoableTypes ?? []).filter((type) => connector.actionTypes.some((spec) => spec.type === type));
+      for (const spec of [...connector.actionTypes, ...undoable.map(undoSpec)]) {
         const existing = this.#entries.get(spec.type);
         if (existing) throw new Error(`Action type ${spec.type} is offered by both ${existing.connector.id} and ${connector.id}`);
         this.#entries.set(spec.type, {
@@ -49,6 +51,11 @@ export class ConnectorCatalog {
   /** All action types, sorted by name. */
   specs(): ActionTypeSpec[] {
     return [...this.#entries.values()].map((entry) => entry.spec).sort((a, b) => a.type.localeCompare(b.type));
+  }
+
+  /** Whether Trimtab can undo actions of this type once they are carried out (ADR 0017). */
+  canUndo(type: string): boolean {
+    return this.#entries.has(undoTypeOf(type));
   }
 
   connectorFor(type: string): Connector {

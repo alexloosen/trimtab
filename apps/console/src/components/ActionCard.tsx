@@ -2,6 +2,7 @@ import type { Action, JsonObject } from '@trimtab/core';
 import { useState } from 'react';
 import { api } from '../api.ts';
 import { useRefresh } from '../lib/refresh.ts';
+import { useResource } from '../lib/resource.ts';
 import { AmendForm } from './AmendForm.tsx';
 import { can, useSession } from '../lib/session.ts';
 import { StatusBadge, TierBadge } from './badges.tsx';
@@ -47,11 +48,23 @@ function ActionContent({ action }: { action: Action }) {
   );
 }
 
-function Reversibility({ compensation }: { compensation: JsonObject | null }) {
-  if (!compensation) return <p className="reversibility irreversible">No compensation registered: this cannot be undone automatically.</p>;
+/**
+ * Whether Trimtab can undo it (ADR 0017): that is the connector's, not the agent's, to say. The
+ * agent's own note on undoing is shown as what it is, a suggestion.
+ */
+function Reversibility({ type, suggestion }: { type: string; suggestion: JsonObject | null }) {
+  const catalog = useResource('catalog', api.catalog);
+  const undoable = catalog.data?.find((entry) => entry.type === type)?.undoable;
+  if (undoable === undefined) return null;
   return (
-    <p className="reversibility">
-      Can be undone: <code>{text(compensation.type) ?? JSON.stringify(compensation)}</code>
+    <p className={undoable ? 'reversibility' : 'reversibility irreversible'}>
+      {undoable ? 'Trimtab can undo this once it is carried out.' : 'Trimtab cannot undo this once it is carried out.'}
+      {suggestion && (
+        <>
+          {' '}
+          The agent's note on undoing: <code>{text(suggestion.type) ?? JSON.stringify(suggestion)}</code>
+        </>
+      )}
     </p>
   );
 }
@@ -179,7 +192,7 @@ export function ActionCard({ action, caseTitle }: { action: Action; caseTitle?: 
         {action.riskReason ?? 'Not evaluated.'}
         {action.policyVersion && <code className="policy-version">{action.policyVersion}</code>}
       </div>
-      <Reversibility compensation={action.compensation} />
+      <Reversibility type={action.type} suggestion={action.compensation} />
 
       {action.status === 'queued' ? (
         !isEditing && <DecisionForm action={action} onEdit={() => setEditing(true)} />

@@ -104,6 +104,24 @@ export class GitWorkspace {
     await git(['worktree', 'add', '-b', branch, resolve(dir), 'FETCH_HEAD']);
   }
 
+  /**
+   * Undoes a push (ADR 0017): the branch goes back to `previous`, or is deleted if the push created
+   * it. Only if the branch is still at `pushed` (a lease): commits pushed on top since are never lost.
+   * Returns false if the branch is back already.
+   */
+  async revertPush(repo: string, branch: string, pushed: string, previous: string | null): Promise<boolean> {
+    const ref = `refs/heads/${branch}`;
+    const remote = this.remoteOf(repo);
+    const now = (await this.git(repo, ['ls-remote', remote, ref])).split(/\s/)[0] || null;
+    if (now === previous) return false;
+    try {
+      await this.git(repo, ['push', '--porcelain', `--force-with-lease=${ref}:${pushed}`, remote, `${previous ?? ''}:${ref}`]);
+    } catch (error) {
+      throw new Error(`${branch} is no longer at ${pushed.slice(0, 7)}; someone pushed since, so undo it by hand`, { cause: error });
+    }
+    return true;
+  }
+
   /** Removes a run's worktree; its commits stay on its branch. Uncommitted changes are lost. */
   async removeWorktree(repo: string, dir: string): Promise<void> {
     await this.git(repo, ['worktree', 'remove', '--force', resolve(dir)]);

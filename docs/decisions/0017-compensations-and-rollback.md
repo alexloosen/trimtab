@@ -1,6 +1,6 @@
 # 0017. Compensations come from connectors; rollback per case
 
-Status: Proposed
+Status: Accepted (implemented in phase 3, work package 5)
 Date: 2026-11-24
 
 ## Context
@@ -14,6 +14,8 @@ The risk model promises that T1 actions are reversible and run "with a compensat
 - **Rollback per case**: an approver rolls back a case. Trimtab lists its executed actions newest first, proposes an undo for each one that has a compensation, and names the ones that can't be undone, so a person sees what stays. The case's pipeline is paused first.
 - The agent's `compensation` field remains as the agent's own note ("how I would undo this"), shown to approvers, but it is no longer called a compensation in the console: it is a suggestion.
 - The policy can require a compensation: an action type whose connector has none can't be rated below T2.
+
+**As built.** Connectors declare `undoableTypes` and implement `compensate(original)`; the catalog adds a `<type>.undo` type for each (target `actionId`, no payload). Undo actions need an agent, since every action has one and paused agents' actions don't run: Trimtab's own agent `trimtab` proposes them, with no usable token, and the person is recorded as `requestedBy` and as the proposal's actor. The policy learns whether a type can be undone from the catalog (`Proposal.reversible`), so the package stays pure; a T1 rating of an irreversible type becomes T2 with the reason saying why. A rejected or failed undo can be tried again; one in progress or done can't be repeated. The agent's `compensation` field remains as its note.
 
 ## Consequences
 

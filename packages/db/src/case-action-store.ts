@@ -126,6 +126,8 @@ export interface ProposeActionInput {
   compensation?: JsonObject | null;
   /** The run the agent proposes from (ADR 0010): the action must belong to that run's case. */
   runId?: string | null;
+  /** The person Trimtab proposes it for (undoing, ADR 0017); recorded as the proposal's actor. */
+  requestedBy?: Actor | null;
 }
 
 /** A `repeat` circuit breaker that applies to the proposal's type (ADR 0015). */
@@ -241,8 +243,9 @@ export async function proposeAction(
     const inserted = await client.query<ActionRow>(
       `INSERT INTO actions
          (id, case_id, agent_id, type, target, payload, reason, compensation,
-          risk_tier, risk_reason, status, policy_version, decided_by_type, decided_by_id, decided_at, run_id)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, CASE WHEN $15 THEN now() END, $16)
+          risk_tier, risk_reason, status, policy_version, decided_by_type, decided_by_id, decided_at, run_id,
+          requested_by_type, requested_by_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, CASE WHEN $15 THEN now() END, $16, $17, $18)
        RETURNING *`,
       [
         randomUUID(),
@@ -261,12 +264,14 @@ export async function proposeAction(
         decidedByEngine ? POLICY_ENGINE.id : null,
         decidedByEngine,
         input.runId ?? null,
+        input.requestedBy?.type ?? null,
+        input.requestedBy?.id ?? null,
       ],
     );
     const action = toAction(inserted.rows[0]!);
 
     await appendAudit(client, {
-      actor: { type: 'agent', id: action.agentId },
+      actor: input.requestedBy ?? { type: 'agent', id: action.agentId },
       eventType: 'action.proposed',
       subject: { type: 'action', id: action.id },
       caseId: action.caseId,

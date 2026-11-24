@@ -33,18 +33,22 @@ export function isGranted(policy: Policy, agentId: string, type: string): boolea
 
 /**
  * Rates a proposal in three steps, each of which can only make the decision stricter:
- * 1. the first matching rule (or the fallback) gives tier, decision and reason;
+ * 1. the first matching rule (or the fallback) gives tier, decision and reason; an action rated T1
+ *    that can't be undone counts as T2, since T1 promises reversibility (ADR 0017);
  * 2. without a capability for the agent, the action is denied;
  * 3. beyond a budget, the action is queued or denied as the budget says.
  * Capabilities and budgets need `proposal.agentId`; budgets also need `usage`.
  */
 export function evaluate(policy: Policy, proposal: Proposal, usage?: Usage): Evaluation {
   const rule = policy.rules.find((candidate) => matchesActionType(candidate.match, proposal.type));
-  const tier = rule?.tier ?? policy.fallback.tier;
+  const rated = rule?.tier ?? policy.fallback.tier;
+  const irreversible = rated === 'T1' && proposal.reversible === false;
+  const tier = irreversible ? 'T2' : rated;
+  const reason = rule?.reason ?? policy.fallback.reason;
   const base: Evaluation = {
     tier,
     decision: rule?.decision ?? policy.tiers[tier],
-    reason: rule?.reason ?? policy.fallback.reason,
+    reason: irreversible ? `${reason} Trimtab can't undo it, though, so it counts as T2.` : reason,
     rule: rule?.match ?? 'fallback',
     limitedBy: null,
     policyVersion: policy.version,

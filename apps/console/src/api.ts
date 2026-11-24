@@ -67,6 +67,19 @@ export interface RunnerInfo {
   roles: { id: string; description: string; workspace: boolean; tools: string[]; allow: string[]; model: string | null }[];
 }
 
+/** An action type, and whether Trimtab can undo it once it is carried out (ADR 0017). */
+export interface CatalogEntry {
+  type: string;
+  description: string;
+  undoable: boolean;
+}
+
+/** An executed action of a case and how far undoing it got. */
+export interface RollbackItem {
+  action: Action;
+  undo: { state: 'possible' | 'in progress' | 'undone' | 'not possible'; reason: string | null; undoActionId: string | null };
+}
+
 export interface AuditPage {
   entries: AuditEntry[];
   nextAfterSeq: number;
@@ -108,6 +121,10 @@ export const api = {
   pauseCasePipeline: (caseId: string) => request<CasePipeline>('POST', `/cases/${caseId}/pipeline/pause`),
   resumeCasePipeline: (caseId: string) => request<CasePipeline>('POST', `/cases/${caseId}/pipeline/resume`),
   switches: () => request<Switches>('GET', '/switches'),
+  catalog: () => request<CatalogEntry[]>('GET', '/catalog'),
+  rollbackPlan: (caseId: string) => request<RollbackItem[]>('GET', `/cases/${caseId}/rollback`),
+  rollback: (caseId: string, reason: string) => request<RollbackItem[]>('POST', `/cases/${caseId}/rollback`, { reason }),
+  undo: (actionId: string, reason: string) => request<Action>('POST', `/actions/${actionId}/undo`, { reason }),
   incidents: (unresolved = false) => request<Incident[]>('GET', unresolved ? '/incidents?unresolved=true' : '/incidents'),
   incident: (id: string) => request<IncidentDetail>('GET', `/incidents/${id}`),
   openIncident: (incident: { title: string; summary: string; agentId?: string; pauseAgent?: boolean; caseIds?: string[] }) =>

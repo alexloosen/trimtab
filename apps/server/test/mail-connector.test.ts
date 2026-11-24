@@ -140,6 +140,15 @@ test('a draft is saved in the Drafts folder and not sent', async () => {
   assert.equal((await findMail('Drafts', messageId)).length, 1);
   assert.equal((await findMail('INBOX', messageId)).length, 0);
   assert.equal((await services.messages.ofCase(opened.id)).filter((m) => m.direction === 'out').length, 0);
+
+  // Undoing it deletes the draft (ADR 0017); a second try finds nothing left to delete.
+  const undo = await services.undo.undo(action.id, 'Wrong period.', { type: 'human', id: 'approver' });
+  await services.execution.drain();
+  const undone = await services.actions.get(undo.id);
+  assert.deepEqual([undone.status, undone.execution?.result?.summary], ['executed', `Deleted the draft to ${MAILBOX}`]);
+  assert.equal((await findMail('Drafts', messageId)).length, 0);
+  const again = await services.actions.catalog.connectorFor('mail.draft.undo').compensate?.(action, {} as never);
+  assert.equal(again?.summary, `The draft to ${MAILBOX} was deleted already`);
 });
 
 test('the customer\'s answer to Trimtab\'s mail finds its case through the watcher', async () => {

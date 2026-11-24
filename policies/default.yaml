@@ -16,6 +16,9 @@ fallback:
   reason: No rule covers this action type, so it is treated as critical until one does.
 
 rules:
+  - match: "**.undo"
+    tier: T1
+    reason: Undoes an internal action Trimtab carried out; a person asked for it.
   - match: "**.read"
     tier: T0
     reason: Read-only.
@@ -74,6 +77,9 @@ rules:
 # A capability is an action type pattern, optionally mapped to target fields
 # and patterns their values must match ("*" matches any characters).
 agents:
+  # Trimtab's own agent proposes undo actions when a person asks for them (ADR 0017).
+  trimtab:
+    may: ["**.undo"]
   intake:
     may:
       - mail.read

@@ -63,5 +63,8 @@ test('real connectors take over their types; the outbox simulates the rest', () 
   const layered = defaultCatalog([real]);
   assert.equal(layered.connectorFor('mail.send').id, 'real-mail');
   assert.equal(layered.connectorFor('ticket.create').id, 'outbox');
-  assert.deepEqual(layered.specs().map((s) => s.type), catalog.specs().map((s) => s.type), 'the set of types stays the same');
+  const originals = (c: typeof catalog) => c.specs().map((s) => s.type).filter((type) => !type.endsWith('.undo'));
+  assert.deepEqual(originals(layered), originals(catalog), 'the set of types stays the same');
+  assert.equal(layered.canUndo('mail.send'), false, 'the real connector has no compensation for it');
+  assert.equal(layered.canUndo('ticket.create'), true, 'the outbox undoes what it simulated');
 });

@@ -6,7 +6,10 @@ import { requireRole } from './auth.ts';
 export const executionRoutes: FastifyPluginAsync<{ services: Services }> = async (api, { services }) => {
   const read = { onRequest: requireRole('auditor') };
 
-  api.get('/catalog', read, async () => services.actions.catalog.specs());
+  // With whether Trimtab can undo each type (ADR 0017), for the console to say so on every action.
+  api.get('/catalog', read, async () =>
+    services.actions.catalog.specs().map((spec) => ({ ...spec, undoable: services.actions.catalog.canUndo(spec.type) })),
+  );
 
   api.get('/outbox', read, async () => services.execution.outbox());
 };

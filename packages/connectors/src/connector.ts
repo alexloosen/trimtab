@@ -69,6 +69,13 @@ export interface Connector {
    * `summary`, one line saying what happened. Throws on failure.
    */
   execute(action: Action, context: ExecutionContext): Promise<ConnectorResult>;
+  /** Types this connector can undo (ADR 0017); the catalog offers a `<type>.undo` type for each. */
+  undoableTypes?: readonly string[];
+  /**
+   * Undoes an action it carried out, from what its execution recorded (`original.execution.result`).
+   * Throws, with the reason, if it can't (e.g. a branch moved on since); must be idempotent like execute.
+   */
+  compensate?(original: Action, context: ExecutionContext): Promise<ConnectorResult>;
 }
 
 export interface ConnectorResult extends JsonObject {

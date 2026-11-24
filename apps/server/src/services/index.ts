@@ -16,6 +16,7 @@ import { DEFAULT_PIPELINE_OPTIONS, PipelineService, type PipelineOptions } from 
 import { IncidentService } from './incident-service.ts';
 import { PullRequestService } from './pull-request-service.ts';
 import { SwitchService } from './switch-service.ts';
+import { UndoService } from './undo-service.ts';
 import { UserService } from './user-service.ts';
 import type { Mailer } from '../mail/mailer.ts';
 
@@ -35,6 +36,7 @@ export * from './pipeline-events.ts';
 export * from './incident-service.ts';
 export * from './pull-request-service.ts';
 export * from './switch-service.ts';
+export * from './undo-service.ts';
 export * from './run-scope.ts';
 export * from './user-service.ts';
 
@@ -46,6 +48,7 @@ export interface Services {
   switches: SwitchService;
   incidents: IncidentService;
   breakers: BreakerService;
+  undo: UndoService;
   users: UserService;
   auth: AuthService;
   cases: CaseService;
@@ -99,14 +102,16 @@ export function createServices(pool: Pool, policy: Policy, options: Partial<Serv
   const approvals = new ApprovalMailService(pool, actions, mailer, notificationOptions);
   const runs = new AgentRunService(pool, options.runner ?? DEFAULT_RUNNER_OPTIONS, policy.costBudgets);
   const switches = new SwitchService(pool, runs);
+  const agents = new AgentService(pool);
   const breakers = new BreakerService(pool, policy, switches, options.breakers ?? DEFAULT_BREAKER_OPTIONS);
   return {
-    agents: new AgentService(pool),
+    agents,
     runs,
     pipeline: new PipelineService(pool, runs, switches, options.pipeline ?? DEFAULT_PIPELINE_OPTIONS),
     switches,
     incidents: new IncidentService(pool, switches),
     breakers,
+    undo: new UndoService(pool, actions, agents),
     users: new UserService(pool),
     auth: new AuthService(pool, options.auth ?? DEFAULT_AUTH_OPTIONS),
     cases: new CaseService(pool),

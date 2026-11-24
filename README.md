@@ -163,6 +163,8 @@ Three kill switches stop everything in their scope at once ([ADR 0014](docs/deci
 
 A banner on every page shows what is stopped, by whom and why. Resuming replays nothing: the inbox shows what waits. The CLI flips the same switches when the console is unreachable.
 
+Reversible actions can be undone ([ADR 0017](docs/decisions/0017-compensations-and-rollback.md)). The connector that carried an action out knows how to undo it from what it recorded: a push goes back to the previous commit (or the branch is deleted), a pull request is closed, a comment or a draft deleted, a simulated effect undone in the outbox. A sent mail or a merge can't be undone, so they are never T1: an action the policy rates T1 that Trimtab can't undo counts as T2. On a case's page under **Undoing**, an approver undoes one action or rolls back the whole case, which pauses its pipeline first and names what can't be undone. Undoing is itself an action (`<type>.undo`), proposed by Trimtab's own agent `trimtab` for the person who asked, rated by the policy and carried out by the executor, also while the original agent is paused.
+
 When something went wrong, an approver opens an **incident** (Incidents page): what is wrong, which agent, optionally pausing it at once. Notes record what was found; resolving it says what was done and can resume what the incident paused. Notes and resolutions stay out of the audit log, which keeps their hashes. Circuit breakers (see [Policy](#policy)) open incidents on their own.
 
 ## People and roles
@@ -210,6 +212,8 @@ All routes are under `/api`. Agents authenticate with `Authorization: Bearer <to
 | `POST` | `/agents` · `/agents/:id/rotate` | admin | Register agents and issue tokens; new tokens are returned once |
 | `POST` | `/agents/:id/pause` (`reason`) · `/agents/:id/resume` | approver | Kill switch for one agent: tokens refused, runs stopped, approved actions held |
 | `GET` | `/switches` | auditor | Which global kill switches are engaged, by whom and why |
+| `GET` · `POST` | `/cases/:id/rollback` (`reason`) | auditor · approver | A case's executed actions and whether each can be undone; roll the case back |
+| `POST` | `/actions/:id/undo` (`reason`) | approver | Undo one executed action |
 | `GET` | `/incidents?unresolved=` · `/incidents/:id` | auditor | Incidents, newest first; one with what it is about and its notes |
 | `POST` | `/incidents` · `/incidents/:id/notes` · `/contain` · `/resolve` | approver | Open (`title`, optional `summary`, `agentId`, `pauseAgent`, `caseIds`, `actionIds`, `runIds`), note (`text`), contain, resolve (`resolution`, `release`; lifting a halt needs an admin) |
 | `POST` | `/switches/halt` (`reason`) · `/switches/halt/release` | admin | Halt everything; lift the halt |

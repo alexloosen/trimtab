@@ -120,6 +120,11 @@ export interface Proposal {
   /** Without an agent, capabilities and budgets aren't checked (e.g. to describe a type in general). */
   agentId?: string;
   target?: Record<string, unknown>;
+  /**
+   * Whether Trimtab can undo it (its connector has a compensation, ADR 0017). `false` keeps it out
+   * of T1, which promises reversibility; unknown (undefined) changes nothing.
+   */
+  reversible?: boolean;
 }
 
 export class PolicyError extends Error {

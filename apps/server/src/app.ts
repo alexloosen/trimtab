@@ -23,6 +23,7 @@ import { metaRoutes } from './routes/meta-routes.ts';
 import { pipelineRoutes } from './routes/pipeline-routes.ts';
 import { runRoutes } from './routes/run-routes.ts';
 import { switchRoutes } from './routes/switch-routes.ts';
+import { undoRoutes } from './routes/undo-routes.ts';
 import { userRoutes } from './routes/user-routes.ts';
 import {
   createServices,
@@ -117,6 +118,7 @@ export function buildApp(options: AppOptions): FastifyInstance {
       await api.register(pipelineRoutes, { services });
       await api.register(switchRoutes, { services });
       await api.register(incidentRoutes, { services });
+      await api.register(undoRoutes, { services });
       await api.register(executionRoutes, { services });
       await api.register(auditRoutes, { services });
     },

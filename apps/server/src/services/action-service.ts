@@ -1,4 +1,4 @@
-import { canonicalize, PermissionError, ValidationError, type Action, type Actor, type JsonObject } from '@trimtab/core';
+import { canonicalize, PermissionError, undoneTypeOf, ValidationError, type Action, type Actor, type JsonObject } from '@trimtab/core';
 import type { ConnectorCatalog } from '@trimtab/connectors';
 import {
   amendAction,
@@ -68,6 +68,14 @@ export class ActionService {
   }
 
   /**
+   * Whether Trimtab can undo actions of this type, for the policy's rule that T1 means reversible
+   * (ADR 0017). Undo actions themselves aren't undone, so the question doesn't apply to them.
+   */
+  reversible(type: string): boolean | undefined {
+    return undoneTypeOf(type) === null ? this.#catalog.canUndo(type) : undefined;
+  }
+
+  /**
    * Checks the proposal against the catalog (ValidationError if no connector handles it in this
    * shape), then records it with the policy's decision: rule, the agent's capabilities and budgets.
    *
@@ -79,7 +87,8 @@ export class ActionService {
     const repeats = this.#policy.breakers.flatMap((breaker) =>
       breaker.when === 'repeat' && matchesActionType(breaker.match, command.type) ? [breaker] : [],
     );
-    const { action, tripped } = await proposeAction(this.#pool, command, (usage) => evaluate(this.#policy, command, usage), repeats);
+    const proposal = { ...command, reversible: this.reversible(command.type) };
+    const { action, tripped } = await proposeAction(this.#pool, command, (usage) => evaluate(this.#policy, proposal, usage), repeats);
     if (action.status === 'approved') this.#events.approved?.(action);
     if (action.status === 'queued') this.#events.queued?.(action);
     if (tripped) await this.#events.repeatTripped?.(tripped.name, action);
@@ -100,7 +109,7 @@ export class ActionService {
       throw new ValidationError('The amendment changes nothing');
     }
     this.#catalog.validate({ type: action.type, target, payload });
-    const evaluation = evaluate(this.#policy, { type: action.type, agentId: action.agentId, target });
+    const evaluation = evaluate(this.#policy, { type: action.type, agentId: action.agentId, target, reversible: this.reversible(action.type) });
     if (evaluation.decision === 'deny') throw new PermissionError(`The policy would refuse the amended action: ${evaluation.reason}`);
     const comment = command.comment?.trim() || null;
     return amendAction(this.#pool, id, { target, payload, evaluation, by: command.by, comment });

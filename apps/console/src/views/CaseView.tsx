@@ -8,6 +8,7 @@ import { StatusBadge, TierBadge } from '../components/badges.tsx';
 import { ErrorNote, PageHeader } from '../components/page.tsx';
 import { PullRequests } from '../components/PullRequests.tsx';
 import { Timeline } from '../components/Timeline.tsx';
+import { UndoSection } from '../components/UndoSection.tsx';
 import { ActorName, Time } from '../components/values.tsx';
 import { useRefresh } from '../lib/refresh.ts';
 import { useResource } from '../lib/resource.ts';
@@ -23,6 +24,7 @@ export function CaseView({ id }: { id: string }) {
   const messages = useResource(`case-messages:${id}:${version}`, () => api.caseMessages(id), 10000);
   const runs = useResource(`case-runs:${id}:${version}`, () => api.caseRuns(id), 3000);
   const runner = useResource('runner', api.runner);
+  const rollback = useResource(`case-rollback:${id}:${version}`, () => api.rollbackPlan(id), 5000);
   const pipelineInfo = useResource('pipeline', api.pipeline);
   const casePipeline = useResource(`case-pipeline:${id}:${version}`, () => api.casePipeline(id), 3000);
   const pullRequests = useResource(`case-pull-requests:${id}:${version}`, () => api.casePullRequests(id), 10000);
@@ -119,6 +121,13 @@ export function CaseView({ id }: { id: string }) {
           </div>
         )}
       </section>
+
+      {rollback.data && rollback.data.length > 0 && (
+        <section className="section">
+          <h2>Undoing</h2>
+          <UndoSection caseId={id} items={rollback.data} mayDecide={can(user, 'approver')} />
+        </section>
+      )}
 
       <section className="section">
         <h2>Timeline</h2>

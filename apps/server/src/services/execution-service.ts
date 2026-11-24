@@ -1,9 +1,10 @@
-import { caseReference, EXECUTOR, type Action, type OutboxEntry } from '@trimtab/core';
-import type { ConnectorCatalog, ExecutionContext } from '@trimtab/connectors';
+import { caseReference, EXECUTOR, undoneTypeOf, type Action, type OutboxEntry } from '@trimtab/core';
+import type { Connector, ConnectorCatalog, ConnectorResult, ExecutionContext } from '@trimtab/connectors';
 import {
   claimNextAction,
   completeAction,
   failAction,
+  getAction,
   getCase,
   listMessages,
   listOutbox,
@@ -52,11 +53,18 @@ export class ExecutionService {
     if (!action) return null;
     try {
       const connector = this.#catalog.connectorFor(action.type);
-      const result = await connector.execute(action, await this.#contextFor(action, connector.id));
+      const context = await this.#contextFor(action, connector.id);
+      const result = undoneTypeOf(action.type) === null ? await connector.execute(action, context) : await this.#compensate(connector, action, context);
       return await completeAction(this.#pool, action.id, result);
     } catch (error) {
       return failAction(this.#pool, action.id, error instanceof Error ? error.message : String(error));
     }
+  }
+
+  /** Carries out an undo action (ADR 0017): the connector undoes the original from what it recorded. */
+  async #compensate(connector: Connector, undo: Action, context: ExecutionContext): Promise<ConnectorResult> {
+    if (!connector.compensate) throw new Error(`${connector.id} can't undo ${undo.type}`);
+    return connector.compensate(await getAction(this.#pool, String(undo.target.actionId)), context);
   }
 
   /** What a connector may use: the case, its conversation, and places to record what it did. */

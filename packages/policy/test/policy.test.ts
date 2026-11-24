@@ -135,3 +135,12 @@ budgets:
   assert.throws(broken('{ usd: 1, per: week, reason: r }'), /policy\.budgets\[0\]\.per must be one of run, hour, day/);
   assert.throws(broken('{ usd: 1, per: run, max: 3, reason: r }'), /policy\.budgets\[0\]\.max is not a known field/);
 });
+
+test('an action Trimtab cannot undo is never T1, since T1 promises reversibility', () => {
+  const policy = parsePolicy(MINIMAL.replace('rules:', 'rules:\n  - { match: ticket.comment, tier: T1, reason: Internal. }'));
+  assert.deepEqual(evaluate(policy, { type: 'ticket.comment', reversible: true }).tier, 'T1');
+  const irreversible = evaluate(policy, { type: 'ticket.comment', reversible: false });
+  assert.deepEqual([irreversible.tier, irreversible.decision], ['T2', 'queue']);
+  assert.equal(irreversible.reason, "Internal. Trimtab can't undo it, though, so it counts as T2.");
+  assert.equal(evaluate(policy, { type: 'mail.send', reversible: false }).tier, 'T2', 'other tiers are left alone');
+});

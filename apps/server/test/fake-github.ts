@@ -93,6 +93,25 @@ export class FakeGithub {
       return pull ? this.#view(repo, pull) : reply.code(404).send({ message: 'Not Found' });
     });
 
+    app.patch<{ Params: PullParams; Body: { state: 'closed' } }>('/repos/:owner/:name/pulls/:number', async (request, reply) => {
+      const repo = `${request.params.owner}/${request.params.name}`;
+      const pull = this.#pull(repo, Number(request.params.number));
+      if (!pull) return reply.code(404).send({ message: 'Not Found' });
+      Object.assign(pull, { state: request.body.state, closed_at: new Date().toISOString() });
+      return this.#view(repo, pull);
+    });
+
+    app.delete<{ Params: { owner: string; name: string; id: string } }>('/repos/:owner/:name/issues/comments/:id', async (request, reply) => {
+      for (const comments of this.comments.values()) {
+        const index = comments.findIndex((comment) => comment.id === Number(request.params.id));
+        if (index >= 0) {
+          comments.splice(index, 1);
+          return reply.code(204).send();
+        }
+      }
+      return reply.code(404).send({ message: 'Not Found' });
+    });
+
     app.put<{ Params: PullParams; Body: { merge_method: string } }>('/repos/:owner/:name/pulls/:number/merge', async (request, reply) => {
       const pull = this.#pull(`${request.params.owner}/${request.params.name}`, Number(request.params.number));
       if (!pull) return reply.code(404).send({ message: 'Not Found' });

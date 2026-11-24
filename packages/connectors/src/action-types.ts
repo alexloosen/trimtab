@@ -1,3 +1,4 @@
+import { undoTypeOf } from '@trimtab/core';
 import type { ActionTypeSpec, JsonSchema } from './connector.ts';
 
 /**
@@ -105,6 +106,16 @@ export const ACTION_TYPES: readonly ActionTypeSpec[] = [
     payload: object({ amountEur: { type: 'number', exclusiveMinimum: 0 } }),
   },
 ];
+
+/** The type that undoes `type` (ADR 0017): it names the action to undo, nothing else. */
+export function undoSpec(type: string): ActionTypeSpec {
+  return {
+    type: undoTypeOf(type),
+    description: `Undo a ${type} that was carried out, from what its execution recorded.`,
+    target: object({ actionId: { type: 'string', pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' } }),
+    payload: empty,
+  };
+}
 
 /** The spec of one action type; throws for an unknown type (a programming error, not user input). */
 export function actionType(type: string): ActionTypeSpec {

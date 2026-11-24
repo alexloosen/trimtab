@@ -20,7 +20,7 @@ One short record per decision a newcomer would otherwise question. Records are n
 | [0014](0014-kill-switches.md) | Kill switches: agent, pipeline, everything | Accepted |
 | [0015](0015-circuit-breakers-and-incidents.md) | Circuit breakers open incidents | Accepted |
 | [0016](0016-hard-budgets.md) | Hard budgets for actions and model cost | Accepted |
-| [0017](0017-compensations-and-rollback.md) | Compensations come from connectors; rollback per case | Proposed |
+| [0017](0017-compensations-and-rollback.md) | Compensations come from connectors; rollback per case | Accepted |
 
 ## Template
 

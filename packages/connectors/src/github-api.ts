@@ -109,6 +109,17 @@ export class GithubApi {
     await this.#request('PATCH', `/repos/${repo}/pulls/${number}`, { state: 'closed' });
   }
 
+  /** Resolves false if the comment is gone already. */
+  async deleteComment(repo: string, commentId: number): Promise<boolean> {
+    try {
+      await this.#request('DELETE', `/repos/${repo}/issues/comments/${commentId}`);
+      return true;
+    } catch (error) {
+      if (error instanceof GithubApiError && error.status === 404) return false;
+      throw error;
+    }
+  }
+
   /** Branch names starting with the prefix, e.g. `agent/`. */
   async listBranches(repo: string, prefix: string): Promise<string[]> {
     const refs = await this.#request<{ ref: string }[]>('GET', `/repos/${repo}/git/matching-refs/heads/${prefix}`);
