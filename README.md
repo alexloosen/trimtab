@@ -97,7 +97,18 @@ budgets:                        # rate limits per agent
     reason: A burst of customer mails points to a loop or a misunderstanding.
 ```
 
-Each check can only make the decision stricter: rule, then capability, then budgets. The policy's version is its id plus a hash of the file, and it is recorded with every decision. Check a changed file with `npm run trimtab -- policy check`, then restart the server.
+Circuit breakers say what Trimtab treats as abnormal ([ADR 0015](docs/decisions/0015-circuit-breakers-and-incidents.md)). One that trips stops what it names (the agent by default, or `pause: pipeline` / `halt`) and opens an incident:
+
+```yaml
+breakers:
+  - name: same-action-again
+    when: repeat                # the same type, target and payload again; also rejections, failures, cost
+    count: 3
+    minutes: 30
+    reason: The same action proposed three times in half an hour points to a loop.
+```
+
+A `repeat` breaker is checked inside the proposal, so the action that trips it is held for a person; the others watch the audit log for rejections, failed executions and run cost. Each check can only make the decision stricter: rule, then capability, then budgets, then breakers. The policy's version is its id plus a hash of the file, and it is recorded with every decision and every trip. Check a changed file with `npm run trimtab -- policy check`, then restart the server.
 
 ## Agents
 
@@ -147,7 +158,7 @@ Three kill switches stop everything in their scope at once ([ADR 0014](docs/deci
 
 A banner on every page shows what is stopped, by whom and why. Resuming replays nothing: the inbox shows what waits. The CLI flips the same switches when the console is unreachable.
 
-When something went wrong, an approver opens an **incident** (Incidents page): what is wrong, which agent, optionally pausing it at once. Notes record what was found; resolving it says what was done and can resume what the incident paused. Notes and resolutions stay out of the audit log, which keeps their hashes. Circuit breakers will open incidents on their own ([ADR 0015](docs/decisions/0015-circuit-breakers-and-incidents.md)).
+When something went wrong, an approver opens an **incident** (Incidents page): what is wrong, which agent, optionally pausing it at once. Notes record what was found; resolving it says what was done and can resume what the incident paused. Notes and resolutions stay out of the audit log, which keeps their hashes. Circuit breakers (see [Policy](#policy)) open incidents on their own.
 
 ## People and roles
 

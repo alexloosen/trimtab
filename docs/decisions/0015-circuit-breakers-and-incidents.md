@@ -1,6 +1,6 @@
 # 0015. Circuit breakers open incidents
 
-Status: Accepted (incidents implemented in phase 3, work package 2; breakers follow in work package 3)
+Status: Accepted (implemented in phase 3, work packages 2 and 3)
 Date: 2026-11-24
 
 ## Context
@@ -17,6 +17,8 @@ A person makes a mistake once; an agent with a wrong pattern makes it a thousand
 - **Breakers watch the audit log**, like the pipeline engine (ADR 0012): a cursor, no events of their own, and a restart misses nothing. Their checks run in the proposal's transaction for `repeat`, so the action that trips the breaker is itself held back (queued, not executed).
 - **Tripping uses the kill switches** (ADR 0014): the rule names the scope it pauses, the agent by default, or the pipeline, or everything. The pause is recorded with the breaker as actor and the rule as reason.
 - **Every trip opens an incident**: a record with the rule, the agent, the cases, the actions that matched, the switch it flipped, and a status (`open`, `contained`, `resolved`). Approvers see open incidents in the console's navigation, resolve them with a note, and resume what was paused from the incident. People can open incidents by hand too. The full incident flow, with postmortem and proposed policy change, is phase 4.
+
+**As built (breakers).** Conditions take `count`, `of`, `minutes` and `usd` as plain numbers, and `match` (default `**`). One problem makes one incident: a breaker doesn't trip for a scope that is stopped already, whoever stopped it. The breakers' cursor starts at the end of the audit log, so adding a breaker doesn't judge the past. The per-agent lock in the proposal transaction also prepares hard budgets (ADR 0016).
 
 ## Consequences
 

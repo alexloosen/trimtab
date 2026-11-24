@@ -91,3 +91,29 @@ test('the shipped default policy is valid and covers the reference pipeline', as
   assert.ok(!may('intake', 'payment.card.charge'));
   assert.ok(!may('someone-else', 'mail.read'));
 });
+
+test('breakers are parsed with their defaults, and mistakes name their place', () => {
+  const policy = parsePolicy(`${MINIMAL}
+breakers:
+  - { name: loop, when: repeat, count: 3, minutes: 30, reason: Looping. }
+  - { name: refused, when: rejections, match: "mail.*", count: 3, of: 5, pause: pipeline, reason: Refused. }
+  - { name: spend, when: cost, usd: 2.5, minutes: 60, pause: halt, reason: Expensive. }
+`);
+  assert.deepEqual(policy.breakers, [
+    { name: 'loop', when: 'repeat', match: '**', count: 3, minutes: 30, pause: 'agent', reason: 'Looping.' },
+    { name: 'refused', when: 'rejections', match: 'mail.*', count: 3, of: 5, pause: 'pipeline', reason: 'Refused.' },
+    { name: 'spend', when: 'cost', usd: 2.5, minutes: 60, pause: 'halt', reason: 'Expensive.' },
+  ]);
+  assert.deepEqual(parsePolicy(MINIMAL).breakers, [], 'no breakers section, no breakers');
+
+  const broken = (breaker: string) => () => parsePolicy(`${MINIMAL}\nbreakers:\n  - ${breaker}\n`);
+  assert.throws(broken('{ name: x, when: often, reason: r }'), /policy\.breakers\[0\]\.when must be one of repeat, rejections, failures, cost/);
+  assert.throws(broken('{ name: x, when: failures, count: 0, reason: r }'), /policy\.breakers\[0\]\.count must be a whole number of 1 or more/);
+  assert.throws(broken('{ name: x, when: rejections, count: 5, of: 3, reason: r }'), /policy\.breakers\[0\]\.of must be at least count/);
+  assert.throws(broken('{ name: x, when: cost, usd: 5, minutes: 60, match: "mail.*", reason: r }'), /policy\.breakers\[0\]\.match is not a known field/);
+  assert.throws(broken('{ name: x, when: failures, count: 2, pause: everything, reason: r }'), /policy\.breakers\[0\]\.pause must be one of agent, pipeline, halt/);
+  assert.throws(
+    () => parsePolicy(`${MINIMAL}\nbreakers:\n  - { name: x, when: failures, count: 2, reason: r }\n  - { name: x, when: failures, count: 3, reason: r }\n`),
+    /the name x is used twice/,
+  );
+});

@@ -128,14 +128,30 @@ export interface ProposeActionInput {
   runId?: string | null;
 }
 
+/** A `repeat` circuit breaker that applies to the proposal's type (ADR 0015). */
+export interface RepeatBreaker {
+  name: string;
+  /** Trips when the same action is proposed this many times... */
+  count: number;
+  /** ...within this many minutes. */
+  minutes: number;
+  reason: string;
+}
+
+export interface ProposalResult {
+  action: Action;
+  /** The repeat breaker this proposal tripped; the action is then held for a person. */
+  tripped: RepeatBreaker | null;
+}
+
 /** What the policy engine decided. Structurally the same as @trimtab/policy's Evaluation. */
 export interface ActionEvaluation {
   tier: RiskTier;
   decision: 'allow' | 'queue' | 'deny';
   reason: string;
   rule: string;
-  /** What made the decision stricter than the rule's: a missing capability, an exceeded budget, or a halt. */
-  limitedBy: 'capability' | 'budget' | 'halt' | null;
+  /** What made the decision stricter than the rule's: a missing capability, an exceeded budget, a halt or a breaker. */
+  limitedBy: 'capability' | 'budget' | 'halt' | 'breaker' | null;
   policyVersion: string;
 }
 
@@ -151,6 +167,36 @@ async function heldWhileHalted(client: PoolClient, evaluation: ActionEvaluation)
   const halt = (await getSwitches(client)).halt;
   if (!halt) return evaluation;
   return { ...evaluation, decision: 'queue', limitedBy: 'halt', reason: `Trimtab is halted (${halt.reason}); ${evaluation.reason}` };
+}
+
+/**
+ * Counts how often the agent proposed this very action (type, target and payload; jsonb compares
+ * content, not formatting) within each repeat breaker's window. The first breaker this proposal
+ * reaches holds it for a person. Runs under the agent's lock, so concurrent proposals count each other.
+ */
+async function checkRepeats(
+  client: PoolClient,
+  input: ProposeActionInput,
+  breakers: readonly RepeatBreaker[],
+  evaluation: ActionEvaluation,
+): Promise<{ evaluation: ActionEvaluation; tripped: RepeatBreaker | null }> {
+  for (const breaker of breakers) {
+    const earlier = await client.query<{ count: string }>(
+      `SELECT count(*) AS count FROM actions
+       WHERE agent_id = $1 AND type = $2 AND target = $3::jsonb AND payload = $4::jsonb
+         AND created_at > now() - make_interval(mins => $5)`,
+      [input.agentId, input.type, JSON.stringify(input.target), JSON.stringify(input.payload), breaker.minutes],
+    );
+    if (Number(earlier.rows[0]?.count ?? 0) + 1 < breaker.count) continue;
+    const held: ActionEvaluation = {
+      ...evaluation,
+      decision: evaluation.decision === 'deny' ? 'deny' : 'queue',
+      limitedBy: 'breaker',
+      reason: `Circuit breaker ${breaker.name}: ${breaker.reason}`,
+    };
+    return { evaluation: held, tripped: breaker };
+  }
+  return { evaluation, tripped: null };
 }
 
 /** A run token only works for its own case, and only while the run is running. */
@@ -170,7 +216,12 @@ async function assertRunMayPropose(client: PoolClient, runId: string, agentId: s
  * `action.proposed` by the agent, then `action.evaluated` by the policy engine. Nothing is executed.
  * While Trimtab is halted, an action the policy would allow is queued for a person instead.
  */
-export async function proposeAction(pool: Pool, input: ProposeActionInput, rated: ActionEvaluation): Promise<Action> {
+export async function proposeAction(
+  pool: Pool,
+  input: ProposeActionInput,
+  rated: ActionEvaluation,
+  repeatBreakers: readonly RepeatBreaker[] = [],
+): Promise<ProposalResult> {
   return withTransaction(pool, async (client) => {
     const parent = await client.query('SELECT 1 FROM cases WHERE id = $1 FOR SHARE', [input.caseId]);
     if (parent.rowCount === 0) throw new NotFoundError('Case', input.caseId);
@@ -179,7 +230,9 @@ export async function proposeAction(pool: Pool, input: ProposeActionInput, rated
     if (!agent.rows[0]) throw new NotFoundError('Agent', input.agentId);
     if (agent.rows[0].status !== 'active') throw new PermissionError(`Agent ${input.agentId} is ${agent.rows[0].status}`);
     if (input.runId) await assertRunMayPropose(client, input.runId, input.agentId, input.caseId);
-    const evaluation = await heldWhileHalted(client, rated);
+    // One proposal per agent at a time, so breakers (and budgets) see every earlier one.
+    await client.query("SELECT pg_advisory_xact_lock(hashtext('agent:' || $1))", [input.agentId]);
+    const { evaluation, tripped } = await checkRepeats(client, input, repeatBreakers, await heldWhileHalted(client, rated));
 
     const status = STATUS_FOR_DECISION[evaluation.decision];
     assertTransition('proposed', status);
@@ -238,7 +291,7 @@ export async function proposeAction(pool: Pool, input: ProposeActionInput, rated
         limitedBy: evaluation.limitedBy,
       },
     });
-    return action;
+    return { action, tripped };
   });
 }
 

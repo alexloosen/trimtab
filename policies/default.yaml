@@ -111,3 +111,26 @@ budgets:
     per: hour
     onExceed: deny
     reason: No role of the reference pipeline needs this many actions; something is looping.
+
+# Circuit breakers (ADR 0015): behavior Trimtab treats as abnormal. A breaker that trips pauses the
+# agent (or, with pause: pipeline / halt, more) and opens an incident for a person to look at.
+breakers:
+  - name: same-action-again
+    when: repeat
+    count: 3
+    minutes: 30
+    reason: The same action proposed three times in half an hour points to a loop.
+  - name: many-rejections
+    when: rejections
+    count: 3
+    of: 5
+    reason: People keep rejecting what this agent proposes.
+  - name: failures-in-a-row
+    when: failures
+    count: 3
+    reason: Its actions keep failing; something it relies on is broken.
+  - name: cost-spike
+    when: cost
+    usd: 5
+    minutes: 60
+    reason: More model cost in an hour than a whole pass through the pipeline needs.

@@ -314,7 +314,9 @@ ${mail.text.trim()}
     const config = loadConfig();
     const policy = await loadPolicy(config.policyFile);
     const agents = policy.agents ? `${Object.keys(policy.agents).length} agents with capabilities` : 'no capabilities (every agent may propose everything)';
-    console.log(`${config.policyFile} is valid: ${policy.version}, ${policy.rules.length} rules, ${agents}, ${policy.budgets.length} budgets`);
+    console.log(
+      `${config.policyFile} is valid: ${policy.version}, ${policy.rules.length} rules, ${agents}, ${policy.budgets.length} budgets, ${policy.breakers.length} breakers`,
+    );
     return 0;
   }
 

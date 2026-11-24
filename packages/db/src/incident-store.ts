@@ -73,6 +73,8 @@ export interface OpenIncidentInput {
   switch: IncidentSwitch | null;
   links: { type: IncidentLink['type']; id: string }[];
   by: Actor;
+  /** For breaker trips: the policy version whose rule tripped. */
+  policyVersion?: string | null;
 }
 
 const LINK_TABLES: Record<IncidentLink['type'], string> = { case: 'cases', action: 'actions', run: 'agent_runs' };
@@ -127,6 +129,7 @@ export async function openIncident(pool: Pool, input: OpenIncidentInput): Promis
       actor: input.by,
       eventType: 'incident.opened',
       subject: { type: 'incident', id: incident.id },
+      policyVersion: input.policyVersion ?? null,
       payload: {
         reference: incidentReference(incident.number),
         title: incident.title,

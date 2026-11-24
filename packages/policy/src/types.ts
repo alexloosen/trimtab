@@ -38,6 +38,34 @@ export interface Budget {
   reason: string;
 }
 
+export const BREAKER_CONDITIONS = ['repeat', 'rejections', 'failures', 'cost'] as const;
+export type BreakerCondition = (typeof BREAKER_CONDITIONS)[number];
+
+/** What a tripped breaker stops (ADR 0014's kill switches). */
+export const BREAKER_SCOPES = ['agent', 'pipeline', 'halt'] as const;
+export type BreakerScope = (typeof BREAKER_SCOPES)[number];
+
+interface BreakerBase {
+  /** Unique in the policy; named in the incident and the audit log. */
+  name: string;
+  reason: string;
+  pause: BreakerScope;
+}
+
+/**
+ * A circuit breaker (ADR 0015): a pattern of an agent's behavior Trimtab treats as abnormal. When it
+ * trips, the scope it names is stopped and an incident is opened.
+ */
+export type Breaker =
+  /** The same action (type, target and payload) proposed `count` times within `minutes`. */
+  | (BreakerBase & { when: 'repeat'; match: string; count: number; minutes: number })
+  /** `count` of the agent's last `of` decided actions rejected, by people or the policy. */
+  | (BreakerBase & { when: 'rejections'; match: string; count: number; of: number })
+  /** The agent's last `count` executions failed. */
+  | (BreakerBase & { when: 'failures'; match: string; count: number })
+  /** The agent's runs cost more than `usd` within `minutes`. */
+  | (BreakerBase & { when: 'cost'; usd: number; minutes: number });
+
 export interface Policy {
   id: string;
   /** `<id>@<first 12 hex chars of the source's SHA-256>`; changes whenever the file changes. */
@@ -54,6 +82,7 @@ export interface Policy {
    */
   agents: Record<string, AgentGrant> | null;
   budgets: Budget[];
+  breakers: Breaker[];
 }
 
 /** An agent's recent proposals (rejected ones excluded), counted per action type and period. */

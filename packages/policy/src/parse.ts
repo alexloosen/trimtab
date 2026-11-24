@@ -3,10 +3,15 @@ import { RISK_TIERS, type RiskTier } from '@trimtab/core';
 import { parse } from 'yaml';
 import { TYPE_PATTERN } from './patterns.ts';
 import {
+  BREAKER_CONDITIONS,
+  BREAKER_SCOPES,
   BUDGET_PERIODS,
   DECISIONS,
   PolicyError,
   type AgentGrant,
+  type Breaker,
+  type BreakerCondition,
+  type BreakerScope,
   type Budget,
   type BudgetPeriod,
   type Capability,
@@ -112,6 +117,53 @@ function parseBudget(raw: unknown, path: string): Budget {
   };
 }
 
+function positiveInteger(value: unknown, path: string): number {
+  if (!Number.isInteger(value) || (value as number) < 1) throw new PolicyError(`${path} must be a whole number of 1 or more`);
+  return value as number;
+}
+
+const BREAKER_FIELDS: Record<BreakerCondition, readonly string[]> = {
+  repeat: ['match', 'count', 'minutes'],
+  rejections: ['match', 'count', 'of'],
+  failures: ['match', 'count'],
+  cost: ['usd', 'minutes'],
+};
+
+function parseBreaker(raw: unknown, path: string): Breaker {
+  const record = requireRecord(raw, path);
+  const when = record.when as BreakerCondition;
+  if (!BREAKER_CONDITIONS.includes(when)) throw new PolicyError(`${path}.when must be one of ${BREAKER_CONDITIONS.join(', ')}`);
+  rejectUnknownKeys(record, ['name', 'when', 'pause', 'reason', ...BREAKER_FIELDS[when]], path);
+  const name = requireString(record.name, `${path}.name`);
+  if (!ID_PATTERN.test(name)) throw new PolicyError(`${path}.name must be lower case letters, digits, ".", "_" or "-"`);
+  const pause = (record.pause ?? 'agent') as BreakerScope;
+  if (!BREAKER_SCOPES.includes(pause)) throw new PolicyError(`${path}.pause must be one of ${BREAKER_SCOPES.join(', ')}`);
+  const base = { name, pause, reason: requireString(record.reason, `${path}.reason`) };
+  const match = () => (record.match === undefined ? '**' : requireTypePattern(record.match, `${path}.match`));
+  switch (when) {
+    case 'repeat':
+      return {
+        ...base,
+        when,
+        match: match(),
+        count: positiveInteger(record.count, `${path}.count`),
+        minutes: positiveInteger(record.minutes, `${path}.minutes`),
+      };
+    case 'rejections': {
+      const count = positiveInteger(record.count, `${path}.count`);
+      const of = positiveInteger(record.of, `${path}.of`);
+      if (of < count) throw new PolicyError(`${path}.of must be at least count`);
+      return { ...base, when, match: match(), count, of };
+    }
+    case 'failures':
+      return { ...base, when, match: match(), count: positiveInteger(record.count, `${path}.count`) };
+    case 'cost': {
+      if (typeof record.usd !== 'number' || !(record.usd > 0)) throw new PolicyError(`${path}.usd must be a positive number`);
+      return { ...base, when, usd: record.usd, minutes: positiveInteger(record.minutes, `${path}.minutes`) };
+    }
+  }
+}
+
 /** Parses and validates a policy written in YAML. Throws PolicyError with the offending path. */
 export function parsePolicy(source: string): Policy {
   let doc: unknown;
@@ -121,7 +173,7 @@ export function parsePolicy(source: string): Policy {
     throw new PolicyError(`Invalid YAML: ${error instanceof Error ? error.message : String(error)}`);
   }
   if (!isRecord(doc)) throw new PolicyError('A policy must be a YAML mapping');
-  rejectUnknownKeys(doc, ['id', 'description', 'tiers', 'fallback', 'rules', 'agents', 'budgets'], 'policy');
+  rejectUnknownKeys(doc, ['id', 'description', 'tiers', 'fallback', 'rules', 'agents', 'budgets', 'breakers'], 'policy');
 
   const id = requireString(doc.id, 'policy.id');
   if (!ID_PATTERN.test(id)) throw new PolicyError('policy.id must be lower case letters, digits, ".", "_" or "-"');
@@ -145,6 +197,11 @@ export function parsePolicy(source: string): Policy {
   if (!Array.isArray(rawRules)) throw new PolicyError('policy.rules must be a list');
   const rawBudgets = doc.budgets ?? [];
   if (!Array.isArray(rawBudgets)) throw new PolicyError('policy.budgets must be a list');
+  const rawBreakers = doc.breakers ?? [];
+  if (!Array.isArray(rawBreakers)) throw new PolicyError('policy.breakers must be a list');
+  const breakers = rawBreakers.map((breaker: unknown, i) => parseBreaker(breaker, `policy.breakers[${i}]`));
+  const duplicate = breakers.find((breaker, i) => breakers.findIndex((other) => other.name === breaker.name) !== i);
+  if (duplicate) throw new PolicyError(`policy.breakers: the name ${duplicate.name} is used twice`);
 
   // Line endings are normalized first, so a Windows checkout gets the same version as everyone else.
   const digest = createHash('sha256').update(source.replace(/\r\n/g, '\n'), 'utf8').digest('hex').slice(0, 12);
@@ -157,5 +214,6 @@ export function parsePolicy(source: string): Policy {
     rules: rawRules.map((rule: unknown, i) => parseRule(rule, `policy.rules[${i}]`)),
     agents: parseAgents(doc.agents),
     budgets: rawBudgets.map((budget: unknown, i) => parseBudget(budget, `policy.budgets[${i}]`)),
+    breakers,
   };
 }

@@ -13,3 +13,4 @@ export * from './pipeline-store.ts';
 export * from './admin.ts';
 export * from './switch-store.ts';
 export * from './incident-store.ts';
+export * from './breaker-store.ts';

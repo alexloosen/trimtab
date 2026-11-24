@@ -27,6 +27,7 @@ import { userRoutes } from './routes/user-routes.ts';
 import {
   createServices,
   DEFAULT_ANCHORING_OPTIONS,
+  DEFAULT_BREAKER_OPTIONS,
   DEFAULT_AUTH_OPTIONS,
   DEFAULT_EXECUTION_OPTIONS,
   DEFAULT_NOTIFICATION_OPTIONS,
@@ -89,6 +90,7 @@ export function buildApp(options: AppOptions): FastifyInstance {
       onError: (error) => app.log.error(error, 'Anchoring error'),
     },
     runner: { ...(options.runner ?? DEFAULT_RUNNER_OPTIONS), onError: (error) => app.log.error(error, 'Runner error') },
+    breakers: { ...DEFAULT_BREAKER_OPTIONS, onError: (error) => app.log.error(error, 'Breaker error') },
     pipeline: { ...DEFAULT_PIPELINE_OPTIONS, pipeline: options.pipeline ?? null, onError: (error) => app.log.error(error, 'Pipeline error') },
     notifications: {
       ...DEFAULT_NOTIFICATION_OPTIONS,
@@ -149,6 +151,7 @@ export function buildApp(options: AppOptions): FastifyInstance {
       services.execution.start();
       await services.runs.resume();
       services.pipeline.start();
+      services.breakers.start();
       services.audit.startAnchoring();
       mailWatcher?.start();
       pullRequestWatcher?.start();
@@ -157,6 +160,7 @@ export function buildApp(options: AppOptions): FastifyInstance {
       await mailWatcher?.stop();
       await pullRequestWatcher?.stop();
       await services.pipeline.stop();
+      await services.breakers.stop();
       // Before the executor: a stopping agent may still propose its last action.
       await services.runs.stop();
       await services.execution.stop();

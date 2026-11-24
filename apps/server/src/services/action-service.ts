@@ -11,7 +11,7 @@ import {
   type Pool,
   type ProposeActionInput,
 } from '@trimtab/db';
-import { evaluate, type Policy } from '@trimtab/policy';
+import { evaluate, matchesActionType, type Policy } from '@trimtab/policy';
 
 export type ProposeActionCommand = ProposeActionInput;
 
@@ -31,6 +31,8 @@ export interface AmendActionCommand {
 export interface ActionEvents {
   approved?: (action: Action) => void;
   queued?: (action: Action) => void;
+  /** A repeat breaker held this proposal (ADR 0015); awaited, so the agent hears back once it is stopped. */
+  repeatTripped?: (breaker: string, action: Action) => Promise<void>;
 }
 
 export interface DecideActionCommand {
@@ -76,9 +78,13 @@ export class ActionService {
   async propose(command: ProposeActionCommand): Promise<Action> {
     this.#catalog.validate(command);
     const usage = this.#policy.budgets.length > 0 ? await countRecentProposals(this.#pool, command.agentId) : undefined;
-    const action = await proposeAction(this.#pool, command, evaluate(this.#policy, command, usage));
+    const repeats = this.#policy.breakers.flatMap((breaker) =>
+      breaker.when === 'repeat' && matchesActionType(breaker.match, command.type) ? [breaker] : [],
+    );
+    const { action, tripped } = await proposeAction(this.#pool, command, evaluate(this.#policy, command, usage), repeats);
     if (action.status === 'approved') this.#events.approved?.(action);
     if (action.status === 'queued') this.#events.queued?.(action);
+    if (tripped) await this.#events.repeatTripped?.(tripped.name, action);
     return action;
   }
 

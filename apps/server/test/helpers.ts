@@ -62,7 +62,8 @@ export function useTestApp(options: Partial<AppOptions> = {}): TestContext {
   before(async () => {
     context.pool = createPool(testDatabaseUrl());
     context.defaultPolicy = await loadPolicy(loadConfig({}).policyFile);
-    context.policy = { ...context.defaultPolicy, agents: null };
+    // Breakers would trip on tests that propose the same action again; breakers.test.ts covers them.
+    context.policy = { ...context.defaultPolicy, agents: null, breakers: [] };
     context.services = createServices(context.pool, context.policy);
     // No waiting for the executor in MCP calls: tests drain it explicitly.
     context.app = buildApp({ pool: context.pool, policy: context.policy, mcp: { executionWaitMs: 0 }, ...options });

@@ -129,14 +129,14 @@ export async function advancePipeline(
   batchSize = 200,
 ): Promise<number> {
   const head = (await getAuditHead(pool))?.seq ?? 0;
-  await pool.query('INSERT INTO pipeline_cursors (pipeline_id, last_seq) VALUES ($1, $2) ON CONFLICT (pipeline_id) DO NOTHING', [pipelineId, head]);
+  await pool.query('INSERT INTO audit_cursors (reader, last_seq) VALUES ($1, $2) ON CONFLICT (reader) DO NOTHING', [pipelineId, head]);
   return withTransaction(pool, async (client) => {
-    const cursor = await client.query<{ last_seq: string }>('SELECT last_seq FROM pipeline_cursors WHERE pipeline_id = $1 FOR UPDATE', [pipelineId]);
+    const cursor = await client.query<{ last_seq: string }>('SELECT last_seq FROM audit_cursors WHERE reader = $1 FOR UPDATE', [pipelineId]);
     const lastSeq = Number(cursor.rows[0]?.last_seq ?? head);
     const entries = await readAudit(client, { afterSeq: lastSeq, limit: batchSize });
     if (entries.length === 0) return 0;
     for (const fired of await fire(entries)) await insertTrigger(client, fired);
-    await client.query('UPDATE pipeline_cursors SET last_seq = $2, updated_at = now() WHERE pipeline_id = $1', [
+    await client.query('UPDATE audit_cursors SET last_seq = $2, updated_at = now() WHERE reader = $1', [
       pipelineId,
       entries.at(-1)?.seq ?? lastSeq,
     ]);

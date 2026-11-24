@@ -1,5 +1,5 @@
 import { RISK_TIERS } from '@trimtab/core/domain';
-import type { Capability, Policy } from '@trimtab/policy';
+import type { Breaker, Capability, Policy } from '@trimtab/policy';
 import { api } from '../api.ts';
 import { TierBadge } from '../components/badges.tsx';
 import { ErrorNote, PageHeader } from '../components/page.tsx';
@@ -75,6 +75,7 @@ export function PolicyView() {
 
       <AgentsSection policy={data} />
       <BudgetsSection policy={data} />
+      <BreakersSection policy={data} />
     </>
   );
 }
@@ -155,6 +156,59 @@ function BudgetsSection({ policy }: { policy: Policy }) {
                 </td>
                 <td className={budget.onExceed === 'deny' ? 'override' : 'muted'}>{budget.onExceed === 'deny' ? 'rejected' : 'waits for a human'}</td>
                 <td>{budget.reason}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
+}
+
+const SCOPE_LABELS = { agent: 'pauses the agent', pipeline: 'pauses the pipeline', halt: 'halts everything' } as const;
+
+/** `mail.* ` for a restricted breaker, nothing for one that covers every type. */
+const typesOf = (match: string) => (match === '**' ? '' : `${match} `);
+
+function breakerCondition(breaker: Breaker): string {
+  switch (breaker.when) {
+    case 'repeat':
+      return `the same ${typesOf(breaker.match)}action ${breaker.count} times within ${breaker.minutes} min`;
+    case 'rejections':
+      return `${breaker.count} of the last ${breaker.of} ${typesOf(breaker.match)}actions rejected`;
+    case 'failures':
+      return `the last ${breaker.count} ${typesOf(breaker.match)}executions failed`;
+    case 'cost':
+      return `runs cost more than ${breaker.usd} USD within ${breaker.minutes} min`;
+  }
+}
+
+/** What Trimtab treats as abnormal (ADR 0015); a tripped breaker stops its scope and opens an incident. */
+function BreakersSection({ policy }: { policy: Policy }) {
+  if (policy.breakers.length === 0) return null;
+  return (
+    <section className="section">
+      <h2>Circuit breakers</h2>
+      <p className="muted small">Per agent. When one trips, it stops what it names and opens an incident.</p>
+      <div className="table-wrap">
+        <table className="table">
+          <thead>
+            <tr>
+              <th>Breaker</th>
+              <th>Trips when</th>
+              <th>Then it</th>
+              <th>Why</th>
+            </tr>
+          </thead>
+          <tbody>
+            {policy.breakers.map((breaker) => (
+              <tr key={breaker.name}>
+                <td>
+                  <code>{breaker.name}</code>
+                </td>
+                <td>{breakerCondition(breaker)}</td>
+                <td className="nowrap">{SCOPE_LABELS[breaker.pause]}</td>
+                <td>{breaker.reason}</td>
               </tr>
             ))}
           </tbody>

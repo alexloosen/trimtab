@@ -8,6 +8,7 @@ import { MemoryAnchorSink, type AnchorSink } from './anchor-sinks.ts';
 import { AuditService, DEFAULT_ANCHORING_OPTIONS, type AnchoringOptions } from './audit-service.ts';
 import { ApprovalMailService, type ApprovalMailOptions } from './approval-mail-service.ts';
 import { AuthService, type AuthOptions } from './auth-service.ts';
+import { BreakerService, DEFAULT_BREAKER_OPTIONS, type BreakerOptions } from './breaker-service.ts';
 import { CaseService } from './case-service.ts';
 import { DEFAULT_EXECUTION_OPTIONS, ExecutionService, type ExecutionOptions } from './execution-service.ts';
 import { MessageService } from './message-service.ts';
@@ -25,6 +26,7 @@ export * from './agent-service.ts';
 export * from './agent-run-service.ts';
 export * from './audit-service.ts';
 export * from './auth-service.ts';
+export * from './breaker-service.ts';
 export * from './case-service.ts';
 export * from './execution-service.ts';
 export * from './message-service.ts';
@@ -43,6 +45,7 @@ export interface Services {
   pipeline: PipelineService;
   switches: SwitchService;
   incidents: IncidentService;
+  breakers: BreakerService;
   users: UserService;
   auth: AuthService;
   cases: CaseService;
@@ -66,6 +69,8 @@ export interface ServiceOptions {
   runner: RunnerOptions;
   /** Starting runs when things happen on cases; off without a pipeline. */
   pipeline: PipelineOptions;
+  /** Circuit breakers watching the audit log; their rules are the policy's. */
+  breakers: BreakerOptions;
   /** Notifying approvers by mail and reading their replies; off without a mailer. */
   notifications: { mailer: Mailer | null } & ApprovalMailOptions;
 }
@@ -83,21 +88,25 @@ export function createServices(pool: Pool, policy: Policy, options: Partial<Serv
   const catalog = options.catalog ?? defaultCatalog();
   const execution = new ExecutionService(pool, catalog, options.execution ?? DEFAULT_EXECUTION_OPTIONS);
   const { mailer, ...notificationOptions } = options.notifications ?? DEFAULT_NOTIFICATION_OPTIONS;
-  // The two depend on each other: actions notify approvers, approvers' replies decide actions.
+  // Actions and approvals depend on each other (notifications and replies), as do actions and
+  // breakers (a held proposal trips one, a trip pauses the agent); the callbacks run later.
   const actions: ActionService = new ActionService(pool, policy, catalog, {
     // The executor only acts if its loop was started (see buildApp's runBackgroundJobs).
     approved: () => execution.kick(),
     queued: (action) => void approvals.notifyQueued(action),
+    repeatTripped: (breaker, action) => breakers.repeatTripped(breaker, action),
   });
   const approvals = new ApprovalMailService(pool, actions, mailer, notificationOptions);
   const runs = new AgentRunService(pool, options.runner ?? DEFAULT_RUNNER_OPTIONS);
   const switches = new SwitchService(pool, runs);
+  const breakers = new BreakerService(pool, policy, switches, options.breakers ?? DEFAULT_BREAKER_OPTIONS);
   return {
     agents: new AgentService(pool),
     runs,
     pipeline: new PipelineService(pool, runs, options.pipeline ?? DEFAULT_PIPELINE_OPTIONS),
     switches,
     incidents: new IncidentService(pool, switches),
+    breakers,
     users: new UserService(pool),
     auth: new AuthService(pool, options.auth ?? DEFAULT_AUTH_OPTIONS),
     cases: new CaseService(pool),

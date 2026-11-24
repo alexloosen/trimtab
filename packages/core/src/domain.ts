@@ -365,6 +365,9 @@ export interface OutboxEntry {
 /** The actor recorded for execution steps. */
 export const EXECUTOR: Actor = { type: 'system', id: 'executor' };
 
+/** The actor recorded for what circuit breakers do (ADR 0015). */
+export const BREAKER: Actor = { type: 'system', id: 'breaker' };
+
 /** The actor recorded for what the pipeline engine does (ADR 0012). */
 export const PIPELINE: Actor = { type: 'system', id: 'pipeline' };
 
