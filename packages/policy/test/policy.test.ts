@@ -31,6 +31,7 @@ test('the first matching rule decides, through the tier mapping', () => {
     decision: 'allow',
     reason: 'Read-only.',
     rule: '**.read',
+    limitedBy: null,
     policyVersion: policy.version,
   });
   assert.equal(evaluate(policy, { type: 'mail.send' }).decision, 'queue');
@@ -77,4 +78,15 @@ test('the shipped default policy is valid and covers the reference pipeline', as
   assert.equal(tierOf('pr.merge'), 'T2');
   assert.equal(tierOf('deploy.production'), 'T3');
   assert.equal(evaluate(policy, { type: 'payment.card.charge' }).decision, 'deny');
+
+  // Every role of the reference pipeline is granted what it needs, and only that.
+  const may = (agentId: string, type: string, target: Record<string, unknown> = {}) =>
+    evaluate(policy, { type, agentId, target }, { hour: {}, day: {} }).limitedBy !== 'capability';
+  assert.ok(may('clarifier', 'mail.send'));
+  assert.ok(!may('clarifier', 'deploy.production'));
+  assert.ok(may('implementer', 'git.push', { branch: 'agent/fit-42' }));
+  assert.ok(!may('implementer', 'git.push', { branch: 'main' }));
+  assert.ok(may('release', 'deploy.production'));
+  assert.ok(!may('intake', 'payment.card.charge'));
+  assert.ok(!may('someone-else', 'mail.read'));
 });

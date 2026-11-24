@@ -58,7 +58,25 @@ rules:
     reason: Reaches the customer and cannot be taken back.
 ```
 
-Rules are checked top to bottom and the first match wins; a rule can override its tier's decision (e.g. `decision: deny`). Anything no rule covers falls back to `fallback`. The policy's version is its id plus a hash of the file, and it is recorded with every decision. Restart the server after changing the file.
+Rules are checked top to bottom and the first match wins; a rule can override its tier's decision (e.g. `decision: deny`). Anything no rule covers falls back to `fallback`.
+
+Two more sections decide per agent ([ADR 0007](docs/decisions/0007-capabilities-and-budgets.md)):
+
+```yaml
+agents:                         # what each agent may propose; an agent missing here may propose nothing
+  implementer:
+    may:
+      - git.push: { branch: "agent/*" }   # only to its own branches
+      - pr.comment
+budgets:                        # rate limits per agent
+  - match: mail.send
+    max: 20
+    per: hour                   # or day
+    onExceed: queue             # or deny
+    reason: A burst of customer mails points to a loop or a misunderstanding.
+```
+
+Each check can only make the decision stricter: rule, then capability, then budgets. The policy's version is its id plus a hash of the file, and it is recorded with every decision. Check a changed file with `npm run trimtab -- policy check`, then restart the server.
 
 ## Agents
 

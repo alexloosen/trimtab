@@ -1,0 +1,85 @@
+import type { RiskTier } from '@trimtab/core';
+
+/** Ordered from least to most restrictive; combining checks always keeps the stricter one. */
+export const DECISIONS = ['allow', 'queue', 'deny'] as const;
+export type Decision = (typeof DECISIONS)[number];
+
+export interface PolicyRule {
+  /** Action type pattern: `*` matches one dotted segment, `**` any number of segments. */
+  match: string;
+  tier: RiskTier;
+  reason: string;
+  /** Overrides the decision the tier would give. Use it to forbid an action type outright. */
+  decision?: Decision;
+}
+
+/** Permission for an agent to propose actions of the matching types, optionally only for some targets. */
+export interface Capability {
+  /** Action type pattern, as in rules. */
+  match: string;
+  /** Target field → pattern the field's value must match (`*` matches any characters). Empty: any target. */
+  target: Record<string, string>;
+}
+
+export interface AgentGrant {
+  may: Capability[];
+}
+
+export const BUDGET_PERIODS = ['hour', 'day'] as const;
+export type BudgetPeriod = (typeof BUDGET_PERIODS)[number];
+
+/** A rate limit per agent: at most `max` actions of the matching types per period. */
+export interface Budget {
+  match: string;
+  max: number;
+  per: BudgetPeriod;
+  /** What happens to an action beyond the budget: a human looks at it, or it is refused. */
+  onExceed: 'queue' | 'deny';
+  reason: string;
+}
+
+export interface Policy {
+  id: string;
+  /** `<id>@<first 12 hex chars of the source's SHA-256>`; changes whenever the file changes. */
+  version: string;
+  description: string;
+  /** What happens to an action at each tier. */
+  tiers: Record<RiskTier, Decision>;
+  /** Applied when no rule matches. */
+  fallback: { tier: RiskTier; reason: string };
+  rules: PolicyRule[];
+  /**
+   * What each agent may propose. null: the policy grants no capabilities, so every registered agent
+   * may propose every action type. Otherwise an agent that isn't listed may propose nothing.
+   */
+  agents: Record<string, AgentGrant> | null;
+  budgets: Budget[];
+}
+
+/** An agent's recent proposals (rejected ones excluded), counted per action type and period. */
+export type Usage = Record<BudgetPeriod, Record<string, number>>;
+
+export interface Evaluation {
+  tier: RiskTier;
+  decision: Decision;
+  reason: string;
+  /** The rule's match pattern, or `fallback`. */
+  rule: string;
+  /** What made the decision stricter than the rule's, if anything. */
+  limitedBy: 'capability' | 'budget' | null;
+  policyVersion: string;
+}
+
+export interface Proposal {
+  type: string;
+  /** Without an agent, capabilities and budgets aren't checked (e.g. to describe a type in general). */
+  agentId?: string;
+  target?: Record<string, unknown>;
+}
+
+export class PolicyError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'PolicyError';
+  }
+}

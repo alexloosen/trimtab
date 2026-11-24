@@ -41,7 +41,7 @@ test('a T2 action is queued and logged with the agent from the token and the pol
       ['action.evaluated', 'system:policy-engine', context.policy.version],
     ],
   );
-  assert.deepEqual(entries[2]?.payload, { tier: 'T2', decision: 'queue', reason: action.riskReason, rule: 'mail.send' });
+  assert.deepEqual(entries[2]?.payload, { tier: 'T2', decision: 'queue', reason: action.riskReason, rule: 'mail.send', limitedBy: null });
   assert.equal((await api.verify()).ok, true);
 });
 

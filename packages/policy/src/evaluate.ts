@@ -1,0 +1,76 @@
+import { matchesActionType, matchesValue } from './patterns.ts';
+import { DECISIONS, type Capability, type Decision, type Evaluation, type Policy, type Proposal, type Usage } from './types.ts';
+
+function stricter(a: Decision, b: Decision): Decision {
+  return DECISIONS.indexOf(a) >= DECISIONS.indexOf(b) ? a : b;
+}
+
+function describeTarget(target: Record<string, string>): string {
+  return Object.entries(target)
+    .map(([field, pattern]) => `${field} ${pattern}`)
+    .join(', ');
+}
+
+/** Why the agent may not propose this, or null if a capability covers it. */
+function capabilityRefusal(policy: Policy, proposal: Proposal & { agentId: string }): string | null {
+  if (!policy.agents) return null;
+  const grant = policy.agents[proposal.agentId];
+  if (!grant) return `Agent ${proposal.agentId} has no capabilities in this policy.`;
+  const candidates = grant.may.filter((capability) => matchesActionType(capability.match, proposal.type));
+  if (candidates.length === 0) return `Agent ${proposal.agentId} may not propose ${proposal.type}.`;
+  const target = proposal.target ?? {};
+  const fits = (capability: Capability) => Object.entries(capability.target).every(([field, pattern]) => matchesValue(pattern, target[field]));
+  if (candidates.some(fits)) return null;
+  const allowed = candidates.map((capability) => describeTarget(capability.target)).join(' or ');
+  return `Agent ${proposal.agentId} may propose ${proposal.type} only for ${allowed}.`;
+}
+
+/** Whether the agent may propose this type at all, regardless of target and budget (e.g. to offer it a tool). */
+export function isGranted(policy: Policy, agentId: string, type: string): boolean {
+  if (!policy.agents) return true;
+  return policy.agents[agentId]?.may.some((capability) => matchesActionType(capability.match, type)) ?? false;
+}
+
+/**
+ * Rates a proposal in three steps, each of which can only make the decision stricter:
+ * 1. the first matching rule (or the fallback) gives tier, decision and reason;
+ * 2. without a capability for the agent, the action is denied;
+ * 3. beyond a budget, the action is queued or denied as the budget says.
+ * Capabilities and budgets need `proposal.agentId`; budgets also need `usage`.
+ */
+export function evaluate(policy: Policy, proposal: Proposal, usage?: Usage): Evaluation {
+  const rule = policy.rules.find((candidate) => matchesActionType(candidate.match, proposal.type));
+  const tier = rule?.tier ?? policy.fallback.tier;
+  const base: Evaluation = {
+    tier,
+    decision: rule?.decision ?? policy.tiers[tier],
+    reason: rule?.reason ?? policy.fallback.reason,
+    rule: rule?.match ?? 'fallback',
+    limitedBy: null,
+    policyVersion: policy.version,
+  };
+  if (proposal.agentId === undefined) return base;
+
+  const refusal = capabilityRefusal(policy, { ...proposal, agentId: proposal.agentId });
+  if (refusal) return { ...base, decision: 'deny', reason: refusal, limitedBy: 'capability' };
+
+  if (!usage) return base;
+  // Every exceeded budget is considered, so the strictest one wins whatever their order.
+  let result = base;
+  for (const budget of policy.budgets) {
+    if (!matchesActionType(budget.match, proposal.type)) continue;
+    const used = Object.entries(usage[budget.per])
+      .filter(([type]) => matchesActionType(budget.match, type))
+      .reduce((sum, [, count]) => sum + count, 0);
+    if (used < budget.max) continue;
+    const decision = stricter(result.decision, budget.onExceed);
+    if (decision === result.decision) continue;
+    result = {
+      ...base,
+      decision,
+      reason: `Budget exceeded: at most ${budget.max} ${budget.match} per ${budget.per} for each agent (${used} so far). ${budget.reason}`,
+      limitedBy: 'budget',
+    };
+  }
+  return result;
+}

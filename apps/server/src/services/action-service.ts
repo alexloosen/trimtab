@@ -1,6 +1,15 @@
 import type { Action, Actor } from '@trimtab/core';
 import type { ConnectorCatalog } from '@trimtab/connectors';
-import { decideAction, getAction, listActions, proposeAction, type ActionQuery, type Pool, type ProposeActionInput } from '@trimtab/db';
+import {
+  countRecentProposals,
+  decideAction,
+  getAction,
+  listActions,
+  proposeAction,
+  type ActionQuery,
+  type Pool,
+  type ProposeActionInput,
+} from '@trimtab/db';
 import { evaluate, type Policy } from '@trimtab/policy';
 
 export type ProposeActionCommand = ProposeActionInput;
@@ -39,11 +48,15 @@ export class ActionService {
 
   /**
    * Checks the proposal against the catalog (ValidationError if no connector handles it in this
-   * shape), then records it with the policy's decision.
+   * shape), then records it with the policy's decision: rule, the agent's capabilities and budgets.
+   *
+   * Budgets are a soft limit: usage is counted before the proposal's transaction, so proposals
+   * arriving at the same moment can exceed a budget by a few. Hard limits are phase 3's circuit breaker.
    */
   async propose(command: ProposeActionCommand): Promise<Action> {
     this.#catalog.validate(command);
-    const action = await proposeAction(this.#pool, command, evaluate(this.#policy, command));
+    const usage = this.#policy.budgets.length > 0 ? await countRecentProposals(this.#pool, command.agentId) : undefined;
+    const action = await proposeAction(this.#pool, command, evaluate(this.#policy, command, usage));
     if (action.status === 'approved') this.#onApproved();
     return action;
   }

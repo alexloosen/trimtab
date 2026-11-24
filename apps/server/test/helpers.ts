@@ -37,7 +37,13 @@ export type Who = Role | 'anonymous';
 
 export interface TestContext {
   pool: Pool;
+  /**
+   * The shipped default policy without its agents section, so any test agent may propose any type.
+   * Tests of capabilities use `defaultPolicy`.
+   */
   policy: Policy;
+  /** The shipped default policy as it is, capabilities included. */
+  defaultPolicy: Policy;
   services: Services;
   app: FastifyInstance;
   /** Session cookies of the per-role users, refreshed before every test. */
@@ -55,7 +61,8 @@ export function useTestApp(): TestContext {
 
   before(async () => {
     context.pool = createPool(testDatabaseUrl());
-    context.policy = await loadPolicy(loadConfig({}).policyFile);
+    context.defaultPolicy = await loadPolicy(loadConfig({}).policyFile);
+    context.policy = { ...context.defaultPolicy, agents: null };
     context.services = createServices(context.pool, context.policy);
     // No waiting for the executor in MCP calls: tests drain it explicitly.
     context.app = buildApp({ pool: context.pool, policy: context.policy, mcp: { executionWaitMs: 0 } });

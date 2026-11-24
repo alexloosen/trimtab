@@ -2,7 +2,7 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { CallToolRequestSchema, ListToolsRequestSchema, type CallToolResult, type Tool } from '@modelcontextprotocol/sdk/types.js';
 import { NotFoundError, ValidationError, type Action, type Agent, type JsonObject } from '@trimtab/core';
 import type { ActionTypeSpec } from '@trimtab/connectors';
-import { evaluate } from '@trimtab/policy';
+import { evaluate, isGranted, matchesActionType } from '@trimtab/policy';
 import type { Services } from '../services/index.ts';
 
 export interface McpOptions {
@@ -23,7 +23,16 @@ export function toolNameFor(actionType: string): string {
   return actionType.replaceAll('.', '_');
 }
 
-function actionTool(spec: ActionTypeSpec, services: Services): Tool {
+/** " Only for branch agent/*." when the agent's capabilities restrict the target, else "". */
+function targetLimits(services: Services, agent: Agent, type: string): string {
+  const grants = services.actions.policy.agents?.[agent.id]?.may.filter((c) => matchesActionType(c.match, type)) ?? [];
+  if (grants.length === 0 || grants.some((c) => Object.keys(c.target).length === 0)) return '';
+  const options = grants.map((c) => Object.entries(c.target).map(([field, pattern]) => `${field} ${pattern}`).join(', '));
+  return ` You may use it only for ${options.join(' or ')}.`;
+}
+
+function actionTool(spec: ActionTypeSpec, services: Services, agent: Agent): Tool {
+  // Rated without the agent: capabilities are applied by offering only granted tools (see below).
   const rating = evaluate(services.actions.policy, { type: spec.type });
   const handling =
     rating.decision === 'allow'
@@ -35,7 +44,8 @@ function actionTool(spec: ActionTypeSpec, services: Services): Tool {
     name: toolNameFor(spec.type),
     description:
       `${spec.description} Proposes the action "${spec.type}" to Trimtab. ` +
-      `Policy: ${rating.tier}, ${handling} (${rating.reason}). Every call is recorded in the audit log under your agent id.`,
+      `Policy: ${rating.tier}, ${handling} (${rating.reason}).${targetLimits(services, agent, spec.type)} ` +
+      'Every call is recorded in the audit log under your agent id.',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -159,7 +169,9 @@ function requireObject(args: Record<string, unknown>, name: string, optional = f
  */
 export function createMcpServer(services: Services, agent: Agent, options: McpOptions = DEFAULT_MCP_OPTIONS): Server {
   const server = new Server({ name: 'trimtab', version: '0.1.0' }, { capabilities: { tools: {} } });
-  const specs = new Map(services.actions.catalog.specs().map((spec) => [toolNameFor(spec.type), spec]));
+  // Only the action types the policy grants this agent become tools; the rest it never sees.
+  const granted = services.actions.catalog.specs().filter((spec) => isGranted(services.actions.policy, agent.id, spec.type));
+  const specs = new Map(granted.map((spec) => [toolNameFor(spec.type), spec]));
 
   async function waitForExecution(action: Action): Promise<Action> {
     let current = action;
@@ -172,7 +184,7 @@ export function createMcpServer(services: Services, agent: Agent, options: McpOp
   }
 
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
-    tools: [...STATUS_TOOLS, ...[...specs.values()].map((spec) => actionTool(spec, services))],
+    tools: [...STATUS_TOOLS, ...[...specs.values()].map((spec) => actionTool(spec, services, agent))],
   }));
 
   server.setRequestHandler(CallToolRequestSchema, async (request): Promise<CallToolResult> => {

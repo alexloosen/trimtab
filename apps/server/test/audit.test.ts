@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { beforeEach, test } from 'node:test';
 import type { Action, AuditEntry } from '@trimtab/core';
 import { seedDemo } from '../src/demo.ts';
+import { createServices } from '../src/services/index.ts';
 import { apiClient, useTestApp } from './helpers.ts';
 
 const context = useTestApp();
@@ -80,12 +81,17 @@ test('parallel proposals still form one unbroken chain', async () => {
   assert.equal(result.checked, expected);
 });
 
-test('the demo seed registers its agents once, fills the inbox and keeps the chain intact', async () => {
-  const first = await seedDemo(context.services);
+test('the demo seed fits the shipped policy, fills the inbox and keeps the chain intact', async () => {
+  // The real default policy, capabilities included: every demo agent must be allowed its demo actions.
+  const services = createServices(context.pool, context.defaultPolicy);
+  const first = await seedDemo(services);
   // Five demo agents, but clarifier already exists (beforeEach), so the seed adds four.
   assert.deepEqual(first, { agents: 4, cases: 3, actions: 10, queued: 4 });
-  const second = await seedDemo(context.services);
+  const second = await seedDemo(services);
   assert.equal(second.agents, 0);
+
+  const rejected = (await api.inject({ method: 'GET', url: '/api/actions?status=rejected' })).json<Action[]>();
+  assert.deepEqual([...new Set(rejected.map((a) => a.type))], ['payment.card.charge'], 'only the payment is refused');
 
   const inbox = (await api.inject({ method: 'GET', url: '/api/actions?status=queued' })).json<Action[]>();
   assert.deepEqual(

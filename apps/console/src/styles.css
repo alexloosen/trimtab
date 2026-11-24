@@ -889,6 +889,20 @@ details[open] > summary {
   background: var(--surface-2);
 }
 
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.chip {
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  white-space: nowrap;
+}
+
 .tier-list {
   display: flex;
   flex-direction: column;

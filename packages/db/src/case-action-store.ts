@@ -105,6 +105,8 @@ export interface ActionEvaluation {
   decision: 'allow' | 'queue' | 'deny';
   reason: string;
   rule: string;
+  /** What made the decision stricter than the rule's: a missing capability or an exceeded budget. */
+  limitedBy: 'capability' | 'budget' | null;
   policyVersion: string;
 }
 
@@ -175,7 +177,13 @@ export async function proposeAction(pool: Pool, input: ProposeActionInput, evalu
       subject: { type: 'action', id: action.id },
       caseId: action.caseId,
       policyVersion: evaluation.policyVersion,
-      payload: { tier: evaluation.tier, decision: evaluation.decision, reason: evaluation.reason, rule: evaluation.rule },
+      payload: {
+        tier: evaluation.tier,
+        decision: evaluation.decision,
+        reason: evaluation.reason,
+        rule: evaluation.rule,
+        limitedBy: evaluation.limitedBy,
+      },
     });
     return action;
   });
@@ -241,6 +249,26 @@ export async function listActions(pool: Pool, query: ActionQuery = {}): Promise<
     [query.status ?? null, query.caseId ?? null, query.limit ?? 200],
   );
   return result.rows.map(toAction);
+}
+
+/** An agent's proposals in the last hour and day, per action type, without rejected ones (budgets count these). */
+export async function countRecentProposals(pool: Pool, agentId: string): Promise<{ hour: Record<string, number>; day: Record<string, number> }> {
+  const result = await pool.query<{ type: string; hour: string; day: string }>(
+    `SELECT type,
+            count(*) FILTER (WHERE created_at > now() - interval '1 hour') AS hour,
+            count(*) AS day
+     FROM actions
+     WHERE agent_id = $1 AND status <> 'rejected' AND created_at > now() - interval '1 day'
+     GROUP BY type`,
+    [agentId],
+  );
+  const hour: Record<string, number> = {};
+  const day: Record<string, number> = {};
+  for (const row of result.rows) {
+    if (Number(row.hour) > 0) hour[row.type] = Number(row.hour);
+    day[row.type] = Number(row.day);
+  }
+  return { hour, day };
 }
 
 export async function listActionsForCase(pool: Pool, caseId: string): Promise<Action[]> {

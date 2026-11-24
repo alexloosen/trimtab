@@ -1,5 +1,6 @@
 // Only types from @trimtab/core: its runtime code uses node:crypto and must not end up in the browser bundle.
 import type { RiskTier } from '@trimtab/core';
+import type { Capability, Policy } from '@trimtab/policy';
 import { api } from '../api.ts';
 import { TierBadge } from '../components/badges.tsx';
 import { ErrorNote, PageHeader } from '../components/page.tsx';
@@ -73,6 +74,94 @@ export function PolicyView() {
           </table>
         </div>
       </section>
+
+      <AgentsSection policy={data} />
+      <BudgetsSection policy={data} />
     </>
+  );
+}
+
+function capabilityLabel(capability: Capability): string {
+  const limits = Object.entries(capability.target).map(([field, pattern]) => `${field} ${pattern}`);
+  return limits.length > 0 ? `${capability.match} (${limits.join(', ')})` : capability.match;
+}
+
+/** Who may propose what. Without an agents section, every agent may propose everything. */
+function AgentsSection({ policy }: { policy: Policy }) {
+  return (
+    <section className="section">
+      <h2>Capabilities</h2>
+      {!policy.agents ? (
+        <p className="hint">This policy grants no capabilities, so every registered agent may propose every action type.</p>
+      ) : (
+        <>
+          <p className="muted small">What each agent may propose. An agent missing here may propose nothing; anything else it tries is rejected.</p>
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>Agent</th>
+                  <th>May propose</th>
+                </tr>
+              </thead>
+              <tbody>
+                {Object.entries(policy.agents).map(([agentId, grant]) => (
+                  <tr key={agentId}>
+                    <td>
+                      <code>{agentId}</code>
+                    </td>
+                    <td className="wide">
+                      <div className="chips">
+                        {grant.may.map((capability) => (
+                          <code key={capabilityLabel(capability)} className="chip">
+                            {capabilityLabel(capability)}
+                          </code>
+                        ))}
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
+    </section>
+  );
+}
+
+function BudgetsSection({ policy }: { policy: Policy }) {
+  if (policy.budgets.length === 0) return null;
+  return (
+    <section className="section">
+      <h2>Budgets</h2>
+      <p className="muted small">Rate limits per agent. Beyond one, an action waits for a human or is refused, even if its rule would let it run.</p>
+      <div className="table-wrap">
+        <table className="table">
+          <thead>
+            <tr>
+              <th>Action type</th>
+              <th className="num">At most</th>
+              <th>Beyond that</th>
+              <th>Why</th>
+            </tr>
+          </thead>
+          <tbody>
+            {policy.budgets.map((budget) => (
+              <tr key={`${budget.match}-${budget.per}-${budget.onExceed}`}>
+                <td>
+                  <code>{budget.match}</code>
+                </td>
+                <td className="num nowrap">
+                  {budget.max} per {budget.per}
+                </td>
+                <td className={budget.onExceed === 'deny' ? 'override' : 'muted'}>{budget.onExceed === 'deny' ? 'rejected' : 'waits for a human'}</td>
+                <td>{budget.reason}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
   );
 }

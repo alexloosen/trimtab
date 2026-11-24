@@ -179,7 +179,8 @@ async function run(argv: string[]): Promise<number> {
   if (name === 'policy check') {
     const config = loadConfig();
     const policy = await loadPolicy(config.policyFile);
-    console.log(`${config.policyFile} is valid: ${policy.version}, ${policy.rules.length} rules`);
+    const agents = policy.agents ? `${Object.keys(policy.agents).length} agents with capabilities` : 'no capabilities (every agent may propose everything)';
+    console.log(`${config.policyFile} is valid: ${policy.version}, ${policy.rules.length} rules, ${agents}, ${policy.budgets.length} budgets`);
     return 0;
   }
 

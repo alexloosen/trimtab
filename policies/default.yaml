@@ -2,7 +2,8 @@ id: default
 description: >
   Default policy for the reference pipeline. Reads and internal, reversible
   actions run on their own; anything visible outside or hard to undo waits
-  for a human. Rules are checked top to bottom; the first match wins.
+  for a human. Rules are checked top to bottom; the first match wins. Each
+  agent may only propose what its role needs, and budgets stop runaway loops.
 
 tiers:
   T0: allow
@@ -68,3 +69,45 @@ rules:
     tier: T3
     decision: deny
     reason: Agents must not spend money under this policy.
+
+# What each agent may propose. An agent missing here may propose nothing.
+# A capability is an action type pattern, optionally mapped to target fields
+# and patterns their values must match ("*" matches any characters).
+agents:
+  intake:
+    may:
+      - mail.read
+      - mail.send        # reporting back to the customer at the end of a case
+      - ticket.create
+      - ticket.close
+      - crm.contact.update
+  clarifier:
+    may: [mail.read, mail.draft, mail.send, ticket.comment]
+  planner:
+    may: [ticket.create, ticket.comment]
+  implementer:
+    may:
+      - git.push: { branch: "agent/*" }
+      - pr.open: { head: "agent/*" }
+      - pr.comment
+  reviewer:
+    may: [pr.comment]
+  release:
+    may: [pr.merge, deploy.staging, deploy.production]
+
+# Rate limits per agent. Beyond one, an action waits for a human (queue) or is
+# refused (deny), even if its rule would let it run on its own.
+budgets:
+  - match: mail.send
+    max: 20
+    per: hour
+    reason: A burst of customer mails points to a loop or a misunderstanding.
+  - match: git.push
+    max: 30
+    per: hour
+    reason: More pushes than a person would make point to a fix-and-retry loop.
+  - match: "**"
+    max: 200
+    per: hour
+    onExceed: deny
+    reason: No role of the reference pipeline needs this many actions; something is looping.
