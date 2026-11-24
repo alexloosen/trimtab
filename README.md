@@ -108,7 +108,7 @@ npm run trimtab -- agent add clarifier --description "Asks customers follow-up q
 
 The token is shown once and only its hash is stored.
 
-**Over MCP** (Claude Code, the Agent SDK, any MCP client): connect to `http://127.0.0.1:4100/mcp` with the header `Authorization: Bearer <token>`. The agent gets one tool per action type (`mail_send`, `ticket_create`, …) plus `open_case`, `action_status` and `case_actions`; each tool's description says what the policy does with it. Step-by-step setup, including how to keep the agent from bypassing Trimtab: [docs/agents/claude-code.md](docs/agents/claude-code.md).
+**Over MCP** (Claude Code, the Agent SDK, any MCP client): connect to `http://127.0.0.1:4100/mcp` with the header `Authorization: Bearer <token>`. The agent gets one tool per action type (`mail_send`, `ticket_create`, …) plus `open_case`, `action_status`, `case_actions`, `case_messages` and `case_pull_requests`; each tool's description says what the policy does with it. Step-by-step setup, including how to keep the agent from bypassing Trimtab: [docs/agents/claude-code.md](docs/agents/claude-code.md).
 
 **Over REST**, for integrations without MCP (e.g. n8n):
 
@@ -122,7 +122,9 @@ A paused agent's token is refused (`403`) until it is resumed; an unknown or rot
 
 ## Execution
 
-Every proposal is first checked against the connector catalog ([`packages/connectors`](packages/connectors/src/action-types.ts)): its type must exist and its target and payload must match that type's schema, otherwise it is refused with a `400` naming every problem. Then the policy decides. Approved actions, whether approved by the policy or by a person, are carried out by the executor in the server process: `approved → executing → executed` or `failed`, each step in the audit log. Each action type is carried out by a real connector if one is configured, otherwise by a simulation that records the effect in the **Outbox** page. Real so far: mail (`mail.send` over SMTP, `mail.draft` into an IMAP folder), enabled by `TRIMTAB_SMTP_*` and `TRIMTAB_MAIL_FROM` (see [.env.example](.env.example)). Sent mail carries the case reference `[TT-<n>]` in its subject, answers the customer's latest mail in the case (`In-Reply-To`/`References`), and is filed into the case's conversation; a retried execution does not send it twice. Every result has a one-line `summary` and says whether it was `simulated`.
+Every proposal is first checked against the connector catalog ([`packages/connectors`](packages/connectors/src/action-types.ts)): its type must exist and its target and payload must match that type's schema, otherwise it is refused with a `400` naming every problem. Then the policy decides. Approved actions, whether approved by the policy or by a person, are carried out by the executor in the server process: `approved → executing → executed` or `failed`, each step in the audit log. Each action type is carried out by a real connector if one is configured, otherwise by a simulation that records the effect in the **Outbox** page. Real so far: mail (`mail.send` over SMTP, `mail.draft` into an IMAP folder), enabled by `TRIMTAB_SMTP_*` and `TRIMTAB_MAIL_FROM`, and GitHub (`git.push`, `pr.open`, `pr.comment`, `pr.merge`), enabled by `TRIMTAB_GITHUB_TOKEN` and `TRIMTAB_GITHUB_REPOS` (see [.env.example](.env.example)). Sent mail carries the case reference `[TT-<n>]` in its subject, answers the customer's latest mail in the case (`In-Reply-To`/`References`), and is filed into the case's conversation; a retried execution does not send it twice. Every result has a one-line `summary` and says whether it was `simulated`.
+
+On GitHub, agents never hold credentials ([ADR 0013](docs/decisions/0013-github-connector-and-pull-request-tracking.md)). They commit in Trimtab's working copy of the repository (`<TRIMTAB_WORKSPACE_DIR>/<owner>/<name>`, a clone you create once) and propose `git.push` with the branch and the exact commit; Trimtab pushes that commit, never forced, with its own token. Pull requests are opened as drafts unless `draft: false`. Trimtab then watches every pull request a case opened: comments, reviews and the merge appear on the case page, and agents read them with `case_pull_requests`.
 
 ## People and roles
 
@@ -152,6 +154,7 @@ All routes are under `/api`. Agents authenticate with `Authorization: Bearer <to
 | `POST` | `/auth/password` | logged in | Change one's own password (`currentPassword`, `newPassword`) |
 | `POST` | `/auth/contact` | logged in | Set one's own `email` (or `null`) and `notifyByEmail` |
 | `GET` | `/cases` · `/cases/:id` · `/cases/:id/actions` | auditor | Cases, with action counts, and their actions |
+| `GET` | `/cases/:id/messages` · `/cases/:id/pull-requests` | auditor | A case's conversation; its pull requests with comments, reviews and merge |
 | `POST` | `/cases` | agent or approver | Open a case (`title`, optional `source`) |
 | `POST` | `/actions` | agent | Propose an action as the agent of the token (`caseId`, `type`, `target`, `payload`, `reason`, optional `compensation`); the policy decides at once |
 | `GET` | `/actions?status=&caseId=` · `/actions/:id` | auditor | Actions, oldest first |

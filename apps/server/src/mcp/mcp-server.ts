@@ -98,6 +98,18 @@ const STATUS_TOOLS: Tool[] = [
     },
   },
   {
+    name: 'case_pull_requests',
+    description:
+      "Read a case's pull requests and what happened to them on GitHub: comments, reviews (with their verdict), merge or close, oldest first. " +
+      'Read it before answering review feedback.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['caseId'],
+      properties: { caseId: { type: 'string', pattern: UUID_PATTERN } },
+    },
+  },
+  {
     name: 'case_actions',
     description: 'List all actions of a case, by every agent, with their status. Use it to see what has happened so far.',
     inputSchema: {
@@ -242,6 +254,21 @@ export function createMcpServer(services: Services, agent: Agent, options: McpOp
           return {
             content: [{ type: 'text', text: text || 'No messages in this case.' }],
             structuredContent: { messages },
+          };
+        }
+        case 'case_pull_requests': {
+          const pulls = await services.pullRequests.ofCase(requireString(args, 'caseId'));
+          const text = pulls
+            .map((pull) =>
+              [
+                `--- ${pull.repo}#${pull.number} (${pull.head} → ${pull.base}), ${pull.state}: ${pull.url}`,
+                ...pull.events.map((e) => `${e.occurredAt} ${e.kind} by ${e.author}${e.body ? `: ${e.body}` : ''}`),
+              ].join('\n'),
+            )
+            .join('\n\n');
+          return {
+            content: [{ type: 'text', text: text || 'No pull requests in this case.' }],
+            structuredContent: { pullRequests: pulls },
           };
         }
         case 'case_actions': {

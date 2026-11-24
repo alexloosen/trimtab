@@ -3,6 +3,8 @@ export * from './action-types.ts';
 export * from './catalog.ts';
 export * from './outbox-connector.ts';
 export * from './mail-connector.ts';
+export * from './github-api.ts';
+export * from './github-connector.ts';
 
 import { ConnectorCatalog } from './catalog.ts';
 import type { Connector } from './connector.ts';

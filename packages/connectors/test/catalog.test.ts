@@ -42,6 +42,7 @@ test('the outbox records effects and leaves reads alone', async () => {
     case: { id: 'case-1', reference: 'TT-1', messages: async () => [] },
     recordInOutbox: async (summary) => void recorded.push(summary),
     recordSentMessage: async () => assert.fail('the outbox never sends'),
+    recordPullRequest: async () => assert.fail('the outbox opens no pull requests'),
   };
   const outbox: Connector = new OutboxConnector();
   const action = (type: string, target: object, payload: object) => ({ type, target, payload }) as unknown as Action;

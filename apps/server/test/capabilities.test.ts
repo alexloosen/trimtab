@@ -41,9 +41,9 @@ test('each role may propose its own actions and nothing else', async () => {
 
 test('target constraints: the implementer pushes only to agent branches', async () => {
   await api.registerAgent('implementer');
-  const own = await propose('implementer', 'git.push', { repo: 'fitness-app', branch: 'agent/fit-42' }, { commits: 1 });
+  const own = await propose('implementer', 'git.push', { repo: 'fitness-app', branch: 'agent/fit-42' }, { commit: '3f9d1c2a7b8e4f6051d2c3b4a5968778899aabbc' });
   assert.equal(own.status, 'approved');
-  const main = await propose('implementer', 'git.push', { repo: 'fitness-app', branch: 'main' }, { commits: 1 });
+  const main = await propose('implementer', 'git.push', { repo: 'fitness-app', branch: 'main' }, { commit: '3f9d1c2a7b8e4f6051d2c3b4a5968778899aabbc' });
   assert.equal(main.status, 'rejected');
   assert.equal(main.riskReason, 'Agent implementer may propose git.push only for branch agent/*.');
 });
@@ -113,7 +113,7 @@ test('over MCP an agent is offered only the tools its role may use', async () =>
     const { tools } = await client.listTools();
     assert.deepEqual(
       tools.map((t) => t.name).sort(),
-      ['action_status', 'case_actions', 'case_messages', 'git_push', 'open_case', 'pr_comment', 'pr_open'],
+      ['action_status', 'case_actions', 'case_messages', 'case_pull_requests', 'git_push', 'open_case', 'pr_comment', 'pr_open'],
     );
     assert.match(tools.find((t) => t.name === 'git_push')?.description ?? '', /You may use it only for branch agent\/\*\./);
 

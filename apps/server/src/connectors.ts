@@ -1,4 +1,4 @@
-import { defaultCatalog, MailConnector, type Connector, type ConnectorCatalog } from '@trimtab/connectors';
+import { defaultCatalog, GithubConnector, MailConnector, type Connector, type ConnectorCatalog } from '@trimtab/connectors';
 import type { Config } from './config.ts';
 
 export interface ConfiguredConnectors {
@@ -19,7 +19,8 @@ export function connectorsFrom(config: Config): ConfiguredConnectors {
           drafts: config.imap ? { ...config.imap, mailbox: config.draftsMailbox } : undefined,
         })
       : null;
-  const real: Connector[] = mail ? [mail] : [];
+  const github = config.github ? new GithubConnector(config.github) : null;
+  const real: Connector[] = [mail, github].filter((connector) => connector !== null);
   return {
     catalog: defaultCatalog(real),
     real: real.flatMap((connector) => connector.actionTypes.map((spec) => spec.type)),

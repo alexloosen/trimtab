@@ -43,6 +43,17 @@ export interface ExecutionContext {
   recordInOutbox(summary: string): Promise<void>;
   /** Files a sent mail into the case's conversation. Idempotent per Message-ID. */
   recordSentMessage(message: SentMessage): Promise<void>;
+  /** Tracks a pull request the action opened, so its reviews and merge reach the case. Idempotent per repo and number. */
+  recordPullRequest(pullRequest: OpenedPullRequest): Promise<void>;
+}
+
+/** A pull request a connector opened (or found already open), to be tracked with the case. */
+export interface OpenedPullRequest {
+  repo: string;
+  number: number;
+  url: string;
+  head: string;
+  base: string;
 }
 
 /**

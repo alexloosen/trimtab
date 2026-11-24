@@ -75,7 +75,7 @@ const DEMO_CASES: DemoCase[] = [
         agentId: 'implementer',
         type: 'git.push',
         target: { repo: 'fitness-app', branch: 'agent/fit-42-dark-mode' },
-        payload: { commits: 3 },
+        payload: { commit: '3f9d1c2a7b8e4f6051d2c3b4a5968778899aabbc' },
         reason: 'Implementation of FIT-42 on the agent branch.',
         compensation: { type: 'git.branch.delete', branch: 'agent/fit-42-dark-mode' },
       },

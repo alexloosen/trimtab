@@ -85,7 +85,7 @@ agents:
     agentId: 'implementer',
     type: 'git.push',
     target: { repo: 'app', branch: 'agent/fix' },
-    payload: { commits: 1 },
+    payload: { commit: '3f9d1c2a7b8e4f6051d2c3b4a5968778899aabbc' },
     reason: 'Test.',
   });
   assert.equal(push.status, 'queued');
@@ -96,7 +96,7 @@ agents:
 
   // Raising the stakes: the rating of the amended version applies if it is stricter.
   await context.pool.query(`UPDATE actions SET risk_tier = 'T1' WHERE id = $1`, [push.id]);
-  const amended = await services.actions.amend(push.id, { payload: { commits: 2 }, by: APPROVER });
+  const amended = await services.actions.amend(push.id, { payload: { commit: '0000000000000000000000000000000000000abc' }, by: APPROVER });
   assert.equal(amended.riskTier, 'T2');
 });
 

@@ -1,0 +1,225 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, before, beforeEach, test } from 'node:test';
+import { defaultCatalog, GithubApi, GithubConnector } from '@trimtab/connectors';
+import type { Action, JsonObject } from '@trimtab/core';
+import { PullRequestWatcher } from '../src/github/pull-request-watcher.ts';
+import { createServices, type Services } from '../src/services/index.ts';
+import { FAKE_GITHUB_TOKEN, FakeGithub } from './fake-github.ts';
+import { apiClient, useTestApp } from './helpers.ts';
+
+const context = useTestApp();
+const api = apiClient(context);
+const REPO = 'acme/app';
+
+let github: FakeGithub;
+let dir: string;
+let workingCopy: string;
+let remoteRoot: string;
+let services: Services;
+let watcher: PullRequestWatcher;
+let caseId: string;
+
+function git(cwd: string, ...args: string[]): string {
+  return execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+}
+
+/** Commits a change in Trimtab's working copy, as an agent would, and returns the commit's SHA. */
+function commit(file: string, content: string, branch = 'agent/fix'): string {
+  git(workingCopy, 'checkout', '-q', '-B', branch);
+  writeFileSync(join(workingCopy, file), content);
+  git(workingCopy, 'add', file);
+  git(workingCopy, 'commit', '-q', '-m', `Change ${file}`);
+  return git(workingCopy, 'rev-parse', 'HEAD');
+}
+
+function remoteHead(branch: string): string | null {
+  return git(join(remoteRoot, 'acme', 'app.git'), 'for-each-ref', '--format=%(objectname)', `refs/heads/${branch}`) || null;
+}
+
+before(async () => {
+  github = new FakeGithub();
+  await github.start();
+});
+after(() => github.stop());
+
+beforeEach(async () => {
+  dir = mkdtempSync(join(tmpdir(), 'trimtab-github-'));
+  remoteRoot = join(dir, 'remote');
+  const remote = join(remoteRoot, 'acme', 'app.git');
+  mkdirSync(remote, { recursive: true });
+  git(remote, 'init', '-q', '--bare', '-b', 'main');
+  workingCopy = join(dir, 'workspaces', 'acme', 'app');
+  mkdirSync(workingCopy, { recursive: true });
+  git(workingCopy, 'init', '-q', '-b', 'main');
+  git(workingCopy, 'config', 'user.name', 'Implementer');
+  git(workingCopy, 'config', 'user.email', 'implementer@trimtab.test');
+  git(workingCopy, 'config', 'core.autocrlf', 'false');
+  const base = commit('README.md', '# App\n', 'main');
+  git(workingCopy, 'push', '-q', remote, `${base}:refs/heads/main`);
+
+  github.pulls.clear();
+  github.comments.clear();
+  github.reviewComments.clear();
+  github.reviews.clear();
+  github.requests.length = 0;
+
+  const connector = new GithubConnector({
+    token: FAKE_GITHUB_TOKEN,
+    repos: [REPO],
+    workspaceDir: join(dir, 'workspaces'),
+    apiUrl: github.url,
+    gitUrl: remoteRoot.replaceAll('\\', '/'),
+  });
+  services = createServices(context.pool, context.policy, { catalog: defaultCatalog([connector]) });
+  watcher = new PullRequestWatcher(new GithubApi({ token: FAKE_GITHUB_TOKEN, baseUrl: github.url }), services.pullRequests, {
+    pollMs: 60_000,
+    onError: (error) => assert.fail(String(error)),
+  });
+  await api.registerAgent('implementer');
+  caseId = (await api.openCase()).id;
+});
+
+test.afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+const pause = () => new Promise((resolve) => setTimeout(resolve, 5));
+
+/** Proposes an action (the test policy approves T1 on its own, the rest after an approver) and executes it. */
+async function carryOut(type: string, target: JsonObject, payload: JsonObject): Promise<Action> {
+  const proposed = await services.actions.propose({ caseId, agentId: 'implementer', type, target, payload, reason: 'Test.' });
+  if (proposed.status === 'queued') await services.actions.decide(proposed.id, { approve: true, by: { type: 'human', id: 'approver' } });
+  await services.execution.drain();
+  return services.actions.get(proposed.id);
+}
+
+test('git.push pushes exactly the named commit, not what was committed after the proposal', async () => {
+  const first = commit('feature.txt', 'one');
+  const proposed = await services.actions.propose({
+    caseId,
+    agentId: 'implementer',
+    type: 'git.push',
+    target: { repo: REPO, branch: 'agent/fix' },
+    payload: { commit: first },
+    reason: 'Test.',
+  });
+  commit('feature.txt', 'two, committed while the push waited');
+  await services.execution.drain();
+
+  const pushed = await services.actions.get(proposed.id);
+  assert.equal(pushed.status, 'executed', JSON.stringify(pushed.execution));
+  assert.equal(remoteHead('agent/fix'), first);
+  assert.equal(pushed.execution?.result?.summary, `Pushed ${first.slice(0, 7)} to acme/app:agent/fix`);
+});
+
+test('pushing a commit that is there already succeeds without pushing; one that would rewrite the branch fails', async () => {
+  const first = commit('feature.txt', 'one');
+  await carryOut('git.push', { repo: REPO, branch: 'agent/fix' }, { commit: first });
+  const again = await carryOut('git.push', { repo: REPO, branch: 'agent/fix' }, { commit: first });
+  assert.match(String(again.execution?.result?.summary), /\(already there\)$/);
+
+  // A commit on another line of history: pushing it would drop `first` from the branch.
+  git(workingCopy, 'checkout', '-q', 'main');
+  const sideways = commit('other.txt', 'elsewhere', 'agent/other');
+  const rewrite = await carryOut('git.push', { repo: REPO, branch: 'agent/fix' }, { commit: sideways });
+  assert.equal(rewrite.status, 'failed');
+  assert.match(String(rewrite.execution?.error), /git push failed/);
+  assert.equal(remoteHead('agent/fix'), first, 'never forced');
+});
+
+test('pushes of unknown commits or to repositories Trimtab may not touch fail with a reason', async () => {
+  const unknown = await carryOut('git.push', { repo: REPO, branch: 'agent/fix' }, { commit: 'b'.repeat(40) });
+  assert.match(String(unknown.execution?.error), /is not in Trimtab's working copy of acme\/app/);
+  const other = await carryOut('git.push', { repo: 'acme/secret', branch: 'agent/fix' }, { commit: 'b'.repeat(40) });
+  assert.equal(String(other.execution?.error), 'Trimtab may not act on repository "acme/secret"; configured: acme/app');
+  for (const failed of [unknown, other]) assert.doesNotMatch(JSON.stringify(failed), new RegExp(FAKE_GITHUB_TOKEN));
+});
+
+test('pr.open opens a draft naming agent and case, tracks it with the case, and reuses an open one', async () => {
+  const opened = await carryOut('pr.open', { repo: REPO, base: 'main', head: 'agent/fix' }, { title: 'Fix the export', body: 'Closes the gap.' });
+  assert.equal(opened.status, 'executed', JSON.stringify(opened.execution));
+  const [pull] = github.pulls.get(REPO) ?? [];
+  assert.equal(pull?.draft, true);
+  assert.match(pull?.body ?? '', /^Closes the gap\.\n\n---\nProposed by agent implementer in Trimtab case TT-\d+\.$/);
+
+  const again = await carryOut('pr.open', { repo: REPO, base: 'main', head: 'agent/fix' }, { title: 'Fix the export' });
+  assert.match(String(again.execution?.result?.summary), /\(was open already\)$/);
+  assert.equal(github.pulls.get(REPO)?.length, 1);
+
+  const tracked = await services.pullRequests.ofCase(caseId);
+  assert.deepEqual(
+    tracked.map((p) => [p.repo, p.number, p.state, p.openedByActionId]),
+    [[REPO, 1, 'open', opened.id]],
+  );
+  const audit = await api.auditEntries();
+  assert.equal(audit.filter((e) => e.eventType === 'pull_request.tracked').length, 1);
+});
+
+test('pr.comment marks its comment, so a retried execution doesn\'t comment twice', async () => {
+  await carryOut('pr.open', { repo: REPO, base: 'main', head: 'agent/fix' }, { title: 'Fix' });
+  const comment = await carryOut('pr.comment', { repo: REPO, pr: 1 }, { body: 'Addressed the review.' });
+  assert.equal(comment.status, 'executed');
+  const connector = services.actions.catalog.connectorFor('pr.comment');
+  // A retry after a crash between posting and recording the result.
+  await connector.execute(comment, {} as never);
+  const comments = github.comments.get(`${REPO}#1`) ?? [];
+  assert.equal(comments.length, 1);
+  assert.equal(comments[0]?.body, `Addressed the review.\n\n<!-- trimtab-action:${comment.id} -->`);
+});
+
+test('pr.merge merges, and an already merged pull request counts as done', async () => {
+  await carryOut('pr.open', { repo: REPO, base: 'main', head: 'agent/fix' }, { title: 'Fix', draft: false });
+  const merged = await carryOut('pr.merge', { repo: REPO, pr: 1 }, { method: 'squash' });
+  assert.equal(merged.status, 'executed', JSON.stringify(merged.execution));
+  assert.equal(merged.execution?.result?.summary, 'Merged acme/app#1 (squash)');
+  const again = await carryOut('pr.merge', { repo: REPO, pr: 1 }, {});
+  assert.equal(again.execution?.result?.summary, 'acme/app#1 was merged already');
+});
+
+test('the watcher files comments, reviews and the merge into the case, once, and then stops watching', async () => {
+  await carryOut('pr.open', { repo: REPO, base: 'main', head: 'agent/fix' }, { title: 'Fix' });
+  await carryOut('pr.comment', { repo: REPO, pr: 1 }, { body: 'Ready for review.' });
+  // Apart in time, so the order of events is defined.
+  github.review(REPO, 1, 'reviewer', 'CHANGES_REQUESTED', 'Please add a test.');
+  await pause();
+  github.lineComment(REPO, 1, 'reviewer', 'src/export.ts', 12, 'Off by one.');
+  await pause();
+  github.comment(REPO, 1, 'maintainer', 'Looks close.');
+
+  assert.equal(await watcher.pollOnce(), 3, "Trimtab's own comment is not filed again");
+  assert.equal(await watcher.pollOnce(), 0, 'polling twice stores nothing twice');
+
+  github.review(REPO, 1, 'reviewer', 'APPROVED', '');
+  await pause();
+  github.merge(REPO, 1, 'maintainer');
+  assert.equal(await watcher.pollOnce(), 2);
+  assert.deepEqual(await services.pullRequests.open(), [], 'a merged pull request is no longer polled');
+
+  const [pull] = await services.pullRequests.ofCase(caseId);
+  assert.equal(pull?.state, 'merged');
+  assert.deepEqual(
+    pull?.events.map((e) => [e.kind, e.author, e.body]),
+    [
+      ['review', 'reviewer', 'Changes requested: Please add a test.'],
+      ['comment', 'reviewer', 'src/export.ts:12: Off by one.'],
+      ['comment', 'maintainer', 'Looks close.'],
+      ['review', 'reviewer', 'Approved'],
+      ['merged', 'maintainer', ''],
+    ],
+  );
+
+  const audit = (await api.auditEntries()).filter((e) => e.eventType.startsWith('pull_request.') && e.eventType !== 'pull_request.tracked');
+  assert.deepEqual(
+    audit.map((e) => e.eventType),
+    ['pull_request.review', 'pull_request.comment', 'pull_request.comment', 'pull_request.review', 'pull_request.merged'],
+  );
+  assert.equal(audit[0]?.actor.id, 'github');
+  assert.match(String(audit[0]?.payload.bodySha256), /^[0-9a-f]{64}$/);
+  assert.doesNotMatch(JSON.stringify(audit), /Please add a test/, 'texts stay out of the audit log');
+  assert.equal((await api.verify()).ok, true);
+
+  const response = await api.inject({ method: 'GET', url: `/api/cases/${caseId}/pull-requests` }, 'auditor');
+  assert.equal(response.json()[0].events.length, 5);
+});

@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { parsePolicy, type Policy } from '@trimtab/policy';
-import type { SmtpSettings } from '@trimtab/connectors';
+import type { GithubConnectorSettings, SmtpSettings } from '@trimtab/connectors';
 import type { ImapSettings } from './mail/imap-watcher.ts';
 
 const REPO_ROOT = fileURLToPath(new URL('../../../', import.meta.url));
@@ -32,6 +32,24 @@ export interface Config {
   mailFrom: { address: string; name?: string } | null;
   /** IMAP folder for mail.draft (needs inbound mail configured). */
   draftsMailbox: string;
+  /** GitHub: git.push and pull requests for real, and watching them; null leaves them simulated. */
+  github: (GithubConnectorSettings & { pollSeconds: number }) | null;
+}
+
+function githubFrom(env: NodeJS.ProcessEnv): Config['github'] {
+  if (!env.TRIMTAB_GITHUB_TOKEN) return null;
+  const repos = (env.TRIMTAB_GITHUB_REPOS ?? '').split(',').map((repo) => repo.trim()).filter(Boolean);
+  if (repos.length === 0) throw new Error('TRIMTAB_GITHUB_TOKEN is set, so TRIMTAB_GITHUB_REPOS must name the repositories (owner/name, comma-separated)');
+  const invalid = repos.filter((repo) => !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo));
+  if (invalid.length > 0) throw new Error(`TRIMTAB_GITHUB_REPOS must be owner/name, got ${invalid.join(', ')}`);
+  return {
+    token: env.TRIMTAB_GITHUB_TOKEN,
+    repos,
+    workspaceDir: env.TRIMTAB_WORKSPACE_DIR ?? `${REPO_ROOT}data/workspaces`,
+    apiUrl: (env.TRIMTAB_GITHUB_API_URL ?? 'https://api.github.com').replace(/\/$/, ''),
+    gitUrl: (env.TRIMTAB_GITHUB_GIT_URL ?? 'https://github.com').replace(/\/$/, ''),
+    pollSeconds: positiveNumber('TRIMTAB_GITHUB_POLL_SECONDS', env.TRIMTAB_GITHUB_POLL_SECONDS, 60),
+  };
 }
 
 function smtpFrom(env: NodeJS.ProcessEnv): SmtpSettings | null {
@@ -97,6 +115,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     mailPollSeconds: positiveNumber('TRIMTAB_MAIL_POLL_SECONDS', env.TRIMTAB_MAIL_POLL_SECONDS, 60),
     ...outgoingMail(env),
     publicUrl: env.TRIMTAB_PUBLIC_URL ?? `http://127.0.0.1:${port}`,
+    github: githubFrom(env),
   };
 }
 

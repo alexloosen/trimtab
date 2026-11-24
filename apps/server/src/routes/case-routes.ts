@@ -44,4 +44,8 @@ export const caseRoutes: FastifyPluginAsync<{ services: Services }> = async (api
   api.get<{ Params: IdParams }>('/cases/:id/messages', { ...read, schema: { params: ID_PARAMS } }, async (request) =>
     services.messages.ofCase(request.params.id),
   );
+
+  api.get<{ Params: IdParams }>('/cases/:id/pull-requests', { ...read, schema: { params: ID_PARAMS } }, async (request) =>
+    services.pullRequests.ofCase(request.params.id),
+  );
 };

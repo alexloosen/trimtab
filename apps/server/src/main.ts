@@ -1,3 +1,4 @@
+import { GithubApi } from '@trimtab/connectors';
 import { createPool } from '@trimtab/db';
 import { buildApp } from './app.ts';
 import { loadConfig, loadPolicy } from './config.ts';
@@ -22,6 +23,9 @@ const app = buildApp({
   anchors: new FileAnchorSink(config.anchorFile),
   anchorIntervalMs: config.anchorMinutes * 60_000,
   mail: config.imap ? { imap: config.imap, pollMs: config.mailPollSeconds * 1000 } : undefined,
+  github: config.github
+    ? { api: new GithubApi({ token: config.github.token, baseUrl: config.github.apiUrl }), pollMs: config.github.pollSeconds * 1000 }
+    : undefined,
   runBackgroundJobs: true,
   logger: true,
 });
@@ -42,5 +46,10 @@ if (!['127.0.0.1', 'localhost', '::1'].includes(config.host) && !config.secureCo
 app.log.info(`Policy ${policy.version}; audit anchors every ${config.anchorMinutes} min to ${config.anchorFile}`);
 app.log.info(connectors.real.length > 0 ? `Carried out for real: ${connectors.real.join(', ')}; everything else is simulated` : 'All connectors are simulated (outbox)');
 app.log.info(mailer ? `Approvers with an email address are notified from ${config.mailFrom?.address}` : 'Notifications are off (no SMTP)');
+app.log.info(
+  config.github
+    ? `GitHub: ${config.github.repos.join(', ')}, working copies in ${config.github.workspaceDir}, pull requests checked every ${config.github.pollSeconds} s`
+    : 'GitHub is simulated (TRIMTAB_GITHUB_TOKEN not set)',
+);
 app.log.info(config.imap ? `Inbound mail: ${config.imap.user}@${config.imap.host}, every ${config.mailPollSeconds} s` : 'Inbound mail is off (TRIMTAB_IMAP_HOST not set)');
 await app.listen({ host: config.host, port: config.port });

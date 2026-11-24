@@ -1,6 +1,10 @@
 import type { Action, AuditEntry } from '@trimtab/core';
 import { ActorName, Hash, Time } from './values.tsx';
 
+function pullRequest(entry: AuditEntry): string {
+  return `${String(entry.payload.repo)}#${String(entry.payload.number)}`;
+}
+
 function viaEmail(entry: AuditEntry): string {
   return entry.payload.channel === 'email' ? ' by mail reply' : '';
 }
@@ -39,6 +43,16 @@ export function describeEntry(entry: AuditEntry, actions: Map<string, Action>): 
     }
     case 'action.failed':
       return `could not execute ${type}: ${String(entry.payload.error)}`;
+    case 'pull_request.tracked':
+      return `watches pull request ${pullRequest(entry)} on GitHub`;
+    case 'pull_request.comment':
+      return `saw ${String(entry.payload.author)} comment on ${pullRequest(entry)}`;
+    case 'pull_request.review':
+      return `saw ${String(entry.payload.author)} review ${pullRequest(entry)}`;
+    case 'pull_request.merged':
+      return `saw ${String(entry.payload.author)} merge ${pullRequest(entry)}`;
+    case 'pull_request.closed':
+      return `saw ${pullRequest(entry)} closed without merging`;
     case 'agent.registered':
       return `registered agent ${entry.subject.id}`;
     case 'agent.paused':

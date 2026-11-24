@@ -1,0 +1,180 @@
+import Fastify, { type FastifyInstance } from 'fastify';
+
+/**
+ * An in-memory stand-in for the few GitHub REST endpoints Trimtab uses (ADR 0013), so connector and
+ * watcher tests need no network or real token. People's activity is added with the helper methods.
+ */
+
+interface FakePull {
+  number: number;
+  title: string;
+  body: string;
+  head: string;
+  base: string;
+  draft: boolean;
+  state: 'open' | 'closed';
+  merged: boolean;
+  merged_at: string | null;
+  closed_at: string | null;
+  merged_by: { login: string } | null;
+}
+
+interface FakeComment {
+  id: number;
+  body: string;
+  user: { login: string };
+  created_at: string;
+  path?: string;
+  line?: number;
+}
+
+interface FakeReview {
+  id: number;
+  state: string;
+  body: string;
+  user: { login: string };
+  submitted_at: string;
+}
+
+export const FAKE_GITHUB_TOKEN = 'ghp_fake-test-token';
+
+export class FakeGithub {
+  readonly #app: FastifyInstance;
+  readonly pulls = new Map<string, FakePull[]>();
+  readonly comments = new Map<string, FakeComment[]>();
+  readonly reviewComments = new Map<string, FakeComment[]>();
+  readonly reviews = new Map<string, FakeReview[]>();
+  /** Every request as `METHOD path`, to check what Trimtab did. */
+  readonly requests: string[] = [];
+  #nextId = 1000;
+  url = '';
+
+  constructor() {
+    this.#app = Fastify();
+    const app = this.#app;
+    app.addHook('onRequest', async (request, reply) => {
+      this.requests.push(`${request.method} ${request.url.split('?')[0]}`);
+      if (request.headers.authorization !== `Bearer ${FAKE_GITHUB_TOKEN}`) return reply.code(401).send({ message: 'Bad credentials' });
+    });
+
+    type RepoParams = { owner: string; name: string };
+    type PullParams = RepoParams & { number: string };
+
+    app.get<{ Params: RepoParams; Querystring: { head?: string; base?: string } }>('/repos/:owner/:name/pulls', async (request) => {
+      const { owner, name } = request.params;
+      const { head, base } = request.query;
+      return this.#pullsOf(`${owner}/${name}`)
+        .filter((pull) => pull.state === 'open' && (!head || `${owner}:${pull.head}` === head) && (!base || pull.base === base))
+        .map((pull) => this.#view(`${owner}/${name}`, pull));
+    });
+
+    app.post<{ Params: RepoParams; Body: { title: string; body: string; head: string; base: string; draft: boolean } }>(
+      '/repos/:owner/:name/pulls',
+      async (request, reply) => {
+        const repo = `${request.params.owner}/${request.params.name}`;
+        const pulls = this.#pullsOf(repo);
+        const pull: FakePull = {
+          ...request.body,
+          number: pulls.length + 1,
+          state: 'open',
+          merged: false,
+          merged_at: null,
+          closed_at: null,
+          merged_by: null,
+        };
+        pulls.push(pull);
+        return reply.code(201).send(this.#view(repo, pull));
+      },
+    );
+
+    app.get<{ Params: PullParams }>('/repos/:owner/:name/pulls/:number', async (request, reply) => {
+      const repo = `${request.params.owner}/${request.params.name}`;
+      const pull = this.#pull(repo, Number(request.params.number));
+      return pull ? this.#view(repo, pull) : reply.code(404).send({ message: 'Not Found' });
+    });
+
+    app.put<{ Params: PullParams; Body: { merge_method: string } }>('/repos/:owner/:name/pulls/:number/merge', async (request, reply) => {
+      const pull = this.#pull(`${request.params.owner}/${request.params.name}`, Number(request.params.number));
+      if (!pull) return reply.code(404).send({ message: 'Not Found' });
+      if (pull.state !== 'open') return reply.code(405).send({ message: 'Pull Request is not mergeable' });
+      this.merge(`${request.params.owner}/${request.params.name}`, pull.number, 'trimtab-bot');
+      return { sha: 'f'.repeat(40), merged: true, message: `Merged with ${request.body.merge_method}` };
+    });
+
+    app.get<{ Params: PullParams }>('/repos/:owner/:name/issues/:number/comments', async (request) =>
+      this.#page(this.#listOf(this.comments, request.params), request.query),
+    );
+
+    app.post<{ Params: PullParams; Body: { body: string } }>('/repos/:owner/:name/issues/:number/comments', async (request, reply) => {
+      const repo = `${request.params.owner}/${request.params.name}`;
+      const comment = this.comment(repo, Number(request.params.number), 'trimtab-bot', request.body.body);
+      return reply.code(201).send(comment);
+    });
+
+    app.get<{ Params: PullParams }>('/repos/:owner/:name/pulls/:number/comments', async (request) =>
+      this.#page(this.#listOf(this.reviewComments, request.params), request.query),
+    );
+
+    app.get<{ Params: PullParams }>('/repos/:owner/:name/pulls/:number/reviews', async (request) =>
+      this.#page(this.#listOf(this.reviews, request.params), request.query),
+    );
+  }
+
+  async start(): Promise<void> {
+    this.url = await this.#app.listen({ host: '127.0.0.1', port: 0 });
+  }
+
+  async stop(): Promise<void> {
+    await this.#app.close();
+  }
+
+  /** A person comments on the pull request's conversation. */
+  comment(repo: string, number: number, login: string, body: string): FakeComment & { html_url: string } {
+    const comment = { id: this.#nextId++, body, user: { login }, created_at: new Date().toISOString() };
+    this.#list(this.comments, repo, number).push(comment);
+    return { ...comment, html_url: `https://github.com/${repo}/pull/${number}#issuecomment-${comment.id}` };
+  }
+
+  lineComment(repo: string, number: number, login: string, path: string, line: number, body: string): void {
+    this.#list(this.reviewComments, repo, number).push({ id: this.#nextId++, body, user: { login }, created_at: new Date().toISOString(), path, line });
+  }
+
+  review(repo: string, number: number, login: string, state: string, body: string): void {
+    this.#list(this.reviews, repo, number).push({ id: this.#nextId++, state, body, user: { login }, submitted_at: new Date().toISOString() });
+  }
+
+  merge(repo: string, number: number, login: string): void {
+    const pull = this.#pull(repo, number)!;
+    Object.assign(pull, { state: 'closed', merged: true, merged_at: new Date().toISOString(), closed_at: new Date().toISOString(), merged_by: { login } });
+  }
+
+  #pullsOf(repo: string): FakePull[] {
+    if (!this.pulls.has(repo)) this.pulls.set(repo, []);
+    return this.pulls.get(repo)!;
+  }
+
+  #pull(repo: string, number: number): FakePull | undefined {
+    return this.#pullsOf(repo).find((pull) => pull.number === number);
+  }
+
+  #view(repo: string, pull: FakePull) {
+    return { ...pull, html_url: `https://github.com/${repo}/pull/${pull.number}`, head: { ref: pull.head, sha: 'a'.repeat(40) }, base: { ref: pull.base } };
+  }
+
+  #list<T>(map: Map<string, T[]>, repo: string, number: number): T[] {
+    const key = `${repo}#${number}`;
+    if (!map.has(key)) map.set(key, []);
+    return map.get(key)!;
+  }
+
+  #listOf<T extends { id: number }>(map: Map<string, T[]>, params: { owner: string; name: string; number: string }) {
+    const repo = `${params.owner}/${params.name}`;
+    return this.#list(map, repo, Number(params.number)).map((item) => ({ ...item, html_url: `https://github.com/${repo}/pull/${params.number}#${item.id}` }));
+  }
+
+  #page<T>(items: T[], query: unknown): T[] {
+    const { page = '1', per_page = '30' } = query as { page?: string; per_page?: string };
+    const size = Number(per_page);
+    return items.slice((Number(page) - 1) * size, Number(page) * size);
+  }
+}

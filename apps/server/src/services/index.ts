@@ -10,6 +10,7 @@ import { AuthService, type AuthOptions } from './auth-service.ts';
 import { CaseService } from './case-service.ts';
 import { DEFAULT_EXECUTION_OPTIONS, ExecutionService, type ExecutionOptions } from './execution-service.ts';
 import { MessageService } from './message-service.ts';
+import { PullRequestService } from './pull-request-service.ts';
 import { UserService } from './user-service.ts';
 import type { Mailer } from '../mail/mailer.ts';
 
@@ -22,6 +23,7 @@ export * from './auth-service.ts';
 export * from './case-service.ts';
 export * from './execution-service.ts';
 export * from './message-service.ts';
+export * from './pull-request-service.ts';
 export * from './user-service.ts';
 
 /** Everything the adapters (REST routes, CLI, MCP) need. */
@@ -31,6 +33,7 @@ export interface Services {
   auth: AuthService;
   cases: CaseService;
   messages: MessageService;
+  pullRequests: PullRequestService;
   actions: ActionService;
   approvals: ApprovalMailService;
   execution: ExecutionService;
@@ -75,6 +78,7 @@ export function createServices(pool: Pool, policy: Policy, options: Partial<Serv
     auth: new AuthService(pool, options.auth ?? DEFAULT_AUTH_OPTIONS),
     cases: new CaseService(pool),
     messages: new MessageService(pool),
+    pullRequests: new PullRequestService(pool),
     actions,
     approvals,
     execution,

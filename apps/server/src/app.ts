@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import fastifyCookie from '@fastify/cookie';
 import fastifyStatic from '@fastify/static';
-import type { ConnectorCatalog } from '@trimtab/connectors';
+import type { ConnectorCatalog, GithubApi } from '@trimtab/connectors';
 import type { Pool } from '@trimtab/db';
 import type { Policy } from '@trimtab/policy';
 import Fastify, { type FastifyInstance } from 'fastify';
@@ -11,6 +11,7 @@ import { auditRoutes } from './routes/audit-routes.ts';
 import { identifyCaller } from './routes/auth.ts';
 import { authRoutes } from './routes/auth-routes.ts';
 import { caseRoutes } from './routes/case-routes.ts';
+import { PullRequestWatcher } from './github/pull-request-watcher.ts';
 import { ImapMailWatcher, type ImapSettings } from './mail/imap-watcher.ts';
 import { DEFAULT_MCP_OPTIONS, type McpOptions } from './mcp/mcp-server.ts';
 import { handleError } from './routes/errors.ts';
@@ -48,6 +49,8 @@ export interface AppOptions {
   anchorIntervalMs?: number;
   /** Inbound mail: the mailbox to watch while background jobs run, and how often. Off if not given. */
   mail?: { imap: ImapSettings; pollMs: number };
+  /** Pull requests opened by actions: watched for reviews and merges while background jobs run. Off if not given. */
+  github?: { api: GithubApi; pollMs: number };
   /** Send the session cookie only over HTTPS. */
   secureCookies?: boolean;
   sessionHours?: number;
@@ -116,14 +119,23 @@ export function buildApp(options: AppOptions): FastifyInstance {
       )
     : null;
 
+  const pullRequestWatcher = options.github
+    ? new PullRequestWatcher(options.github.api, services.pullRequests, {
+        pollMs: options.github.pollMs,
+        onError: (error) => app.log.error(error, 'Pull request watcher error'),
+      })
+    : null;
+
   if (runBackgroundJobs) {
     app.addHook('onReady', async () => {
       services.execution.start();
       services.audit.startAnchoring();
       mailWatcher?.start();
+      pullRequestWatcher?.start();
     });
     app.addHook('onClose', async () => {
       await mailWatcher?.stop();
+      await pullRequestWatcher?.stop();
       await services.execution.stop();
       // After the executor, so its last audit entries are anchored too.
       await services.audit.stopAnchoring();

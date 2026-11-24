@@ -4,18 +4,20 @@ import { ActionCard } from '../components/ActionCard.tsx';
 import { Conversation } from '../components/Conversation.tsx';
 import { StatusBadge, TierBadge } from '../components/badges.tsx';
 import { ErrorNote, PageHeader } from '../components/page.tsx';
+import { PullRequests } from '../components/PullRequests.tsx';
 import { Timeline } from '../components/Timeline.tsx';
 import { ActorName, Time } from '../components/values.tsx';
 import { useRefresh } from '../lib/refresh.ts';
 import { useResource } from '../lib/resource.ts';
 
-/** One case: what waits for a decision, all its actions, and its history from the audit log. */
+/** One case: its conversation and pull requests, what waits for a decision, all its actions, and its history from the audit log. */
 export function CaseView({ id }: { id: string }) {
   const { version } = useRefresh();
   const detail = useResource(`case:${id}:${version}`, () => api.case(id));
   const actions = useResource(`case-actions:${id}:${version}`, () => api.caseActions(id), 5000);
   const audit = useResource(`case-audit:${id}:${version}`, () => api.audit({ caseId: id, limit: 1000 }), 5000);
   const messages = useResource(`case-messages:${id}:${version}`, () => api.caseMessages(id), 10000);
+  const pullRequests = useResource(`case-pull-requests:${id}:${version}`, () => api.casePullRequests(id), 10000);
 
   if (detail.error) return <ErrorNote error={detail.error} />;
   if (!detail.data) return <p className="muted">Loading…</p>;
@@ -38,6 +40,13 @@ export function CaseView({ id }: { id: string }) {
         <section className="section">
           <h2>Conversation</h2>
           <Conversation messages={messages.data} />
+        </section>
+      )}
+
+      {pullRequests.data && pullRequests.data.length > 0 && (
+        <section className="section">
+          <h2>Pull requests</h2>
+          <PullRequests pullRequests={pullRequests.data} />
         </section>
       )}
 

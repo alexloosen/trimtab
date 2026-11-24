@@ -1,6 +1,6 @@
 # Connecting Claude Code as a Trimtab agent
 
-Claude Code (or any MCP client, including the Claude Agent SDK) connects to Trimtab's MCP endpoint and gets one tool per action type in the catalog, plus `open_case`, `action_status` and `case_actions`. Every tool call becomes an action that the policy rates; anything that needs a human waits in the console's inbox. See [ADR 0005](../decisions/0005-mcp-over-streamable-http.md).
+Claude Code (or any MCP client, including the Claude Agent SDK) connects to Trimtab's MCP endpoint and gets one tool per action type in the catalog, plus `open_case`, `action_status`, `case_actions`, `case_messages` and `case_pull_requests`. Every tool call becomes an action that the policy rates; anything that needs a human waits in the console's inbox. See [ADR 0005](../decisions/0005-mcp-over-streamable-http.md).
 
 ## 1. Register the agent
 

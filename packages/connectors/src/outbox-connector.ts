@@ -11,7 +11,7 @@ const SUMMARIES: Record<string, (action: Action) => string> = {
   'ticket.create': (a) => `Ticket on ${str(a.target.board)}: ${str(a.payload.title)}`,
   'ticket.comment': (a) => `Comment on ${str(a.target.ticket)}`,
   'ticket.close': (a) => `Closed ${str(a.target.ticket)}`,
-  'git.push': (a) => `Pushed to ${str(a.target.repo)}:${str(a.target.branch)}`,
+  'git.push': (a) => `Pushed ${str(a.payload.commit).slice(0, 7)} to ${str(a.target.repo)}:${str(a.target.branch)}`,
   'pr.open': (a) => `Pull request on ${str(a.target.repo)}: ${str(a.payload.title)}`,
   'pr.comment': (a) => `Comment on ${str(a.target.repo)}#${str(a.target.pr)}`,
   'pr.merge': (a) => `Merged ${str(a.target.repo)}#${str(a.target.pr)}`,

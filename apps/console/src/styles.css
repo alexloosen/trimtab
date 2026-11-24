@@ -340,14 +340,16 @@ h4 {
 }
 
 .status-approved,
-.status-executed {
+.status-executed,
+.pr-merged {
   color: var(--ok);
   border-color: color-mix(in srgb, var(--ok) 40%, transparent);
   background: color-mix(in srgb, var(--ok) 10%, transparent);
 }
 
 .status-rejected,
-.status-failed {
+.status-failed,
+.pr-closed {
   color: var(--danger);
   border-color: color-mix(in srgb, var(--danger) 40%, transparent);
   background: color-mix(in srgb, var(--danger) 10%, transparent);
@@ -834,6 +836,27 @@ a:focus-visible {
 
 .message .mail-body {
   padding: 0;
+}
+
+.pr-events {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.pr-events li {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.pr-events p {
+  margin: 0;
 }
 
 .outbox-entry {

@@ -9,6 +9,7 @@ import {
   listOutbox,
   recordOutboxEntry,
   recordOutgoingMessage,
+  trackPullRequest,
   type Pool,
 } from '@trimtab/db';
 
@@ -70,6 +71,7 @@ export class ExecutionService {
       },
       recordInOutbox: (summary) => recordOutboxEntry(pool, action, connectorId, summary),
       recordSentMessage: (message) => recordOutgoingMessage(pool, caseOfAction.id, message, EXECUTOR),
+      recordPullRequest: (pullRequest) => trackPullRequest(pool, caseOfAction.id, action.id, pullRequest, EXECUTOR),
     };
   }
 

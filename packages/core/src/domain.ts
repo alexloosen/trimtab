@@ -96,6 +96,45 @@ export interface Message {
   sentAt: string;
 }
 
+export type PullRequestState = 'open' | 'merged' | 'closed';
+
+/** A pull request a `pr.open` action created, tracked for its case (ADR 0013). */
+export interface PullRequest {
+  id: string;
+  caseId: string;
+  /** `owner/name`. */
+  repo: string;
+  number: number;
+  url: string;
+  head: string;
+  base: string;
+  state: PullRequestState;
+  openedByActionId: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export const PULL_REQUEST_EVENT_KINDS = ['comment', 'review', 'merged', 'closed'] as const;
+export type PullRequestEventKind = (typeof PULL_REQUEST_EVENT_KINDS)[number];
+
+/** Something that happened to a tracked pull request on GitHub, filed into its case. */
+export interface PullRequestEvent {
+  id: string;
+  pullRequestId: string;
+  kind: PullRequestEventKind;
+  /** GitHub login. */
+  author: string;
+  /** Comment or review text; empty for state changes. A review's text starts with its verdict. */
+  body: string;
+  url: string | null;
+  occurredAt: string;
+}
+
+export interface PullRequestWithEvents extends PullRequest {
+  /** Oldest first. */
+  events: PullRequestEvent[];
+}
+
 export interface CaseSummary extends Case {
   actionCount: number;
   queuedCount: number;

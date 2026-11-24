@@ -56,13 +56,15 @@ export const ACTION_TYPES: readonly ActionTypeSpec[] = [
   },
   {
     type: 'git.push',
-    description: 'Push commits to a branch.',
+    description:
+      'Push a commit to a branch of a repository ("owner/name"). Commit in your working copy first and name the exact commit (full SHA); ' +
+      'later commits are not pushed. Never forced: the branch must be new or an ancestor of the commit.',
     target: object({ repo: text(200), branch: text(250) }),
-    payload: object({ commits: { type: 'integer', minimum: 1 } }, []),
+    payload: object({ commit: { type: 'string', pattern: '^[0-9a-f]{40}([0-9a-f]{24})?$' } }),
   },
   {
     type: 'pr.open',
-    description: 'Open a pull request.',
+    description: 'Open a pull request from a pushed branch (head) into base. It is opened as a draft unless draft is false.',
     target: object({ repo: text(200), base: text(250), head: text(250) }),
     payload: object({ title: text(300), body: text(20000), draft: { type: 'boolean' } }, ['title']),
   },
