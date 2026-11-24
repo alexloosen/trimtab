@@ -1,0 +1,73 @@
+import { readdir, readFile } from 'node:fs/promises';
+import { basename, join } from 'node:path';
+import { isActorId, ValidationError } from '@trimtab/core';
+import { parse } from 'yaml';
+
+/**
+ * A role an agent plays (ADR 0010): `agents/roles/<id>.md`, YAML front matter followed by the
+ * instructions. The id is the agent's id. What the role may do outside its machine comes from the
+ * policy, not from here; this file only shapes the agent's own tools.
+ */
+export interface RoleDefinition {
+  id: string;
+  description: string;
+  /** Appended to Claude Code's system prompt. */
+  instructions: string;
+  /** Built-in Claude Code tools the role has, e.g. `Read`, `Edit`, `Bash`. None by default. */
+  tools: string[];
+  /** Permission rules for those tools, e.g. `Edit` or `Bash(git commit:*)`; everything else is denied. */
+  allow: string[];
+  /** Whether the role works in its own worktree of a repository (roles that write code). */
+  workspace: boolean;
+  /** A Claude model alias or name; Claude Code's default if absent. */
+  model: string | null;
+}
+
+const FRONT_MATTER = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/;
+const KNOWN_KEYS = new Set(['description', 'tools', 'allow', 'workspace', 'model']);
+
+function stringList(value: unknown, key: string, id: string): string[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.some((item) => typeof item !== 'string' || item.trim() === '')) {
+    throw new ValidationError(`Role ${id}: ${key} must be a list of names`);
+  }
+  return value as string[];
+}
+
+export function parseRole(id: string, text: string): RoleDefinition {
+  if (!isActorId(id)) throw new ValidationError(`Role file name "${id}" is not a valid agent id`);
+  const match = FRONT_MATTER.exec(text);
+  if (!match) throw new ValidationError(`Role ${id}: the file must start with front matter between --- lines`);
+  const meta: unknown = parse(match[1] ?? '') ?? {};
+  if (typeof meta !== 'object' || Array.isArray(meta) || meta === null) throw new ValidationError(`Role ${id}: front matter must be a mapping`);
+  const fields = meta as Record<string, unknown>;
+  const unknown = Object.keys(fields).filter((key) => !KNOWN_KEYS.has(key));
+  if (unknown.length > 0) throw new ValidationError(`Role ${id}: unknown field ${unknown.join(', ')}`);
+  if (typeof fields.description !== 'string' || fields.description.trim() === '') throw new ValidationError(`Role ${id}: description is required`);
+  if (fields.workspace !== undefined && typeof fields.workspace !== 'boolean') {
+    throw new ValidationError(`Role ${id}: workspace must be true or false`);
+  }
+  if (fields.model !== undefined && typeof fields.model !== 'string') throw new ValidationError(`Role ${id}: model must be a string`);
+  const instructions = (match[2] ?? '').trim();
+  if (instructions === '') throw new ValidationError(`Role ${id}: instructions are missing after the front matter`);
+  return {
+    id,
+    description: fields.description.trim(),
+    instructions,
+    tools: stringList(fields.tools, 'tools', id),
+    allow: stringList(fields.allow, 'allow', id),
+    workspace: fields.workspace === true,
+    model: typeof fields.model === 'string' ? fields.model : null,
+  };
+}
+
+/** Every `*.md` in the directory, by id. An invalid file stops the server: a broken role should not go unnoticed. */
+export async function loadRoles(dir: string): Promise<Map<string, RoleDefinition>> {
+  const files = (await readdir(dir)).filter((file) => file.endsWith('.md')).sort();
+  const roles = new Map<string, RoleDefinition>();
+  for (const file of files) {
+    const role = parseRole(basename(file, '.md'), await readFile(join(dir, file), 'utf8'));
+    roles.set(role.id, role);
+  }
+  return roles;
+}

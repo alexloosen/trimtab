@@ -179,8 +179,42 @@ export interface Action {
   execution: ActionExecution | null;
   /** Set if a person changed the action before deciding it; `target`/`payload` are then the amended version. */
   amendment: ActionAmendment | null;
+  /** The agent run that proposed it, if Trimtab started the agent (ADR 0010); null for agents run elsewhere. */
+  runId: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+export const RUN_STATUSES = ['queued', 'running', 'succeeded', 'failed', 'timed_out', 'cancelled', 'interrupted'] as const;
+export type RunStatus = (typeof RUN_STATUSES)[number];
+export type FinishedRunStatus = Exclude<RunStatus, 'queued' | 'running'>;
+
+export function isRunActive(status: RunStatus): boolean {
+  return status === 'queued' || status === 'running';
+}
+
+/** One time Trimtab started an agent on a case (ADR 0010). */
+export interface AgentRun {
+  id: string;
+  caseId: string;
+  /** The agent, which is also its role: `agents/roles/<agentId>.md`. */
+  agentId: string;
+  /** What the run was asked to do, in addition to the role's instructions. */
+  task: string;
+  status: RunStatus;
+  startedBy: Actor;
+  /** For roles that write code: the repository and the branch of the run's worktree. */
+  workspace: { repo: string; branch: string } | null;
+  /** Claude Code's session, to resume the conversation. */
+  sessionId: string | null;
+  /** The agent's final answer. */
+  result: string | null;
+  error: string | null;
+  costUsd: number | null;
+  turns: number | null;
+  createdAt: string;
+  startedAt: string | null;
+  finishedAt: string | null;
 }
 
 export interface ActionAmendment {
@@ -220,6 +254,9 @@ export interface OutboxEntry {
 
 /** The actor recorded for execution steps. */
 export const EXECUTOR: Actor = { type: 'system', id: 'executor' };
+
+/** The actor recorded for starting and finishing agent runs (ADR 0010). */
+export const RUNNER: Actor = { type: 'system', id: 'runner' };
 
 export interface ActionDecision {
   by: Actor;

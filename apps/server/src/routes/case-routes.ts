@@ -1,5 +1,5 @@
 import type { FastifyPluginAsync } from 'fastify';
-import type { Services } from '../services/index.ts';
+import { assertMayOpenCase, type Services } from '../services/index.ts';
 import { actorOfCaller, callerOf, requireAgentOrRole, requireRole } from './auth.ts';
 import { ID_PARAMS, type IdParams } from './schemas.ts';
 
@@ -28,7 +28,9 @@ export const caseRoutes: FastifyPluginAsync<{ services: Services }> = async (api
     '/cases',
     { onRequest: requireAgentOrRole('approver'), schema: { body: OPEN_CASE_BODY } },
     async (request, reply) => {
-      const created = await services.cases.open({ ...request.body, openedBy: actorOfCaller(callerOf(request)) });
+      const caller = callerOf(request);
+      if (caller.kind === 'agent') assertMayOpenCase(caller.run);
+      const created = await services.cases.open({ ...request.body, openedBy: actorOfCaller(caller) });
       return reply.code(201).send(created);
     },
   );

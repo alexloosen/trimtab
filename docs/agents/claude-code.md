@@ -2,6 +2,8 @@
 
 Claude Code (or any MCP client, including the Claude Agent SDK) connects to Trimtab's MCP endpoint and gets one tool per action type in the catalog, plus `open_case`, `action_status`, `case_actions`, `case_messages` and `case_pull_requests`. Every tool call becomes an action that the policy rates; anything that needs a human waits in the console's inbox. See [ADR 0005](../decisions/0005-mcp-over-streamable-http.md).
 
+This guide is for agents you run yourself, with a registered token. Trimtab can also start Claude Code on a case itself, with a token for that run only; see "Agent runs" in the [README](../../README.md#agent-runs).
+
 ## 1. Register the agent
 
 An admin registers the agent in the console under **Agents → Register an agent**, or with the CLI:

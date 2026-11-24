@@ -92,8 +92,8 @@ test('the demo seed fits the shipped policy, fills the inbox and keeps the chain
   // The real default policy, capabilities included: every demo agent must be allowed its demo actions.
   const services = createServices(context.pool, context.defaultPolicy);
   const first = await seedDemo(services);
-  // Five demo agents, but clarifier already exists (beforeEach), so the seed adds four.
-  assert.deepEqual(first, { agents: 4, cases: 3, actions: 10, queued: 4 });
+  // Six demo agents, one per role, but clarifier already exists (beforeEach), so the seed adds five.
+  assert.deepEqual(first, { agents: 5, cases: 3, actions: 10, queued: 4 });
   const second = await seedDemo(services);
   assert.equal(second.agents, 0);
 

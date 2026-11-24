@@ -1,9 +1,9 @@
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { CallToolRequestSchema, ListToolsRequestSchema, type CallToolResult, type Tool } from '@modelcontextprotocol/sdk/types.js';
-import { NotFoundError, ValidationError, type Action, type Agent, type JsonObject } from '@trimtab/core';
+import { NotFoundError, ValidationError, type Action, type Agent, type AgentRun, type JsonObject } from '@trimtab/core';
 import type { ActionTypeSpec } from '@trimtab/connectors';
 import { evaluate, isGranted, matchesActionType } from '@trimtab/policy';
-import type { Services } from '../services/index.ts';
+import { assertMayOpenCase, assertRunScope, type Services } from '../services/index.ts';
 
 export interface McpOptions {
   /**
@@ -208,11 +208,18 @@ function requireObject(args: Record<string, unknown>, name: string, optional = f
  * The MCP adapter (ADR 0005): one server per request, bound to the authenticated agent. Tools are
  * generated from the connector catalog; every call goes through the same services as the REST API.
  */
-export function createMcpServer(services: Services, agent: Agent, options: McpOptions = DEFAULT_MCP_OPTIONS): Server {
+export function createMcpServer(services: Services, agent: Agent, run: AgentRun | null, options: McpOptions = DEFAULT_MCP_OPTIONS): Server {
   const server = new Server({ name: 'trimtab', version: '0.1.0' }, { capabilities: { tools: {} } });
   // Only the action types the policy grants this agent become tools; the rest it never sees.
   const granted = services.actions.catalog.specs().filter((spec) => isGranted(services.actions.policy, agent.id, spec.type));
   const specs = new Map(granted.map((spec) => [toolNameFor(spec.type), spec]));
+
+  /** The case a tool call names, which a run token limits to the run's case. */
+  function scopedCase(args: Record<string, unknown>): string {
+    const caseId = requireString(args, 'caseId');
+    assertRunScope(run, caseId);
+    return caseId;
+  }
 
   async function waitForExecution(action: Action): Promise<Action> {
     let current = action;
@@ -233,6 +240,7 @@ export function createMcpServer(services: Services, agent: Agent, options: McpOp
     try {
       switch (request.params.name) {
         case 'open_case': {
+          assertMayOpenCase(run);
           const opened = await services.cases.open({
             title: requireString(args, 'title'),
             source: typeof args.source === 'string' ? args.source : null,
@@ -247,7 +255,7 @@ export function createMcpServer(services: Services, agent: Agent, options: McpOp
           return outcome(action);
         }
         case 'case_messages': {
-          const messages = await services.messages.ofCase(requireString(args, 'caseId'));
+          const messages = await services.messages.ofCase(scopedCase(args));
           const text = messages
             .map((m) => `--- ${m.direction === 'in' ? 'From' : 'To'} ${m.direction === 'in' ? m.from.address : m.to.join(', ')}, ${m.sentAt}\nSubject: ${m.subject}\n\n${m.text}`)
             .join('\n\n');
@@ -257,7 +265,7 @@ export function createMcpServer(services: Services, agent: Agent, options: McpOp
           };
         }
         case 'case_pull_requests': {
-          const pulls = await services.pullRequests.ofCase(requireString(args, 'caseId'));
+          const pulls = await services.pullRequests.ofCase(scopedCase(args));
           const text = pulls
             .map((pull) =>
               [
@@ -272,7 +280,7 @@ export function createMcpServer(services: Services, agent: Agent, options: McpOp
           };
         }
         case 'case_actions': {
-          const actions = await services.cases.actionsOf(requireString(args, 'caseId'));
+          const actions = await services.cases.actionsOf(scopedCase(args));
           const lines = actions.map((a) => `- ${a.type} by ${a.agentId}: ${a.status}${a.riskTier ? ` (${a.riskTier})` : ''} [${a.id}]`);
           return {
             content: [{ type: 'text', text: lines.length > 0 ? lines.join('\n') : 'No actions yet.' }],
@@ -285,6 +293,7 @@ export function createMcpServer(services: Services, agent: Agent, options: McpOp
       const proposed = await services.actions.propose({
         caseId: requireString(args, 'caseId'),
         agentId: agent.id,
+        runId: run?.id ?? null,
         type: spec.type,
         target: requireObject(args, 'target')!,
         payload: requireObject(args, 'payload')!,

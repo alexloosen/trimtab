@@ -1,6 +1,6 @@
 # 0010. Trimtab starts agents itself, each run with its own token
 
-Status: Proposed
+Status: Accepted (implemented in phase 2, work package 6)
 Date: 2026-11-24
 
 ## Context
@@ -15,6 +15,15 @@ In phase 1b an agent was started by hand with a long-lived token. A pipeline nee
 - **Worktrees:** the implementer works in its own git worktree of the demo repository, with no credentials in it. Its changes leave only through `git.push`, which the GitHub connector carries out with Trimtab's credentials.
 - Every run is recorded (`agent_runs`: role, case, prompt, start, end, outcome, model usage) and audited (`agent.run_started`, `agent.run_finished`).
 - One run per case at a time; a queue per role limits concurrency.
+
+**As built.**
+- Claude Code runs with `--print --restricted --strict-mcp-config`. `--restricted` removes the tools that run code or fetch from the web unless the role names them, ignores settings files (a repository can't widen its own agent's permissions) and keeps file tools inside the working directory. A role's front matter lists its built-in tools (`tools`) and the permission rules for them (`allow`, e.g. `Bash(git commit:*)`); in print mode everything else is denied. The implementer may edit files and use git to commit, nothing else; the reviewer may read and use git to compare.
+- The run token (`ttr_…`) reaches Claude Code only as the environment variable `TRIMTAB_RUN_TOKEN`, which its MCP configuration references; it is never an argument or a file. The agent process inherits a short list of variables (path, profile, Claude Code's own authentication), so the database URL and Trimtab's GitHub and SMTP credentials stay with the server.
+- A run token works only while its run is running and before `TRIMTAB_RUN_TIMEOUT_MINUTES` plus a minute have passed. Proposals with it must be for the run's case (checked in the proposal's transaction); reading other cases and opening cases are refused. Actions remember their run (`actions.run_id`).
+- Runs wait in a queue in the database; `TRIMTAB_RUN_CONCURRENCY` runs are in progress at once, one per case. `TRIMTAB_RUN_MAX_USD` caps each run's model cost (`--max-budget-usd`). Approvers start and stop runs on the case page. A run past its time limit is stopped as `timed_out`; runs whose server stopped are `interrupted` at the next start.
+- Roles that write code work in a worktree of Trimtab's working copy on the branch `agent/tt-<n>`, so later runs on the case continue it. The worktree is created from the remote's default branch (fetched with Trimtab's token) and removed when the run ends; commits stay on the branch, uncommitted changes are lost. Commits are authored as `<role> (Trimtab agent)`.
+- Every run is audited as `agent.run_requested` (by the person, with a hash of the task), `agent.run_started` and `agent.run_finished` (by `system:runner`, with status, cost, turns and a hash of the result).
+- Not yet: running tests in the worktree (it would mean running the repository's code on the host; that waits for containers), and resuming a run's Claude Code session.
 
 ## Consequences
 

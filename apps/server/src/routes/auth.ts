@@ -5,6 +5,7 @@ import {
   PermissionError,
   type Actor,
   type Agent,
+  type AgentRun,
   type Role,
   type User,
 } from '@trimtab/core';
@@ -15,7 +16,7 @@ import type { Services } from '../services/index.ts';
  * Who is calling: an agent with its bearer token, or a human with a session cookie.
  * Every route declares which callers it accepts with one of the guards below.
  */
-export type Caller = { kind: 'agent'; agent: Agent } | { kind: 'human'; user: User; sessionToken: string };
+export type Caller = { kind: 'agent'; agent: Agent; run: AgentRun | null } | { kind: 'human'; user: User; sessionToken: string };
 
 export const SESSION_COOKIE = 'trimtab_session';
 
@@ -40,7 +41,7 @@ export function identifyCaller(services: Pick<Services, 'agents' | 'auth'>) {
     if (authorization !== undefined) {
       const match = BEARER.exec(authorization);
       if (!match) throw new AuthenticationError('Unsupported Authorization header: send "Bearer <agent token>"');
-      callers.set(request, { kind: 'agent', agent: await services.agents.authenticate(match[1]!) });
+      callers.set(request, { kind: 'agent', ...(await services.agents.authenticate(match[1]!)) });
       return;
     }
     const sessionToken = request.cookies[SESSION_COOKIE];
@@ -88,9 +89,14 @@ export function callerOf(request: FastifyRequest): Caller {
 }
 
 export function agentOf(request: FastifyRequest): Agent {
+  return agentCallerOf(request).agent;
+}
+
+/** The agent of an agent-only route, with the run its token belongs to (null for registered tokens). */
+export function agentCallerOf(request: FastifyRequest): { agent: Agent; run: AgentRun | null } {
   const caller = callerOf(request);
-  if (caller.kind !== 'agent') throw new Error('agentOf() called on a route that is not agent-only');
-  return caller.agent;
+  if (caller.kind !== 'agent') throw new Error('agentCallerOf() called on a route that is not agent-only');
+  return caller;
 }
 
 export function humanOf(request: FastifyRequest): { user: User; sessionToken: string } {

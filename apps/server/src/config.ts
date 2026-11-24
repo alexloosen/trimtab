@@ -32,8 +32,28 @@ export interface Config {
   mailFrom: { address: string; name?: string } | null;
   /** IMAP folder for mail.draft (needs inbound mail configured). */
   draftsMailbox: string;
+  /** Starting agents with Claude Code (TRIMTAB_RUNNER=claude-code); null: Trimtab starts no agents. */
+  runner: { command: string; maxBudgetUsd: number | null; timeoutMinutes: number; concurrency: number } | null;
+  /** Role definitions, `<rolesDir>/<agent>.md`. */
+  rolesDir: string;
+  /** Working directories of runs; removed when a run ends. */
+  runsDir: string;
+  /** The MCP endpoint as agent processes on this host reach it. */
+  runnerMcpUrl: string;
   /** GitHub: git.push and pull requests for real, and watching them; null leaves them simulated. */
   github: (GithubConnectorSettings & { pollSeconds: number }) | null;
+}
+
+function runnerFrom(env: NodeJS.ProcessEnv): Config['runner'] {
+  const runner = env.TRIMTAB_RUNNER ?? 'off';
+  if (runner === 'off') return null;
+  if (runner !== 'claude-code') throw new Error(`TRIMTAB_RUNNER must be "off" or "claude-code", got "${runner}"`);
+  return {
+    command: env.TRIMTAB_CLAUDE_COMMAND ?? 'claude',
+    maxBudgetUsd: env.TRIMTAB_RUN_MAX_USD === 'none' ? null : positiveNumber('TRIMTAB_RUN_MAX_USD', env.TRIMTAB_RUN_MAX_USD, 5),
+    timeoutMinutes: positiveNumber('TRIMTAB_RUN_TIMEOUT_MINUTES', env.TRIMTAB_RUN_TIMEOUT_MINUTES, 30),
+    concurrency: Math.floor(positiveNumber('TRIMTAB_RUN_CONCURRENCY', env.TRIMTAB_RUN_CONCURRENCY, 2)),
+  };
 }
 
 function githubFrom(env: NodeJS.ProcessEnv): Config['github'] {
@@ -116,6 +136,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     ...outgoingMail(env),
     publicUrl: env.TRIMTAB_PUBLIC_URL ?? `http://127.0.0.1:${port}`,
     github: githubFrom(env),
+    runner: runnerFrom(env),
+    rolesDir: env.TRIMTAB_ROLES_DIR ?? `${REPO_ROOT}agents/roles`,
+    runsDir: env.TRIMTAB_RUNS_DIR ?? `${REPO_ROOT}data/runs`,
+    // Agents run on this host: a server listening on all interfaces is still reached locally.
+    runnerMcpUrl: `http://${['0.0.0.0', '::'].includes(env.HOST ?? '') ? '127.0.0.1' : (env.HOST ?? '127.0.0.1')}:${port}/mcp`,
   };
 }
 

@@ -2,6 +2,7 @@ import type {
   Action,
   ActionStatus,
   Agent,
+  AgentRun,
   AuditAnchor,
   AuditEntry,
   Case,
@@ -56,6 +57,11 @@ async function request<T>(method: 'GET' | 'POST' | 'PATCH', path: string, body?:
   return data as T;
 }
 
+export interface RunnerInfo {
+  enabled: boolean;
+  roles: { id: string; description: string; workspace: boolean; tools: string[]; allow: string[]; model: string | null }[];
+}
+
 export interface AuditPage {
   entries: AuditEntry[];
   nextAfterSeq: number;
@@ -89,6 +95,10 @@ export const api = {
   case: (id: string) => request<Case>('GET', `/cases/${id}`),
   caseActions: (id: string) => request<Action[]>('GET', `/cases/${id}/actions`),
   caseMessages: (id: string) => request<Message[]>('GET', `/cases/${id}/messages`),
+  caseRuns: (id: string) => request<AgentRun[]>('GET', `/cases/${id}/runs`),
+  startRun: (caseId: string, run: { agentId: string; task: string }) => request<AgentRun>('POST', `/cases/${caseId}/runs`, run),
+  cancelRun: (id: string) => request<AgentRun>('POST', `/runs/${id}/cancel`),
+  runner: () => request<RunnerInfo>('GET', '/runner'),
   casePullRequests: (id: string) => request<PullRequestWithEvents[]>('GET', `/cases/${id}/pull-requests`),
   actions: (status?: ActionStatus) => request<Action[]>('GET', status ? `/actions?status=${status}` : '/actions'),
   approve: (id: string, comment: string) => request<Action>('POST', `/actions/${id}/approve`, comment ? { comment } : {}),

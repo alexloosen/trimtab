@@ -1,0 +1,253 @@
+import { mkdir, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { GitWorkspace } from '@trimtab/connectors';
+import { caseReference, ConflictError, ValidationError, type Actor, type AgentRun, type Case, type FinishedRunStatus } from '@trimtab/core';
+import { claimNextQueuedRun, createRun, finishRun, getCase, getRun, interruptRunningRuns, listRunsOfCase, type Pool } from '@trimtab/db';
+import type { AgentLauncher, LaunchResult } from '../runner/agent-launcher.ts';
+import type { RoleDefinition } from '../runner/roles.ts';
+import { RUN_TOKEN_PREFIX } from './agent-service.ts';
+import { hashToken, newToken } from './secrets.ts';
+
+export interface RunnerOptions {
+  /** Starts agent processes; null turns agent runs off. */
+  launcher: AgentLauncher | null;
+  roles: ReadonlyMap<string, RoleDefinition>;
+  /** Trimtab's working copies, for roles that write code; null if GitHub isn't configured. */
+  workspace: GitWorkspace | null;
+  /** Repositories roles that write code may work on. */
+  repos: readonly string[];
+  /** Where runs get their working directories. */
+  runsDir: string;
+  /** Trimtab's MCP endpoint as the agent process reaches it. */
+  mcpUrl: string;
+  timeoutMinutes: number;
+  /** How many runs may be in progress at once; further ones wait in the queue. */
+  concurrency: number;
+  onError: (error: unknown) => void;
+}
+
+export const DEFAULT_RUNNER_OPTIONS: RunnerOptions = {
+  launcher: null,
+  roles: new Map(),
+  workspace: null,
+  repos: [],
+  runsDir: join(tmpdir(), 'trimtab-runs'),
+  mcpUrl: 'http://127.0.0.1:4100/mcp',
+  timeoutMinutes: 30,
+  concurrency: 2,
+  onError: (error) => console.error('Runner error:', error),
+};
+
+export interface StartRunCommand {
+  caseId: string;
+  agentId: string;
+  task: string;
+  /** For roles that write code; may be left out if only one repository is configured. */
+  repo?: string;
+  by: Actor;
+}
+
+/** Why a run's process was stopped early. */
+type AbortReason = 'timeout' | 'cancelled' | 'shutdown';
+
+const STATUS_FOR_ABORT: Record<AbortReason, FinishedRunStatus> = {
+  timeout: 'timed_out',
+  cancelled: 'cancelled',
+  shutdown: 'interrupted',
+};
+
+const MAX_TASK_LENGTH = 20_000;
+
+function promptFor(caseOfRun: Case, run: AgentRun): string {
+  const lines = [
+    `Trimtab case ${caseReference(caseOfRun.number)} (case id ${caseOfRun.id}): "${caseOfRun.title}"`,
+    '',
+    run.task,
+    '',
+    'Work only on this case: pass its case id to every Trimtab tool that asks for one.',
+  ];
+  if (run.workspace) {
+    lines.push(
+      `Your working directory is a git worktree of ${run.workspace.repo} on branch ${run.workspace.branch}. ` +
+        `Commit your changes there with git add and git commit, then propose git_push with repo ${run.workspace.repo}, ` +
+        `branch ${run.workspace.branch} and the full SHA from git rev-parse HEAD. Uncommitted changes are lost when the run ends.`,
+    );
+  }
+  lines.push(
+    'Nothing leaves this machine except through the Trimtab tools. When a tool says an action waits for approval, do not repeat it.',
+    'End with a short summary: what you did, and what is still open.',
+  );
+  return lines.join('\n');
+}
+
+/**
+ * Starts agents on cases (ADR 0010): a queue of runs, each with its own token, working directory
+ * and time limit. Every run ends with a recorded outcome, also when it times out, is cancelled or
+ * the server stops.
+ */
+export class AgentRunService {
+  readonly #pool: Pool;
+  readonly #options: RunnerOptions;
+  readonly #active = new Map<string, AbortController>();
+  readonly #inFlight = new Set<Promise<void>>();
+  #stopping = false;
+
+  constructor(pool: Pool, options: RunnerOptions = DEFAULT_RUNNER_OPTIONS) {
+    this.#pool = pool;
+    this.#options = options;
+  }
+
+  get enabled(): boolean {
+    return this.#options.launcher !== null;
+  }
+
+  roles(): RoleDefinition[] {
+    return [...this.#options.roles.values()];
+  }
+
+  get(id: string): Promise<AgentRun> {
+    return getRun(this.#pool, id);
+  }
+
+  /** Newest first. Throws NotFoundError for an unknown case. */
+  async ofCase(caseId: string): Promise<AgentRun[]> {
+    await getCase(this.#pool, caseId);
+    return listRunsOfCase(this.#pool, caseId);
+  }
+
+  /** Queues a run of the agent's role on the case and starts it if a slot is free. */
+  async start(command: StartRunCommand): Promise<AgentRun> {
+    if (!this.enabled) throw new ValidationError('Agent runs are off: set TRIMTAB_RUNNER=claude-code to let Trimtab start agents');
+    const role = this.#options.roles.get(command.agentId);
+    if (!role) throw new ValidationError(`There is no role ${command.agentId}; roles: ${[...this.#options.roles.keys()].join(', ') || 'none'}`);
+    const task = command.task.trim();
+    if (task === '') throw new ValidationError('A run needs a task');
+    if (task.length > MAX_TASK_LENGTH) throw new ValidationError(`A task has at most ${MAX_TASK_LENGTH} characters`);
+    const caseOfRun = await getCase(this.#pool, command.caseId);
+    const run = await createRun(this.#pool, {
+      caseId: caseOfRun.id,
+      agentId: role.id,
+      task,
+      workspace: role.workspace ? this.#workspaceFor(role, caseOfRun, command.repo) : null,
+      startedBy: command.by,
+    });
+    await this.#pump();
+    return getRun(this.#pool, run.id);
+  }
+
+  /** Ends a queued or running run now, recorded as cancelled by the person. */
+  async cancel(id: string, by: Actor): Promise<AgentRun> {
+    const cancelled = await finishRun(this.#pool, id, { status: 'cancelled', error: `Cancelled by ${by.id}` }, by);
+    if (!cancelled) throw new ConflictError(`Run ${id} has ended already`);
+    this.#active.get(id)?.abort('cancelled' satisfies AbortReason);
+    return cancelled;
+  }
+
+  /** At startup: runs whose process died with the previous server are interrupted; queued ones start. */
+  async resume(): Promise<void> {
+    this.#stopping = false;
+    await interruptRunningRuns(this.#pool);
+    await this.#pump();
+  }
+
+  /** Stops every running agent (recorded as interrupted) and waits for them to be cleaned up. */
+  async stop(): Promise<void> {
+    this.#stopping = true;
+    for (const controller of this.#active.values()) controller.abort('shutdown' satisfies AbortReason);
+    await this.settled();
+  }
+
+  /** Resolves once no run is in progress in this process; for tests and shutdown. */
+  async settled(): Promise<void> {
+    while (this.#inFlight.size > 0) await Promise.allSettled([...this.#inFlight]);
+  }
+
+  #workspaceFor(role: RoleDefinition, caseOfRun: Case, requested: string | undefined): { repo: string; branch: string } {
+    if (!this.#options.workspace) throw new ValidationError(`Role ${role.id} writes code and needs GitHub configured (TRIMTAB_GITHUB_*)`);
+    const { repos } = this.#options;
+    const repo = requested ?? (repos.length === 1 ? repos[0] : undefined);
+    if (!repo) throw new ValidationError(`Role ${role.id} writes code: name the repository, one of ${repos.join(', ')}`);
+    if (!repos.includes(repo)) throw new ValidationError(`Trimtab may not work on repository ${repo}; configured: ${repos.join(', ')}`);
+    // One branch per case, so a later run continues where the last one stopped.
+    return { repo, branch: `agent/${caseReference(caseOfRun.number).toLowerCase()}` };
+  }
+
+  async #pump(): Promise<void> {
+    const { launcher, timeoutMinutes, concurrency } = this.#options;
+    while (launcher && !this.#stopping && this.#active.size < concurrency) {
+      const token = newToken(RUN_TOKEN_PREFIX);
+      const timeoutMs = timeoutMinutes * 60_000;
+      // A minute's grace, so the agent can still check its last action when the run is about to time out.
+      const run = await claimNextQueuedRun(this.#pool, { hash: hashToken(token), expiresAt: new Date(Date.now() + timeoutMs + 60_000) });
+      if (!run) return;
+      const controller = new AbortController();
+      this.#active.set(run.id, controller);
+      const execution = this.#execute(launcher, run, token, controller, timeoutMs).finally(() => {
+        this.#active.delete(run.id);
+        this.#inFlight.delete(execution);
+        void this.#pump().catch(this.#options.onError);
+      });
+      this.#inFlight.add(execution);
+    }
+  }
+
+  async #execute(launcher: AgentLauncher, run: AgentRun, token: string, controller: AbortController, timeoutMs: number): Promise<void> {
+    const timer = setTimeout(() => controller.abort('timeout' satisfies AbortReason), timeoutMs);
+    const workDir = join(this.#options.runsDir, run.id);
+    let launched: LaunchResult | null = null;
+    let failure: string | null = null;
+    try {
+      const role = this.#options.roles.get(run.agentId);
+      if (!role) throw new Error(`Role ${run.agentId} is no longer defined`);
+      await this.#prepare(run, workDir);
+      launched = await launcher.launch({
+        runId: run.id,
+        role,
+        prompt: promptFor(await getCase(this.#pool, run.caseId), run),
+        mcpUrl: this.#options.mcpUrl,
+        token,
+        workDir,
+        author: { name: `${run.agentId} (Trimtab agent)`, email: `${run.agentId}@agents.trimtab.invalid` },
+        signal: controller.signal,
+      });
+    } catch (error) {
+      failure = error instanceof Error ? error.message : String(error);
+    } finally {
+      clearTimeout(timer);
+    }
+
+    const aborted = controller.signal.aborted ? (controller.signal.reason as AbortReason) : null;
+    const status: FinishedRunStatus = aborted ? STATUS_FOR_ABORT[aborted] : launched?.ok ? 'succeeded' : 'failed';
+    try {
+      // Null if a person cancelled it first; that outcome stands.
+      await finishRun(this.#pool, run.id, {
+        status,
+        result: launched?.result ?? null,
+        error: aborted === 'timeout' ? `No result after ${this.#options.timeoutMinutes} minutes` : (failure ?? launched?.error ?? null),
+        sessionId: launched?.sessionId ?? null,
+        costUsd: launched?.costUsd ?? null,
+        turns: launched?.turns ?? null,
+      });
+    } catch (error) {
+      this.#options.onError(error);
+    }
+    await this.#cleanUp(run, workDir).catch(this.#options.onError);
+  }
+
+  async #prepare(run: AgentRun, workDir: string): Promise<void> {
+    if (run.workspace && this.#options.workspace) {
+      await mkdir(this.#options.runsDir, { recursive: true });
+      await this.#options.workspace.addWorktree(run.workspace.repo, workDir, run.workspace.branch);
+    } else {
+      await mkdir(workDir, { recursive: true });
+    }
+  }
+
+  async #cleanUp(run: AgentRun, workDir: string): Promise<void> {
+    if (run.workspace && this.#options.workspace) {
+      await this.#options.workspace.removeWorktree(run.workspace.repo, workDir).catch(() => undefined);
+    }
+    await rm(workDir, { recursive: true, force: true });
+  }
+}

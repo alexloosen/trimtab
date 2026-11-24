@@ -9,6 +9,7 @@ const DEMO_AGENTS: Record<string, string> = {
   clarifier: 'Asks the customer until a requirement is testable.',
   planner: 'Writes the specification with acceptance criteria.',
   implementer: 'Implements a ticket on its own branch.',
+  reviewer: 'Reviews pull requests independently of the implementer.',
   release: 'Merges and deploys once checks and reviews pass.',
 };
 

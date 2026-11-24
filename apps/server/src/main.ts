@@ -1,9 +1,11 @@
-import { GithubApi } from '@trimtab/connectors';
+import { GithubApi, GitWorkspace } from '@trimtab/connectors';
 import { createPool } from '@trimtab/db';
 import { buildApp } from './app.ts';
 import { loadConfig, loadPolicy } from './config.ts';
 import { connectorsFrom } from './connectors.ts';
 import { SmtpMailer } from './mail/mailer.ts';
+import { ClaudeCodeLauncher } from './runner/claude-code-launcher.ts';
+import { loadRoles } from './runner/roles.ts';
 import { FileAnchorSink } from './services/index.ts';
 
 const config = loadConfig();
@@ -22,6 +24,16 @@ const app = buildApp({
   consoleDir: config.consoleDir,
   anchors: new FileAnchorSink(config.anchorFile),
   anchorIntervalMs: config.anchorMinutes * 60_000,
+  runner: {
+    launcher: config.runner ? new ClaudeCodeLauncher({ command: config.runner.command, commandArgs: [], maxBudgetUsd: config.runner.maxBudgetUsd }) : null,
+    roles: await loadRoles(config.rolesDir),
+    workspace: config.github ? new GitWorkspace(config.github) : null,
+    repos: config.github?.repos ?? [],
+    runsDir: config.runsDir,
+    mcpUrl: config.runnerMcpUrl,
+    timeoutMinutes: config.runner?.timeoutMinutes ?? 30,
+    concurrency: config.runner?.concurrency ?? 1,
+  },
   mail: config.imap ? { imap: config.imap, pollMs: config.mailPollSeconds * 1000 } : undefined,
   github: config.github
     ? { api: new GithubApi({ token: config.github.token, baseUrl: config.github.apiUrl }), pollMs: config.github.pollSeconds * 1000 }
@@ -50,6 +62,11 @@ app.log.info(
   config.github
     ? `GitHub: ${config.github.repos.join(', ')}, working copies in ${config.github.workspaceDir}, pull requests checked every ${config.github.pollSeconds} s`
     : 'GitHub is simulated (TRIMTAB_GITHUB_TOKEN not set)',
+);
+app.log.info(
+  config.runner
+    ? `Agent runs: ${config.runner.command}, ${config.runner.concurrency} at a time, at most ${config.runner.timeoutMinutes} min${config.runner.maxBudgetUsd === null ? '' : ` and ${config.runner.maxBudgetUsd} USD`} each`
+    : 'Agent runs are off (TRIMTAB_RUNNER not set)',
 );
 app.log.info(config.imap ? `Inbound mail: ${config.imap.user}@${config.imap.host}, every ${config.mailPollSeconds} s` : 'Inbound mail is off (TRIMTAB_IMAP_HOST not set)');
 await app.listen({ host: config.host, port: config.port });

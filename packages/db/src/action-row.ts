@@ -29,6 +29,7 @@ export interface ActionRow {
   amended_by_id: string | null;
   amended_at: Date | null;
   amendment_comment: string | null;
+  run_id: string | null;
   created_at: Date;
   updated_at: Date;
 }
@@ -73,6 +74,7 @@ export function toAction(row: ActionRow): Action {
             original: { target: row.original_target, payload: row.original_payload },
           }
         : null,
+    runId: row.run_id,
     createdAt: row.created_at.toISOString(),
     updatedAt: row.updated_at.toISOString(),
   };

@@ -18,6 +18,7 @@ import { handleError } from './routes/errors.ts';
 import { executionRoutes } from './routes/execution-routes.ts';
 import { mcpRoutes } from './routes/mcp-routes.ts';
 import { metaRoutes } from './routes/meta-routes.ts';
+import { runRoutes } from './routes/run-routes.ts';
 import { userRoutes } from './routes/user-routes.ts';
 import {
   createServices,
@@ -25,6 +26,8 @@ import {
   DEFAULT_AUTH_OPTIONS,
   DEFAULT_EXECUTION_OPTIONS,
   DEFAULT_NOTIFICATION_OPTIONS,
+  DEFAULT_RUNNER_OPTIONS,
+  type RunnerOptions,
   type AnchorSink,
 } from './services/index.ts';
 import type { Mailer } from './mail/mailer.ts';
@@ -44,6 +47,8 @@ export interface AppOptions {
   mailer?: Mailer | null;
   /** Where people reach the console, for links in notification mails. */
   publicUrl?: string;
+  /** Starting agents on cases (ADR 0010); off if not given. */
+  runner?: Omit<RunnerOptions, 'onError'>;
   /** Where audit anchors are kept; in memory if not given. */
   anchors?: AnchorSink;
   anchorIntervalMs?: number;
@@ -76,6 +81,7 @@ export function buildApp(options: AppOptions): FastifyInstance {
       intervalMs: options.anchorIntervalMs ?? DEFAULT_ANCHORING_OPTIONS.intervalMs,
       onError: (error) => app.log.error(error, 'Anchoring error'),
     },
+    runner: { ...(options.runner ?? DEFAULT_RUNNER_OPTIONS), onError: (error) => app.log.error(error, 'Runner error') },
     notifications: {
       ...DEFAULT_NOTIFICATION_OPTIONS,
       mailer: options.mailer ?? null,
@@ -97,6 +103,7 @@ export function buildApp(options: AppOptions): FastifyInstance {
       await api.register(agentRoutes, { services });
       await api.register(caseRoutes, { services });
       await api.register(actionRoutes, { services });
+      await api.register(runRoutes, { services });
       await api.register(executionRoutes, { services });
       await api.register(auditRoutes, { services });
     },
@@ -129,6 +136,7 @@ export function buildApp(options: AppOptions): FastifyInstance {
   if (runBackgroundJobs) {
     app.addHook('onReady', async () => {
       services.execution.start();
+      await services.runs.resume();
       services.audit.startAnchoring();
       mailWatcher?.start();
       pullRequestWatcher?.start();
@@ -136,6 +144,8 @@ export function buildApp(options: AppOptions): FastifyInstance {
     app.addHook('onClose', async () => {
       await mailWatcher?.stop();
       await pullRequestWatcher?.stop();
+      // Before the executor: a stopping agent may still propose its last action.
+      await services.runs.stop();
       await services.execution.stop();
       // After the executor, so its last audit entries are anchored too.
       await services.audit.stopAnchoring();

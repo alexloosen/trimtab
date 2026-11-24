@@ -43,6 +43,12 @@ export function describeEntry(entry: AuditEntry, actions: Map<string, Action>): 
     }
     case 'action.failed':
       return `could not execute ${type}: ${String(entry.payload.error)}`;
+    case 'agent.run_requested':
+      return `asked agent ${String(entry.payload.agentId)} to work on the case`;
+    case 'agent.run_started':
+      return `started agent ${String(entry.payload.agentId)} with a token for this case`;
+    case 'agent.run_finished':
+      return `saw the ${String(entry.payload.agentId)} run end: ${String(entry.payload.status).replace('_', ' ')}${typeof entry.payload.costUsd === 'number' ? ` (${entry.payload.costUsd.toFixed(2)} USD)` : ''}`;
     case 'pull_request.tracked':
       return `watches pull request ${pullRequest(entry)} on GitHub`;
     case 'pull_request.comment':

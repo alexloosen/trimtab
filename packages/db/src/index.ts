@@ -8,3 +8,4 @@ export * from './execution-store.ts';
 export * from './message-store.ts';
 export * from './approval-store.ts';
 export * from './pull-request-store.ts';
+export * from './run-store.ts';

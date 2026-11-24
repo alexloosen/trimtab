@@ -5,6 +5,7 @@ export * from './outbox-connector.ts';
 export * from './mail-connector.ts';
 export * from './github-api.ts';
 export * from './github-connector.ts';
+export * from './git-workspace.ts';
 
 import { ConnectorCatalog } from './catalog.ts';
 import type { Connector } from './connector.ts';

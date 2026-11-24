@@ -2,6 +2,7 @@ import { defaultCatalog, type ConnectorCatalog } from '@trimtab/connectors';
 import type { Pool } from '@trimtab/db';
 import type { Policy } from '@trimtab/policy';
 import { ActionService } from './action-service.ts';
+import { AgentRunService, DEFAULT_RUNNER_OPTIONS, type RunnerOptions } from './agent-run-service.ts';
 import { AgentService } from './agent-service.ts';
 import { MemoryAnchorSink, type AnchorSink } from './anchor-sinks.ts';
 import { AuditService, DEFAULT_ANCHORING_OPTIONS, type AnchoringOptions } from './audit-service.ts';
@@ -18,17 +19,20 @@ export * from './action-service.ts';
 export * from './anchor-sinks.ts';
 export * from './approval-mail-service.ts';
 export * from './agent-service.ts';
+export * from './agent-run-service.ts';
 export * from './audit-service.ts';
 export * from './auth-service.ts';
 export * from './case-service.ts';
 export * from './execution-service.ts';
 export * from './message-service.ts';
 export * from './pull-request-service.ts';
+export * from './run-scope.ts';
 export * from './user-service.ts';
 
 /** Everything the adapters (REST routes, CLI, MCP) need. */
 export interface Services {
   agents: AgentService;
+  runs: AgentRunService;
   users: UserService;
   auth: AuthService;
   cases: CaseService;
@@ -48,6 +52,8 @@ export interface ServiceOptions {
   /** Where audit anchors are kept. In memory by default, which keeps nothing across restarts. */
   anchors: AnchorSink;
   anchoring: AnchoringOptions;
+  /** Starting agents on cases; off without a launcher. */
+  runner: RunnerOptions;
   /** Notifying approvers by mail and reading their replies; off without a mailer. */
   notifications: { mailer: Mailer | null } & ApprovalMailOptions;
 }
@@ -74,6 +80,7 @@ export function createServices(pool: Pool, policy: Policy, options: Partial<Serv
   const approvals = new ApprovalMailService(pool, actions, mailer, notificationOptions);
   return {
     agents: new AgentService(pool),
+    runs: new AgentRunService(pool, options.runner ?? DEFAULT_RUNNER_OPTIONS),
     users: new UserService(pool),
     auth: new AuthService(pool, options.auth ?? DEFAULT_AUTH_OPTIONS),
     cases: new CaseService(pool),

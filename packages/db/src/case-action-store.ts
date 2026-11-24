@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import {
   assertTransition,
+  caseReference,
   ConflictError,
   NotFoundError,
   PermissionError,
@@ -116,6 +117,8 @@ export interface ProposeActionInput {
   payload: JsonObject;
   reason: string;
   compensation?: JsonObject | null;
+  /** The run the agent proposes from (ADR 0010): the action must belong to that run's case. */
+  runId?: string | null;
 }
 
 /** What the policy engine decided. Structurally the same as @trimtab/policy's Evaluation. */
@@ -135,6 +138,18 @@ const STATUS_FOR_DECISION: Record<ActionEvaluation['decision'], ActionStatus> = 
   deny: 'rejected',
 };
 
+/** A run token only works for its own case, and only while the run is running. */
+async function assertRunMayPropose(client: PoolClient, runId: string, agentId: string, caseId: string): Promise<void> {
+  const result = await client.query<{ case_id: string; agent_id: string; status: string; number: string }>(
+    `SELECT r.case_id, r.agent_id, r.status, c.number FROM agent_runs r JOIN cases c ON c.id = r.case_id WHERE r.id = $1 FOR SHARE OF r`,
+    [runId],
+  );
+  const run = result.rows[0];
+  if (!run || run.agent_id !== agentId) throw new PermissionError(`Run ${runId} is not a run of agent ${agentId}`);
+  if (run.status !== 'running') throw new PermissionError(`Run ${runId} has ended (${run.status})`);
+  if (run.case_id !== caseId) throw new PermissionError(`This run works on case ${caseReference(Number(run.number))} only`);
+}
+
 /**
  * Records what an agent wants to do together with the policy's decision on it, in one transaction:
  * `action.proposed` by the agent, then `action.evaluated` by the policy engine. Nothing is executed.
@@ -147,6 +162,7 @@ export async function proposeAction(pool: Pool, input: ProposeActionInput, evalu
     const agent = await client.query<{ status: string }>('SELECT status FROM agents WHERE id = $1 FOR SHARE', [input.agentId]);
     if (!agent.rows[0]) throw new NotFoundError('Agent', input.agentId);
     if (agent.rows[0].status !== 'active') throw new PermissionError(`Agent ${input.agentId} is ${agent.rows[0].status}`);
+    if (input.runId) await assertRunMayPropose(client, input.runId, input.agentId, input.caseId);
 
     const status = STATUS_FOR_DECISION[evaluation.decision];
     assertTransition('proposed', status);
@@ -154,8 +170,8 @@ export async function proposeAction(pool: Pool, input: ProposeActionInput, evalu
     const inserted = await client.query<ActionRow>(
       `INSERT INTO actions
          (id, case_id, agent_id, type, target, payload, reason, compensation,
-          risk_tier, risk_reason, status, policy_version, decided_by_type, decided_by_id, decided_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, CASE WHEN $15 THEN now() END)
+          risk_tier, risk_reason, status, policy_version, decided_by_type, decided_by_id, decided_at, run_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, CASE WHEN $15 THEN now() END, $16)
        RETURNING *`,
       [
         randomUUID(),
@@ -173,6 +189,7 @@ export async function proposeAction(pool: Pool, input: ProposeActionInput, evalu
         decidedByEngine ? POLICY_ENGINE.type : null,
         decidedByEngine ? POLICY_ENGINE.id : null,
         decidedByEngine,
+        input.runId ?? null,
       ],
     );
     const action = toAction(inserted.rows[0]!);

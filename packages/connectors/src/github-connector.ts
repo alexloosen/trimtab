@@ -1,13 +1,8 @@
-import { execFile } from 'node:child_process';
-import { existsSync } from 'node:fs';
-import { join } from 'node:path';
-import { promisify } from 'node:util';
 import type { Action } from '@trimtab/core';
 import { actionType } from './action-types.ts';
 import type { ActionTypeSpec, Connector, ConnectorResult, ExecutionContext } from './connector.ts';
+import { GitWorkspace } from './git-workspace.ts';
 import { GithubApi } from './github-api.ts';
-
-const run = promisify(execFile);
 
 export interface GithubConnectorSettings {
   /** Used for the API and for pushing; agents never see it. */
@@ -40,10 +35,12 @@ export class GithubConnector implements Connector {
   readonly actionTypes: readonly ActionTypeSpec[] = ['git.push', 'pr.open', 'pr.comment', 'pr.merge'].map(actionType);
   readonly #settings: GithubConnectorSettings;
   readonly #api: GithubApi;
+  readonly #workspace: GitWorkspace;
 
   constructor(settings: GithubConnectorSettings) {
     this.#settings = settings;
     this.#api = new GithubApi({ token: settings.token, baseUrl: settings.apiUrl });
+    this.#workspace = new GitWorkspace(settings);
   }
 
   async execute(action: Action, context: ExecutionContext): Promise<ConnectorResult> {
@@ -70,9 +67,7 @@ export class GithubConnector implements Connector {
   }
 
   async #push(repo: string, branch: string, commit: string): Promise<ConnectorResult> {
-    const workingCopy = join(this.#settings.workspaceDir, ...repo.split('/'));
-    if (!existsSync(workingCopy)) throw new Error(`There is no working copy of ${repo} at ${workingCopy}`);
-    const git = (args: string[]) => this.#git(workingCopy, args);
+    const git = (args: string[]) => this.#workspace.git(repo, args);
     await git(['check-ref-format', '--branch', branch]).catch(() => {
       throw new Error(`"${branch}" is not a valid branch name`);
     });
@@ -80,7 +75,7 @@ export class GithubConnector implements Connector {
       throw new Error(`Commit ${commit} is not in Trimtab's working copy of ${repo}; commit there before proposing the push`);
     });
 
-    const remote = `${this.#settings.gitUrl}/${repo}.git`;
+    const remote = this.#workspace.remoteOf(repo);
     const ref = `refs/heads/${branch}`;
     const before = (await git(['ls-remote', remote, ref])).split(/\s/)[0] || null;
     const summary = `Pushed ${commit.slice(0, 7)} to ${repo}:${branch}`;
@@ -124,27 +119,5 @@ export class GithubConnector implements Connector {
     if (pull.state === 'closed') throw new Error(`${repo}#${pr} is closed without being merged`);
     const merged = await this.#api.mergePull(repo, pr, method);
     return { summary: `Merged ${repo}#${pr} (${method})`, url: pull.html_url, sha: merged.sha };
-  }
-
-  /** Runs git with the token in a header, passed through the environment: never in arguments, URLs or the clone's config. */
-  async #git(cwd: string, args: string[]): Promise<string> {
-    const basic = Buffer.from(`x-access-token:${this.#settings.token}`).toString('base64');
-    const env = {
-      ...process.env,
-      GIT_TERMINAL_PROMPT: '0',
-      GIT_CONFIG_COUNT: '2',
-      GIT_CONFIG_KEY_0: 'http.extraHeader',
-      GIT_CONFIG_VALUE_0: `Authorization: Basic ${basic}`,
-      // Only the token above: no credentials of whoever runs the server.
-      GIT_CONFIG_KEY_1: 'credential.helper',
-      GIT_CONFIG_VALUE_1: '',
-    };
-    try {
-      const { stdout } = await run('git', args, { cwd, env, timeout: 120_000 });
-      return stdout.trim();
-    } catch (error) {
-      const stderr = (error as { stderr?: string }).stderr?.trim();
-      throw new Error(`git ${args[0]} failed${stderr ? `: ${stderr}` : ''}`, { cause: error });
-    }
   }
 }

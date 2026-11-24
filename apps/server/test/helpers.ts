@@ -5,7 +5,7 @@ import { createPool, createUser, migrate, recordLoginSuccess, type Pool } from '
 import { resetDatabase, testDatabaseUrl } from '@trimtab/db/testing';
 import type { Policy } from '@trimtab/policy';
 import type { FastifyInstance, InjectOptions } from 'fastify';
-import { buildApp } from '../src/app.ts';
+import { buildApp, type AppOptions } from '../src/app.ts';
 import { loadConfig, loadPolicy } from '../src/config.ts';
 import { CSRF_HEADER, SESSION_COOKIE } from '../src/routes/auth.ts';
 import { hashPassword, hashToken, newToken } from '../src/services/secrets.ts';
@@ -52,10 +52,10 @@ export interface TestContext {
 
 /**
  * Registers the hooks for an API test file: one app per file, and before every test a freshly
- * migrated database with an admin, an approver and an auditor who are logged in.
+ * migrated database with an admin, an approver and an auditor who are logged in. `options` go to buildApp.
  * Needs Postgres (`npm run services:up`).
  */
-export function useTestApp(): TestContext {
+export function useTestApp(options: Partial<AppOptions> = {}): TestContext {
   const context = { sessions: {} } as TestContext;
   let passwordHash: string;
 
@@ -65,7 +65,7 @@ export function useTestApp(): TestContext {
     context.policy = { ...context.defaultPolicy, agents: null };
     context.services = createServices(context.pool, context.policy);
     // No waiting for the executor in MCP calls: tests drain it explicitly.
-    context.app = buildApp({ pool: context.pool, policy: context.policy, mcp: { executionWaitMs: 0 } });
+    context.app = buildApp({ pool: context.pool, policy: context.policy, mcp: { executionWaitMs: 0 }, ...options });
     passwordHash = await hashPassword(TEST_PASSWORD);
   });
 

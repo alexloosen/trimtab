@@ -1,7 +1,7 @@
 import { ACTION_STATUSES, ACTION_TYPE_PATTERN_SOURCE, actorOf, type ActionStatus, type JsonObject } from '@trimtab/core';
 import type { FastifyPluginAsync } from 'fastify';
 import type { Services } from '../services/index.ts';
-import { agentOf, humanOf, requireAgent, requireRole } from './auth.ts';
+import { agentCallerOf, humanOf, requireAgent, requireRole } from './auth.ts';
 import { ID_PARAMS, UUID, type IdParams } from './schemas.ts';
 
 /** The proposing agent is not part of the body: it is whoever the bearer token belongs to. */
@@ -87,7 +87,8 @@ export const actionRoutes: FastifyPluginAsync<{ services: Services }> = async (a
     // onRequest runs before the body is parsed: unauthenticated callers learn nothing about the schema.
     { schema: { body: PROPOSE_ACTION_BODY }, onRequest: requireAgent() },
     async (request, reply) => {
-      const action = await services.actions.propose({ ...request.body, agentId: agentOf(request).id });
+      const { agent, run } = agentCallerOf(request);
+      const action = await services.actions.propose({ ...request.body, agentId: agent.id, runId: run?.id ?? null });
       return reply.code(201).send(action);
     },
   );

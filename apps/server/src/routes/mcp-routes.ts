@@ -2,7 +2,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify';
 import { createMcpServer, type McpOptions } from '../mcp/mcp-server.ts';
 import type { Services } from '../services/index.ts';
-import { agentOf, identifyCaller, requireAgent } from './auth.ts';
+import { agentCallerOf, identifyCaller, requireAgent } from './auth.ts';
 
 export interface McpRoutesOptions {
   services: Services;
@@ -18,7 +18,8 @@ export const mcpRoutes: FastifyPluginAsync<McpRoutesOptions> = async (app, { ser
   app.addHook('onRequest', identifyCaller(services));
 
   app.post('/mcp', { onRequest: requireAgent() }, async (request, reply) => {
-    const server = createMcpServer(services, agentOf(request), mcp);
+    const { agent, run } = agentCallerOf(request);
+    const server = createMcpServer(services, agent, run, mcp);
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     reply.hijack();
     reply.raw.on('close', () => {

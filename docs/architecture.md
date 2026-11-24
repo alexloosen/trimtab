@@ -60,12 +60,14 @@ apps/server      ✅ Server process and CLI
   src/routes         REST adapter: one Fastify plugin per area, caller identification and guards, error mapping
   src/mcp            MCP adapter for agents: tools generated from the catalog, served at /mcp
   src/mail           Mail ingress: IMAP watcher and parsing; threads incoming mail into cases
+  src/github         Pull request ingress: polls tracked pull requests for comments, reviews and merges
+  src/runner         Agent runner adapters: role definitions, the launcher strategy, Claude Code headless
   src/app.ts         wires services to the adapters
 packages/core    ✅ Domain model: actions, cases, agents, users, roles, audit chain, errors (pure)
 packages/db      ✅ Postgres: migrations and one store per area (all SQL)
 packages/policy  ✅ Policy parser and evaluator (pure); later capabilities and budgets
 packages/connectors ✅ Connector interface, action type contracts, catalog, simulated outbox, mail (SMTP/IMAP), GitHub (git push, pull requests); later gitlab, jira, n8n
-packages/runner     Agent runner (Agent SDK, Claude Code headless)
+agents/roles/    ✅ Role definitions: tools and instructions per agent role (ADR 0010)
 pipelines/          Pipeline definitions (e.g. customer-request.yaml)
 policies/        ✅ Policy files
 ```
@@ -75,5 +77,5 @@ A request flows in one direction: route (validates input, determines the actor) 
 ## Open design decisions
 
 1. **Policy language:** custom YAML (simple, readable for non-developers) or OPA/Rego or Cedar (powerful, standard). Proposal: custom YAML mapped onto a small evaluator; switching later remains possible.
-2. **Agent isolation:** git worktrees (simple, works on Windows) or containers (stronger isolation). Proposal: worktrees first, containers before the first production deployment.
+2. **Agent isolation:** git worktrees (simple, works on Windows) or containers (stronger isolation). Decided for now: worktrees, with Claude Code's restricted mode and a minimal environment (ADR 0010); containers before the first production deployment, and before agents may run a repository's tests.
 3. **Console audience:** a single operator first, or several roles right away (operator, approver, auditor). Proposal: put the role model into the data model, but build the UI for one person first.

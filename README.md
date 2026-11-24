@@ -120,6 +120,10 @@ Invoke-RestMethod -Method Post -Uri http://127.0.0.1:4100/api/actions -Headers $
 
 A paused agent's token is refused (`403`) until it is resumed; an unknown or rotated token gets `401`.
 
+## Agent runs
+
+Trimtab can start agents itself ([ADR 0010](docs/decisions/0010-agent-runner-and-run-tokens.md)). With `TRIMTAB_RUNNER=claude-code` and Claude Code installed and logged in on the server, an approver picks a role and a task on a case page under **Agent runs**. Each role is a file in [`agents/roles`](agents/roles): a description, the Claude Code tools it may use, and its instructions. Trimtab starts Claude Code headless with a token valid only for that run and that case, passed in the environment, never on the command line; the agent's process doesn't inherit the server's secrets. Everything the agent does outside goes through the MCP tools and the policy, as with any agent. Roles that write code (`implementer`, `reviewer`) work in a git worktree on the case's branch `agent/tt-<n>` and need GitHub configured. Runs are queued, limited in number (`TRIMTAB_RUN_CONCURRENCY`), time (`TRIMTAB_RUN_TIMEOUT_MINUTES`) and cost (`TRIMTAB_RUN_MAX_USD`), can be stopped from the case page, and are recorded with their result, turns and cost.
+
 ## Execution
 
 Every proposal is first checked against the connector catalog ([`packages/connectors`](packages/connectors/src/action-types.ts)): its type must exist and its target and payload must match that type's schema, otherwise it is refused with a `400` naming every problem. Then the policy decides. Approved actions, whether approved by the policy or by a person, are carried out by the executor in the server process: `approved → executing → executed` or `failed`, each step in the audit log. Each action type is carried out by a real connector if one is configured, otherwise by a simulation that records the effect in the **Outbox** page. Real so far: mail (`mail.send` over SMTP, `mail.draft` into an IMAP folder), enabled by `TRIMTAB_SMTP_*` and `TRIMTAB_MAIL_FROM`, and GitHub (`git.push`, `pr.open`, `pr.comment`, `pr.merge`), enabled by `TRIMTAB_GITHUB_TOKEN` and `TRIMTAB_GITHUB_REPOS` (see [.env.example](.env.example)). Sent mail carries the case reference `[TT-<n>]` in its subject, answers the customer's latest mail in the case (`In-Reply-To`/`References`), and is filed into the case's conversation; a retried execution does not send it twice. Every result has a one-line `summary` and says whether it was `simulated`.
@@ -155,6 +159,9 @@ All routes are under `/api`. Agents authenticate with `Authorization: Bearer <to
 | `POST` | `/auth/contact` | logged in | Set one's own `email` (or `null`) and `notifyByEmail` |
 | `GET` | `/cases` · `/cases/:id` · `/cases/:id/actions` | auditor | Cases, with action counts, and their actions |
 | `GET` | `/cases/:id/messages` · `/cases/:id/pull-requests` | auditor | A case's conversation; its pull requests with comments, reviews and merge |
+| `GET` · `POST` | `/cases/:id/runs` | auditor · approver | A case's agent runs; start one (`agentId`, `task`, optional `repo`) |
+| `GET` | `/runs/:id` · `/runner` | auditor | One run; whether runs are on, and the roles |
+| `POST` | `/runs/:id/cancel` | approver | Stop a queued or running run |
 | `POST` | `/cases` | agent or approver | Open a case (`title`, optional `source`) |
 | `POST` | `/actions` | agent | Propose an action as the agent of the token (`caseId`, `type`, `target`, `payload`, `reason`, optional `compensation`); the policy decides at once |
 | `GET` | `/actions?status=&caseId=` · `/actions/:id` | auditor | Actions, oldest first |
