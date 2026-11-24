@@ -43,7 +43,10 @@ function customerMail(messageId: string, subject: string, extraHeaders: string[]
 }
 
 test('the watcher imports new mail from the mailbox once, threading replies into their case', async () => {
-  const watcher = new ImapMailWatcher(IMAP, context.services.messages, { pollMs: 60_000, onError: (e) => assert.fail(String(e)) });
+  const watcher = new ImapMailWatcher(IMAP, async (message) => (await context.services.messages.receive(message)) !== null, {
+    pollMs: 60_000,
+    onError: (e) => assert.fail(String(e)),
+  });
   // Earlier runs may have left mail in the in-memory mailbox; it is flagged as imported or imports harmlessly.
   await watcher.pollOnce();
   const before = (await context.services.cases.list()).length;

@@ -1,5 +1,5 @@
 import { ImapFlow } from 'imapflow';
-import type { MessageService } from '../services/message-service.ts';
+import type { IncomingMessage } from '@trimtab/db';
 import { parseMail } from './parse-mail.ts';
 
 export interface ImapSettings {
@@ -17,24 +17,28 @@ export interface MailWatcherOptions {
   onError: (error: unknown) => void;
 }
 
+/** Takes an incoming message; resolves true if it was new to Trimtab (stored or handled). */
+export type DeliverMail = (message: IncomingMessage) => Promise<boolean>;
+
 /** Marks messages Trimtab has stored, so they aren't fetched again even if a person reads them. */
 const IMPORTED = '$TrimtabImported';
 
 /**
  * Ingress for mail (ADR 0009): polls a mailbox over IMAP and hands every message not yet imported
- * to the MessageService, which threads it into a case. The Message-ID is unique in the database,
- * so a message fetched twice (e.g. after a crash before flagging) is stored once.
+ * to `deliver`, which decides where it goes (an approval reply, or a case's conversation). The
+ * Message-ID is unique in the database, so a message fetched twice (e.g. after a crash before
+ * flagging) is stored once.
  */
 export class ImapMailWatcher {
   readonly #settings: ImapSettings;
-  readonly #messages: MessageService;
+  readonly #deliver: DeliverMail;
   readonly #options: MailWatcherOptions;
   #timer: ReturnType<typeof setInterval> | undefined;
   #polling: Promise<number> | undefined;
 
-  constructor(settings: ImapSettings, messages: MessageService, options: MailWatcherOptions) {
+  constructor(settings: ImapSettings, deliver: DeliverMail, options: MailWatcherOptions) {
     this.#settings = settings;
-    this.#messages = messages;
+    this.#deliver = deliver;
     this.#options = options;
   }
 
@@ -51,8 +55,7 @@ export class ImapMailWatcher {
         for (const uid of uids) {
           const fetched = await client.fetchOne(String(uid), { source: true }, { uid: true });
           if (!fetched || !fetched.source) continue;
-          const stored = await this.#messages.receive(await parseMail(fetched.source));
-          if (stored) imported += 1;
+          if (await this.#deliver(await parseMail(fetched.source))) imported += 1;
           await client.messageFlagsAdd(String(uid), ['\\Seen', IMPORTED], { uid: true });
         }
       } finally {

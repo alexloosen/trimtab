@@ -2,6 +2,7 @@ import type { Role, User } from '@trimtab/core';
 import { useState, type FormEvent } from 'react';
 import { api } from '../api.ts';
 import { Empty, ErrorNote, PageHeader } from '../components/page.tsx';
+import { ContactForm } from '../components/ContactForm.tsx';
 import { SecretNotice } from '../components/SecretNotice.tsx';
 import { Time } from '../components/values.tsx';
 import { useRefresh } from '../lib/refresh.ts';
@@ -79,7 +80,15 @@ function AddUserForm({ onCreated }: { onCreated: (secret: Secret) => void }) {
   );
 }
 
-function UserRow({ user, isSelf, onSecret, onError }: { user: User; isSelf: boolean; onSecret: (s: Secret) => void; onError: (e: string) => void }) {
+interface UserRowProps {
+  user: User;
+  isSelf: boolean;
+  onSecret: (s: Secret) => void;
+  onEditContact: () => void;
+  onError: (e: string) => void;
+}
+
+function UserRow({ user, isSelf, onSecret, onEditContact, onError }: UserRowProps) {
   const { bump } = useRefresh();
   const [busy, setBusy] = useState(false);
 
@@ -119,6 +128,10 @@ function UserRow({ user, isSelf, onSecret, onError }: { user: User; isSelf: bool
       <td>
         <span className={`badge status ${user.status === 'active' ? 'agent-active' : 'agent-paused'}`}>{user.status}</span>
       </td>
+      <td className="nowrap">
+        {user.email ?? <span className="muted">none</span>}
+        {user.notifyByEmail && <span className="muted small"> · notified</span>}
+      </td>
       <td className="muted nowrap">{user.lastLoginAt ? <Time iso={user.lastLoginAt} /> : 'never'}</td>
       <td className="nowrap">
         <div className="row">
@@ -130,6 +143,9 @@ function UserRow({ user, isSelf, onSecret, onError }: { user: User; isSelf: bool
             onClick={() => run(() => api.updateUser(user.id, { status: user.status === 'active' ? 'disabled' : 'active' }))}
           >
             {user.status === 'active' ? 'Disable' : 'Enable'}
+          </button>
+          <button type="button" className="button small" disabled={busy} onClick={onEditContact}>
+            Email
           </button>
           <button
             type="button"
@@ -158,6 +174,8 @@ export function UsersView() {
   const users = useResource(`users:${version}`, api.users);
   const [secret, setSecret] = useState<Secret | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Edited above the table rather than in it: a form in a row would scroll sideways with the table on a phone.
+  const [editingContact, setEditingContact] = useState<User | null>(null);
 
   return (
     <>
@@ -171,6 +189,25 @@ export function UsersView() {
           {error}
         </p>
       )}
+      {editingContact && (
+        <section className="section">
+          <div className="row">
+            <h2>Email of {editingContact.id}</h2>
+            <button type="button" className="button small" onClick={() => setEditingContact(null)}>
+              Close
+            </button>
+          </div>
+          <ContactForm
+            key={editingContact.id}
+            user={editingContact}
+            onSave={(contact) => api.setContact(editingContact.id, contact)}
+            onSaved={() => {
+              setEditingContact(null);
+              bump();
+            }}
+          />
+        </section>
+      )}
       {users.data?.length === 0 && <Empty title="No users." />}
       {users.data && users.data.length > 0 && (
         <div className="table-wrap">
@@ -181,6 +218,7 @@ export function UsersView() {
                 <th>Name</th>
                 <th>Role</th>
                 <th>Status</th>
+                <th>Email</th>
                 <th>Last login</th>
                 <th />
               </tr>
@@ -192,6 +230,7 @@ export function UsersView() {
                   user={user}
                   isSelf={user.id === me.id}
                   onSecret={setSecret}
+                  onEditContact={() => setEditingContact(user)}
                   onError={(message) => setError(message)}
                 />
               ))}

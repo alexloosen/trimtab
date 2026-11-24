@@ -6,3 +6,4 @@ export * from './agent-store.ts';
 export * from './user-store.ts';
 export * from './execution-store.ts';
 export * from './message-store.ts';
+export * from './approval-store.ts';

@@ -87,7 +87,7 @@ test('an approver approves a queued action; it is recorded and cannot be decided
   assert.equal(last?.eventType, 'action.approved');
   assert.deepEqual(last?.actor, APPROVER);
   assert.equal(last?.policyVersion, context.policy.version);
-  assert.deepEqual(last?.payload, { comment: 'Looks good.', tier: 'T2' });
+  assert.deepEqual(last?.payload, { comment: 'Looks good.', tier: 'T2', channel: 'console' });
 
   const again = await api.inject({ method: 'POST', url: `/api/actions/${action.id}/reject`, payload: {} }, 'approver');
   assert.equal(again.statusCode, 409);

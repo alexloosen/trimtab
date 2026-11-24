@@ -1,6 +1,8 @@
+import { actorOf } from '@trimtab/core';
 import type { FastifyPluginAsync } from 'fastify';
 import type { Services } from '../services/index.ts';
 import { humanOf, requireRole, SESSION_COOKIE } from './auth.ts';
+import { CONTACT_BODY, type ContactBody } from './user-routes.ts';
 
 export interface AuthRoutesOptions {
   services: Services;
@@ -56,6 +58,15 @@ export const authRoutes: FastifyPluginAsync<AuthRoutesOptions> = async (api, { s
     reply.clearCookie(SESSION_COOKIE, cookieOptions);
     return { ok: true };
   });
+
+  api.post<{ Body: ContactBody }>(
+    '/auth/contact',
+    { schema: { body: CONTACT_BODY }, onRequest: requireRole('auditor') },
+    async (request) => {
+      const { user } = humanOf(request);
+      return services.users.setContact(user.id, request.body, actorOf(user));
+    },
+  );
 
   api.post<{ Body: PasswordBody }>(
     '/auth/password',

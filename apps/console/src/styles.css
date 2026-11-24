@@ -1058,3 +1058,19 @@ details[open] > summary {
 .timeline-body p {
   margin: 0;
 }
+
+.check {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 0.9rem;
+}
+
+.check input {
+  margin-top: 3px;
+  accent-color: var(--accent);
+}
+
+.check input:disabled + span {
+  color: var(--muted);
+}

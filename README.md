@@ -134,6 +134,10 @@ Every proposal is first checked against the connector catalog ([`packages/connec
 
 Passwords are stored as salted scrypt hashes and need at least 12 characters. A login lasts 12 hours (`TRIMTAB_SESSION_HOURS`) in an `HttpOnly`, `SameSite=Strict` cookie; ten wrong passwords in a row lock the account for 15 minutes. Disabling a user or resetting their password ends their sessions at once. The last active admin can't be demoted or disabled. Logins, failed logins and every account change are in the audit log.
 
+### Approving by email reply
+
+With SMTP configured, approvers who entered an email address and turned on notifications (under their name in the sidebar, or by an admin under **Users**) get a mail for every action that waits for a decision. For T2 actions its subject carries a one-time code, `[Trimtab approval XXXX-XXXX]`; replying with **APPROVE** or **REJECT** as the first word decides, and the rest of the reply becomes the comment. Quoted text is ignored. A reply only counts if it comes from the address the code was sent to, the code is unused and less than 72 hours old, and the action is still queued; otherwise nothing is decided and the attempt is audited. The approver gets a short confirmation either way. T3 actions only get a notice: they are decided in the console. Inbound mail must be configured too, since replies arrive through the watched mailbox ([ADR 0011](docs/decisions/0011-human-decisions-outside-the-console.md)).
+
 The server listens on `127.0.0.1` by default. Before making it reachable from other machines, put it behind HTTPS and set `TRIMTAB_SECURE_COOKIES=true`.
 
 ## API
@@ -146,6 +150,7 @@ All routes are under `/api`. Agents authenticate with `Authorization: Bearer <to
 | `POST` | `/auth/login` · `/auth/logout` | anyone · logged in | Start or end a session (`userId`, `password`) |
 | `GET` | `/auth/session` | logged in | The current user |
 | `POST` | `/auth/password` | logged in | Change one's own password (`currentPassword`, `newPassword`) |
+| `POST` | `/auth/contact` | logged in | Set one's own `email` (or `null`) and `notifyByEmail` |
 | `GET` | `/cases` · `/cases/:id` · `/cases/:id/actions` | auditor | Cases, with action counts, and their actions |
 | `POST` | `/cases` | agent or approver | Open a case (`title`, optional `source`) |
 | `POST` | `/actions` | agent | Propose an action as the agent of the token (`caseId`, `type`, `target`, `payload`, `reason`, optional `compensation`); the policy decides at once |
@@ -159,6 +164,7 @@ All routes are under `/api`. Agents authenticate with `Authorization: Bearer <to
 | `GET` · `POST` | `/users` | admin | List users; create one (`id`, `displayName`, `role`), its password returned once |
 | `PATCH` | `/users/:id` | admin | Change `role` or `status` |
 | `POST` | `/users/:id/reset-password` | admin | New random password, returned once |
+| `POST` | `/users/:id/contact` | admin | Set a user's `email` and `notifyByEmail` |
 | `GET` | `/catalog` | auditor | The action types that can be executed, with their target and payload schemas |
 | `GET` | `/outbox` | auditor | What the simulated connector has done, newest first |
 | `GET` | `/policy` | auditor | The active policy |

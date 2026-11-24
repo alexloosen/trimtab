@@ -12,7 +12,7 @@ export interface ConfiguredConnectors {
 /** The real connectors the configuration enables, with the outbox simulating every other type. */
 export function connectorsFrom(config: Config): ConfiguredConnectors {
   const mail =
-    config.smtp && config.mailFrom
+    config.smtp && config.mailFrom && !config.simulateMail
       ? new MailConnector({
           smtp: config.smtp,
           from: config.mailFrom,

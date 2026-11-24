@@ -69,4 +69,25 @@ export const userRoutes: FastifyPluginAsync<{ services: Services }> = async (api
   api.post<{ Params: { id: string } }>('/users/:id/reset-password', { ...admin, schema: { params: USER_PARAMS } }, async (request) =>
     services.users.resetPassword(request.params.id, actorOf(humanOf(request).user)),
   );
+
+  api.post<{ Params: { id: string }; Body: ContactBody }>(
+    '/users/:id/contact',
+    { ...admin, schema: { params: USER_PARAMS, body: CONTACT_BODY } },
+    async (request) => services.users.setContact(request.params.id, request.body, actorOf(humanOf(request).user)),
+  );
 };
+
+export interface ContactBody {
+  email: string | null;
+  notifyByEmail: boolean;
+}
+
+export const CONTACT_BODY = {
+  type: 'object',
+  required: ['email', 'notifyByEmail'],
+  additionalProperties: false,
+  properties: {
+    email: { type: ['string', 'null'], maxLength: 320 },
+    notifyByEmail: { type: 'boolean' },
+  },
+} as const;

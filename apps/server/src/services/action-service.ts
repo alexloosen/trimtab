@@ -24,10 +24,21 @@ export interface AmendActionCommand {
   comment?: string | null;
 }
 
+/**
+ * What happens next is not the ActionService's business: these run after an action becomes
+ * approved (the executor is kicked) or queued (approvers are notified). They must not throw.
+ */
+export interface ActionEvents {
+  approved?: (action: Action) => void;
+  queued?: (action: Action) => void;
+}
+
 export interface DecideActionCommand {
   approve: boolean;
   by: Actor;
   comment?: string | null;
+  channel?: 'console' | 'email';
+  viaMessageId?: string;
 }
 
 /**
@@ -38,14 +49,13 @@ export class ActionService {
   readonly #pool: Pool;
   readonly #policy: Policy;
   readonly #catalog: ConnectorCatalog;
-  readonly #onApproved: () => void;
+  readonly #events: ActionEvents;
 
-  /** `onApproved` runs after an action becomes approved, by the policy or a human (it kicks the executor). */
-  constructor(pool: Pool, policy: Policy, catalog: ConnectorCatalog, onApproved: () => void = () => {}) {
+  constructor(pool: Pool, policy: Policy, catalog: ConnectorCatalog, events: ActionEvents = {}) {
     this.#pool = pool;
     this.#policy = policy;
     this.#catalog = catalog;
-    this.#onApproved = onApproved;
+    this.#events = events;
   }
 
   get policy(): Policy {
@@ -67,7 +77,8 @@ export class ActionService {
     this.#catalog.validate(command);
     const usage = this.#policy.budgets.length > 0 ? await countRecentProposals(this.#pool, command.agentId) : undefined;
     const action = await proposeAction(this.#pool, command, evaluate(this.#policy, command, usage));
-    if (action.status === 'approved') this.#onApproved();
+    if (action.status === 'approved') this.#events.approved?.(action);
+    if (action.status === 'queued') this.#events.queued?.(action);
     return action;
   }
 
@@ -94,8 +105,8 @@ export class ActionService {
   /** A human approves or rejects a queued action. Throws ConflictError if it isn't queued. */
   async decide(id: string, command: DecideActionCommand): Promise<Action> {
     const comment = command.comment?.trim() || null;
-    const action = await decideAction(this.#pool, id, { approve: command.approve, by: command.by, comment });
-    if (action.status === 'approved') this.#onApproved();
+    const action = await decideAction(this.#pool, id, { ...command, comment });
+    if (action.status === 'approved') this.#events.approved?.(action);
     return action;
   }
 

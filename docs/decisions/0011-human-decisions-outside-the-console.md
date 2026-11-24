@@ -1,6 +1,6 @@
 # 0011. Editing before approving, and approving by email reply
 
-Status: Accepted (amending implemented in phase 2, work package 3; approval by email reply follows in work package 4)
+Status: Accepted (implemented in phase 2, work packages 3 and 4)
 Date: 2026-11-24
 
 ## Context
@@ -16,6 +16,8 @@ Two things make approvals practical: fixing an agent's draft instead of rejectin
 - Replying with "approve" or "reject" (first word of the reply, optionally followed by a comment) decides, if the reply comes from that approver's address, carries an unused code for that action, and arrives before the action was decided otherwise.
 - Email can be spoofed. The one-time code limits that to someone who can read the approver's mail. Therefore email decisions are only allowed for T2; T3 always needs the console. A policy can disable email decisions entirely.
 - Email decisions are audited like console decisions, with `channel: email` and the message id.
+
+**As built.** Codes are eight characters from an alphabet without look-alikes, stored as SHA-256, valid for 72 hours and once; each approver gets their own code. Replies are routed to the approval service before customer mail, so they never end up in a conversation. Mail from Trimtab's own address is always dropped, and confirmations carry no code, so Trimtab can't answer itself in a loop. Refused replies are audited as `approval.reply_refused` with the reason; a refusal is mailed only to the registered approver, never to the unknown sender. Email decisions can't yet be switched off in the policy: an organization that doesn't want them leaves notifications off or doesn't configure SMTP. A policy switch is added when a deployment needs it.
 
 ## Consequences
 

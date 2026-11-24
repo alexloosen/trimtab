@@ -23,8 +23,10 @@ import {
   DEFAULT_ANCHORING_OPTIONS,
   DEFAULT_AUTH_OPTIONS,
   DEFAULT_EXECUTION_OPTIONS,
+  DEFAULT_NOTIFICATION_OPTIONS,
   type AnchorSink,
 } from './services/index.ts';
+import type { Mailer } from './mail/mailer.ts';
 
 export interface AppOptions {
   pool: Pool;
@@ -33,10 +35,14 @@ export interface AppOptions {
   catalog?: ConnectorCatalog;
   /**
    * Run the background jobs in this process: the executor loop, scheduled anchoring and the mail
-   * watcher, all stopped when the app closes (anchoring once more on the way out). Off by default so tests can
-   * drive execution and anchoring deterministically.
+   * watcher, all stopped when the app closes (anchoring once more on the way out). Off by default
+   * so tests can drive execution and anchoring deterministically.
    */
   runBackgroundJobs?: boolean;
+  /** Sends notification mails to approvers; without it, nobody is notified and replies can't decide. */
+  mailer?: Mailer | null;
+  /** Where people reach the console, for links in notification mails. */
+  publicUrl?: string;
   /** Where audit anchors are kept; in memory if not given. */
   anchors?: AnchorSink;
   anchorIntervalMs?: number;
@@ -67,6 +73,12 @@ export function buildApp(options: AppOptions): FastifyInstance {
       intervalMs: options.anchorIntervalMs ?? DEFAULT_ANCHORING_OPTIONS.intervalMs,
       onError: (error) => app.log.error(error, 'Anchoring error'),
     },
+    notifications: {
+      ...DEFAULT_NOTIFICATION_OPTIONS,
+      mailer: options.mailer ?? null,
+      publicUrl: options.publicUrl ?? DEFAULT_NOTIFICATION_OPTIONS.publicUrl,
+      onError: (error) => app.log.error(error, 'Notification error'),
+    },
   });
 
   app.setErrorHandler(handleError);
@@ -96,10 +108,12 @@ export function buildApp(options: AppOptions): FastifyInstance {
   }
 
   const mailWatcher = options.mail
-    ? new ImapMailWatcher(options.mail.imap, services.messages, {
-        pollMs: options.mail.pollMs,
-        onError: (error) => app.log.error(error, 'Mail watcher error'),
-      })
+    ? new ImapMailWatcher(
+        options.mail.imap,
+        // Replies to approval notifications first; everything else is customer mail.
+        async (message) => (await services.approvals.handleReply(message)) || (await services.messages.receive(message)) !== null,
+        { pollMs: options.mail.pollMs, onError: (error) => app.log.error(error, 'Mail watcher error') },
+      )
     : null;
 
   if (runBackgroundJobs) {

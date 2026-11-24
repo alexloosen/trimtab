@@ -273,6 +273,10 @@ export interface DecideActionInput {
   approve: boolean;
   by: Actor;
   comment?: string | null;
+  /** How the decision was made: in the console (default) or by replying to a notification mail. */
+  channel?: 'console' | 'email';
+  /** For email decisions: the reply's Message-ID. */
+  viaMessageId?: string;
 }
 
 /** A human approves or rejects a queued action. Throws ConflictError if it is no longer queued. */
@@ -300,7 +304,12 @@ export async function decideAction(pool: Pool, id: string, input: DecideActionIn
       subject: { type: 'action', id },
       caseId: action.caseId,
       policyVersion: action.policyVersion,
-      payload: { comment: action.decision?.comment ?? null, tier: action.riskTier },
+      payload: {
+        comment: action.decision?.comment ?? null,
+        tier: action.riskTier,
+        channel: input.channel ?? 'console',
+        ...(input.viaMessageId ? { viaMessageId: input.viaMessageId } : {}),
+      },
     });
     return action;
   });

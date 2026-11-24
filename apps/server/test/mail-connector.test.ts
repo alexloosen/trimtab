@@ -143,7 +143,10 @@ test('a draft is saved in the Drafts folder and not sent', async () => {
 });
 
 test('the customer\'s answer to Trimtab\'s mail finds its case through the watcher', async () => {
-  const watcher = new ImapMailWatcher(IMAP, services.messages, { pollMs: 60_000, onError: (e) => assert.fail(String(e)) });
+  const watcher = new ImapMailWatcher(IMAP, async (message) => (await services.messages.receive(message)) !== null, {
+    pollMs: 60_000,
+    onError: (e) => assert.fail(String(e)),
+  });
   // The test mailbox outlives the database resets between tests, and case numbers restart with
   // them; import the earlier tests' mail first, so it can't be mistaken for this case's.
   await watcher.pollOnce();

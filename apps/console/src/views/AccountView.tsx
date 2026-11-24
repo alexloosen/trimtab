@@ -1,13 +1,16 @@
 import { useState, type FormEvent } from 'react';
 import { api } from '../api.ts';
+import { ContactForm } from '../components/ContactForm.tsx';
 import { PageHeader } from '../components/page.tsx';
+import { useResource } from '../lib/resource.ts';
 import { useSession } from '../lib/session.ts';
 
 const MIN_PASSWORD_LENGTH = 12;
 
-/** The logged-in user's own account: who they are and changing their password. */
+/** The logged-in user's own account: who they are, where they get mail and changing their password. */
 export function AccountView() {
   const { user } = useSession();
+  const account = useResource('account', api.session);
   const [current, setCurrent] = useState('');
   const [next, setNext] = useState('');
   const [repeat, setRepeat] = useState('');
@@ -38,6 +41,11 @@ export function AccountView() {
           {user.displayName} · <code>{user.id}</code> · {user.role}
         </span>
       </PageHeader>
+      <section className="section">
+        <h2>Email</h2>
+        {/* The session's copy of the user predates any change made here, so read the current one. */}
+        {account.data && <ContactForm user={account.data.user} onSave={api.setOwnContact} />}
+      </section>
       <section className="section">
         <h2>Change password</h2>
         <form className="card form-card" onSubmit={submit}>

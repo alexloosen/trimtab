@@ -22,8 +22,12 @@ export interface Config {
   /** The mailbox customer mail arrives in; null leaves inbound mail off. */
   imap: ImapSettings | null;
   mailPollSeconds: number;
-  /** Outgoing mail; null keeps mail.send and mail.draft simulated in the outbox. */
+  /** Outgoing mail (agents' mail.send and Trimtab's notifications); null: none is sent. */
   smtp: SmtpSettings | null;
+  /** Keep agents' mail simulated in the outbox although SMTP is configured (notifications still go out). */
+  simulateMail: boolean;
+  /** Where people reach the console, for links in notification mails. */
+  publicUrl: string;
   /** Sender of outgoing mail, e.g. "Support <support@example.com>". */
   mailFrom: { address: string; name?: string } | null;
   /** IMAP folder for mail.draft (needs inbound mail configured). */
@@ -31,7 +35,7 @@ export interface Config {
 }
 
 function smtpFrom(env: NodeJS.ProcessEnv): SmtpSettings | null {
-  if (!env.TRIMTAB_SMTP_HOST || env.TRIMTAB_SIMULATE_MAIL === 'true') return null;
+  if (!env.TRIMTAB_SMTP_HOST) return null;
   const secure = env.TRIMTAB_SMTP_SECURE === 'true';
   return {
     host: env.TRIMTAB_SMTP_HOST,
@@ -92,14 +96,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     imap: imapFrom(env),
     mailPollSeconds: positiveNumber('TRIMTAB_MAIL_POLL_SECONDS', env.TRIMTAB_MAIL_POLL_SECONDS, 60),
     ...outgoingMail(env),
+    publicUrl: env.TRIMTAB_PUBLIC_URL ?? `http://127.0.0.1:${port}`,
   };
 }
 
-function outgoingMail(env: NodeJS.ProcessEnv): Pick<Config, 'smtp' | 'mailFrom' | 'draftsMailbox'> {
+function outgoingMail(env: NodeJS.ProcessEnv): Pick<Config, 'smtp' | 'simulateMail' | 'mailFrom' | 'draftsMailbox'> {
   const smtp = smtpFrom(env);
   const mailFrom = parseAddress(env.TRIMTAB_MAIL_FROM);
   if (smtp && !mailFrom) throw new Error('TRIMTAB_SMTP_HOST is set, so TRIMTAB_MAIL_FROM must be set too');
-  return { smtp, mailFrom, draftsMailbox: env.TRIMTAB_IMAP_DRAFTS_MAILBOX ?? 'Drafts' };
+  return { smtp, simulateMail: env.TRIMTAB_SIMULATE_MAIL === 'true', mailFrom, draftsMailbox: env.TRIMTAB_IMAP_DRAFTS_MAILBOX ?? 'Drafts' };
 }
 
 export async function loadPolicy(file: string): Promise<Policy> {

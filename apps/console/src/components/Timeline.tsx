@@ -1,6 +1,10 @@
 import type { Action, AuditEntry } from '@trimtab/core';
 import { ActorName, Hash, Time } from './values.tsx';
 
+function viaEmail(entry: AuditEntry): string {
+  return entry.payload.channel === 'email' ? ' by mail reply' : '';
+}
+
 /** One sentence per audit entry, e.g. "policy-engine rated mail.send T2 → queue". */
 export function describeEntry(entry: AuditEntry, actions: Map<string, Action>): string {
   const action = entry.subject.type === 'action' ? actions.get(entry.subject.id) : undefined;
@@ -19,9 +23,13 @@ export function describeEntry(entry: AuditEntry, actions: Map<string, Action>): 
     case 'action.amended':
       return `changed ${type} before deciding`;
     case 'action.approved':
-      return `approved ${type}`;
+      return `approved ${type}${viaEmail(entry)}`;
     case 'action.rejected':
-      return `rejected ${type}`;
+      return `rejected ${type}${viaEmail(entry)}`;
+    case 'approval.requested':
+      return `asked ${String(entry.payload.userId)} by mail to decide on ${type}`;
+    case 'approval.reply_refused':
+      return `ignored a mail reply from ${String(entry.payload.from)}: ${String(entry.payload.reason)}`;
     case 'action.executing':
       return entry.payload.retry === true ? `retried ${type} (attempt ${String(entry.payload.attempt)})` : `started ${type}`;
     case 'action.executed': {

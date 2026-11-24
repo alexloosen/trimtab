@@ -66,12 +66,15 @@ export const api = {
   logout: () => request<{ ok: true }>('POST', '/auth/logout'),
   changePassword: (currentPassword: string, newPassword: string) =>
     request<{ ok: true }>('POST', '/auth/password', { currentPassword, newPassword }),
+  setOwnContact: (contact: { email: string | null; notifyByEmail: boolean }) => request<User>('POST', '/auth/contact', contact),
 
   users: () => request<User[]>('GET', '/users'),
   createUser: (id: string, displayName: string, role: Role) =>
     request<{ user: User; password: string }>('POST', '/users', { id, displayName, role }),
   updateUser: (id: string, change: { role: Role } | { status: UserStatus }) => request<User>('PATCH', `/users/${id}`, change),
   resetPassword: (id: string) => request<{ user: User; password: string }>('POST', `/users/${id}/reset-password`),
+  setContact: (id: string, contact: { email: string | null; notifyByEmail: boolean }) =>
+    request<User>('POST', `/users/${id}/contact`, contact),
 
   agents: () => request<Agent[]>('GET', '/agents'),
   registerAgent: (id: string, description: string) => request<{ agent: Agent; token: string }>('POST', '/agents', { id, description }),

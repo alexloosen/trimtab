@@ -45,6 +45,10 @@ export interface User {
   role: Role;
   /** A disabled user cannot log in, and their sessions end. */
   status: UserStatus;
+  /** Where notifications go; null if none is set. */
+  email: string | null;
+  /** Whether approvers are asked by email to decide queued actions (ADR 0011). */
+  notifyByEmail: boolean;
   lastLoginAt: string | null;
   createdAt: string;
   updatedAt: string;

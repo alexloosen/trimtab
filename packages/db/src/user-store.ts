@@ -10,6 +10,8 @@ interface UserRow {
   password_hash: string;
   failed_logins: number;
   locked_until: Date | null;
+  email: string | null;
+  notify_by_email: boolean;
   last_login_at: Date | null;
   created_at: Date;
   updated_at: Date;
@@ -21,6 +23,8 @@ function toUser(row: UserRow): User {
     displayName: row.display_name,
     role: row.role,
     status: row.status,
+    email: row.email,
+    notifyByEmail: row.notify_by_email,
     lastLoginAt: row.last_login_at?.toISOString() ?? null,
     createdAt: row.created_at.toISOString(),
     updatedAt: row.updated_at.toISOString(),
@@ -255,4 +259,53 @@ export async function setUserPassword(pool: Pool, id: string, input: SetPassword
     });
     return toUser(updated.rows[0]!);
   });
+}
+
+export interface ContactInput {
+  /** null removes the address. */
+  email: string | null;
+  notifyByEmail: boolean;
+  by: Actor;
+}
+
+/** Sets where a person is reached and whether they are asked by email; audited without the address itself. */
+export async function setUserContact(pool: Pool, id: string, input: ContactInput): Promise<User> {
+  return withTransaction(pool, async (client) => {
+    await lockUser(client, id);
+    let row: UserRow | undefined;
+    try {
+      const updated = await client.query<UserRow>(
+        'UPDATE users SET email = $2, notify_by_email = $3, updated_at = now() WHERE id = $1 RETURNING *',
+        [id, input.email, input.notifyByEmail && input.email !== null],
+      );
+      row = updated.rows[0];
+    } catch (error) {
+      if ((error as { code?: string }).code === UNIQUE_VIOLATION) throw new ConflictError('Another user already has this email address');
+      throw error;
+    }
+    const user = toUser(row!);
+    await appendAudit(client, {
+      actor: input.by,
+      eventType: 'user.contact_changed',
+      subject: { type: 'user', id },
+      payload: { hasEmail: user.email !== null, notifyByEmail: user.notifyByEmail },
+    });
+    return user;
+  });
+}
+
+/** Active people who may approve and want to be asked by email. */
+export async function listEmailApprovers(pool: Pool): Promise<User[]> {
+  const result = await pool.query<UserRow>(
+    `SELECT * FROM users
+     WHERE status = 'active' AND role IN ('approver', 'admin') AND email IS NOT NULL AND notify_by_email
+     ORDER BY id`,
+  );
+  return result.rows.map(toUser);
+}
+
+export async function findUserByEmail(pool: Pool, email: string): Promise<User | null> {
+  const result = await pool.query<UserRow>('SELECT * FROM users WHERE lower(email) = lower($1)', [email]);
+  const row = result.rows[0];
+  return row ? toUser(row) : null;
 }

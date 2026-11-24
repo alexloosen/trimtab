@@ -5,14 +5,17 @@ import { ActionService } from './action-service.ts';
 import { AgentService } from './agent-service.ts';
 import { MemoryAnchorSink, type AnchorSink } from './anchor-sinks.ts';
 import { AuditService, DEFAULT_ANCHORING_OPTIONS, type AnchoringOptions } from './audit-service.ts';
+import { ApprovalMailService, type ApprovalMailOptions } from './approval-mail-service.ts';
 import { AuthService, type AuthOptions } from './auth-service.ts';
 import { CaseService } from './case-service.ts';
 import { DEFAULT_EXECUTION_OPTIONS, ExecutionService, type ExecutionOptions } from './execution-service.ts';
 import { MessageService } from './message-service.ts';
 import { UserService } from './user-service.ts';
+import type { Mailer } from '../mail/mailer.ts';
 
 export * from './action-service.ts';
 export * from './anchor-sinks.ts';
+export * from './approval-mail-service.ts';
 export * from './agent-service.ts';
 export * from './audit-service.ts';
 export * from './auth-service.ts';
@@ -29,6 +32,7 @@ export interface Services {
   cases: CaseService;
   messages: MessageService;
   actions: ActionService;
+  approvals: ApprovalMailService;
   execution: ExecutionService;
   audit: AuditService;
 }
@@ -41,21 +45,38 @@ export interface ServiceOptions {
   /** Where audit anchors are kept. In memory by default, which keeps nothing across restarts. */
   anchors: AnchorSink;
   anchoring: AnchoringOptions;
+  /** Notifying approvers by mail and reading their replies; off without a mailer. */
+  notifications: { mailer: Mailer | null } & ApprovalMailOptions;
 }
+
+export const DEFAULT_NOTIFICATION_OPTIONS: ServiceOptions['notifications'] = {
+  mailer: null,
+  publicUrl: 'http://127.0.0.1:4100',
+  codeTtlHours: 72,
+  onError: (error) => console.error('Notification error:', error),
+};
 
 export const DEFAULT_AUTH_OPTIONS: AuthOptions = { sessionHours: 12 };
 
 export function createServices(pool: Pool, policy: Policy, options: Partial<ServiceOptions> = {}): Services {
   const catalog = options.catalog ?? defaultCatalog();
   const execution = new ExecutionService(pool, catalog, options.execution ?? DEFAULT_EXECUTION_OPTIONS);
+  const { mailer, ...notificationOptions } = options.notifications ?? DEFAULT_NOTIFICATION_OPTIONS;
+  // The two depend on each other: actions notify approvers, approvers' replies decide actions.
+  const actions: ActionService = new ActionService(pool, policy, catalog, {
+    // The executor only acts if its loop was started (see buildApp's runBackgroundJobs).
+    approved: () => execution.kick(),
+    queued: (action) => void approvals.notifyQueued(action),
+  });
+  const approvals = new ApprovalMailService(pool, actions, mailer, notificationOptions);
   return {
     agents: new AgentService(pool),
     users: new UserService(pool),
     auth: new AuthService(pool, options.auth ?? DEFAULT_AUTH_OPTIONS),
     cases: new CaseService(pool),
     messages: new MessageService(pool),
-    // Approvals kick the executor; it only acts if its loop was started (see buildApp's runBackgroundJobs).
-    actions: new ActionService(pool, policy, catalog, () => execution.kick()),
+    actions,
+    approvals,
     execution,
     audit: new AuditService(pool, options.anchors ?? new MemoryAnchorSink(), options.anchoring ?? DEFAULT_ANCHORING_OPTIONS),
   };
