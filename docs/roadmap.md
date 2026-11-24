@@ -27,19 +27,30 @@ Simplifications, to be replaced in phase 1b:
 - **Policy rules match on the action type only.** Capabilities scoped to targets (e.g. `git.push` only to `agent/*`) and budgets come later.
 - **Approved actions are not executed.** There are no connectors yet.
 
-## Phase 1b – Authentication, MCP, anchoring
-- API and console authentication with roles (operator, approver, auditor). Until then the API only listens on `127.0.0.1`.
-- Anchor the latest audit hash outside the database at regular intervals, e.g. in a file or an email. That also exposes truncation of the newest entries, which the hash chain alone can't detect.
-- Capabilities and budgets in the policy.
-- MCP server with the first tools (`ticket.*`, `mail.draft`, `mail.send`, `git.*` as stubs).
-- Edit an action before approving it (e.g. fix a mail draft), recorded as such.
-- Approval by email reply.
-- **Done when:** a test agent triggers a T2 action via MCP, it lands in the inbox and is executed only after approval.
+## Phase 1b – Identities, execution, MCP, anchoring
+
+**Goal:** a real agent connects over MCP with its own credentials, proposes a T2 action, a logged-in approver approves it in the console, and only then is it executed. Every actor in the audit log is authenticated, and the log's latest hash is anchored outside the database.
+
+**Done when:** Claude Code, configured with the Trimtab MCP endpoint and the `clarifier` token, sends a customer mail through the `mail_send` tool; it waits in the inbox; an approver logs in and approves it; the outbox shows the mail; the agent's `action_status` call reports it executed; `trimtab audit verify` reports the chain intact and matching the latest anchor.
+
+Work packages, in this order (each ends with green CI and updated docs):
+
+1. **Groundwork for handover.** Introduce the service layer (`ActionService`: propose, decide, execute) so REST, MCP, CLI and demo share one path. Split `app.ts` into route modules and the console's `views.tsx` into one file per view. No behavior change; the existing tests must pass unchanged.
+2. **Agent identities** ([ADR 0004](decisions/0004-identities-and-authentication.md)). `agents` table, `trimtab agent add|list|pause|rotate`, bearer tokens stored as hashes. `POST /api/actions` takes the agent from the token; the `agentId` field goes away. Paused agents are refused. Console page listing agents and their status.
+3. **Human accounts and roles** ([ADR 0004](decisions/0004-identities-and-authentication.md)). `users` and `sessions` tables, `trimtab user add`, login page, `admin` / `approver` / `auditor` per route, audited logins. `TRIMTAB_OPERATOR` is removed.
+4. **Executor and outbox** ([ADR 0006](decisions/0006-execution-and-outbox-connector.md)). Connector interface and catalog with input schemas per action type, executor loop, `executing` / `executed` / `failed` with results, simulated outbox connector, outbox page in the console. Proposals are validated against the catalog's schema.
+5. **MCP server** ([ADR 0005](decisions/0005-mcp-over-streamable-http.md)). `/mcp` over Streamable HTTP, token auth, typed tools from the catalog, `action_status` and `case_actions`, setup guide for Claude Code. An end-to-end test drives it with the SDK's MCP client.
+6. **Capabilities and budgets in the policy.** Per agent: which action types it may propose, optional target constraints (e.g. `git.push` only to `agent/*`), and rate limits per hour. Anything not granted is denied with the reason. Extends [ADR 0003](decisions/0003-policy-as-yaml.md).
+7. **Audit anchoring.** A job writes `{seq, hash, time}` of the latest entry to an anchor file outside the database at a fixed interval and on shutdown; `audit verify` also checks that the chain still reaches the latest anchor. Shown in the console's chain status.
+
+Moved to phase 2, where the mail connector exists: approval by email reply, and editing an action (e.g. a mail draft) before approving it.
 
 ## Phase 2 – Reference pipeline end to end
 - `mail` connector (IMAP/SMTP against a dedicated test mailbox) and `github` connector.
 - Pipeline engine and `pipelines/customer-request.yaml` (see [concepts](concepts.md#reference-pipeline-customer-request--feature)).
 - Agent roles `intake`, `clarifier`, `planner`, `implementer`, `reviewer`.
+- Approval by email reply.
+- Edit an action before approving it (e.g. fix a mail draft); the original and the edit are both audited.
 - **Done when:** a real email to the test mailbox ends as a shipped feature in a demo app, with every action and approval traceable.
 
 ## Phase 3 – Damage control

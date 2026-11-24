@@ -5,6 +5,8 @@ Orchestration and governance for AI agents: agents act only through a gateway th
 - [Concepts](docs/concepts.md): principles, risk tiers, the reference pipeline
 - [Architecture](docs/architecture.md): building blocks, tech stack, layout
 - [Roadmap](docs/roadmap.md): phases and current status
+- [Decisions](docs/decisions/README.md): architecture decision records
+- [Contributing](AGENTS.md): code quality, testing and governance rules for humans and AI agents
 
 Status: **phase 1a**. Agents propose actions through the API, a YAML policy rates each one and decides whether it runs on its own, waits for a human or is rejected, and a web console lets a human work through the queue. Everything lands in a hash-chained audit log. Approved actions are not executed yet, and there is no authentication yet.
 
