@@ -269,6 +269,9 @@ test('the roles in the repository load, and each is an agent of the default poli
   assert.deepEqual([...roles.keys()], ['clarifier', 'implementer', 'intake', 'planner', 'release', 'reviewer']);
   for (const id of roles.keys()) assert.ok(context.defaultPolicy.agents?.[id], `${id} is in the policy`);
   assert.equal(roles.get('implementer')?.workspace, true);
+  // The deliberately broken role of the damage-control drill (docs/demo.md) loads too.
+  const drills = await loadRoles(fileURLToPath(new URL('../../../agents/drills', import.meta.url)));
+  assert.deepEqual([...drills.keys()], ['clarifier']);
   assert.throws(() => parseRole('x', 'no front matter'), /must start with front matter/);
   assert.throws(() => parseRole('x', '---\ndescription: X\nsudo: true\n---\nGo.'), /unknown field sudo/);
 });

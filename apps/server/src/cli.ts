@@ -25,7 +25,7 @@ Commands:
                                           --main also forces the demo repository's main back to its demo-start tag
   demo mail [--from <a>] [--subject <s>] [--case TT-n] <text>
                                           Send a mail as the customer to the watched mailbox (needs SMTP)
-  demo inbox <address>                    Show the newest mails a GreenMail mailbox received, e.g. the customer's
+  demo inbox <address> [--mailbox <name>] Show the newest mails in a GreenMail mailbox, e.g. the customer's or Trimtab's Drafts
   agent add <id> [--description <text>]   Register an agent and print its token (shown once)
   agent list                              List agents and their status
   agent pause <id> --reason <text>        Refuse its tokens, stop its runs, hold its approved actions
@@ -229,6 +229,7 @@ async function run(argv: string[]): Promise<number> {
       role: { type: 'string', short: 'r' },
       from: { type: 'string' },
       reason: { type: 'string' },
+      mailbox: { type: 'string' },
       subject: { type: 'string' },
       case: { type: 'string' },
       yes: { type: 'boolean' },
@@ -282,15 +283,23 @@ Password for admin (shown only once):
 
   if (name === 'demo inbox') {
     const config = loadConfig();
-    const address = requireId(positionals.slice(2), 'trimtab demo inbox <address>   (GreenMail only: it logs in with the address as password)');
+    const address = requireId(positionals.slice(2), 'trimtab demo inbox <address> [--mailbox <name>]');
     if (!config.imap) throw new Error('demo inbox needs TRIMTAB_IMAP_HOST');
-    const client = new ImapFlow({ ...config.imap, auth: { user: address, pass: address }, logger: false });
+    // Trimtab's own mailbox with its account; anyone else's as GreenMail allows: the address as login and password.
+    const own = address.toLowerCase() === config.mailFrom?.address.toLowerCase();
+    const auth = own ? { user: config.imap.user, pass: config.imap.password } : { user: address, pass: address };
+    const mailbox = values.mailbox ?? 'INBOX';
+    const client = new ImapFlow({ ...config.imap, auth, logger: false });
     await client.connect();
     try {
-      const lock = await client.getMailboxLock('INBOX');
+      if (!(await client.list()).some((box) => box.path === mailbox)) {
+        console.log(`No mailbox ${mailbox} for ${address}.`);
+        return 0;
+      }
+      const lock = await client.getMailboxLock(mailbox);
       try {
         const uids = ((await client.search({ all: true }, { uid: true })) || []).slice(-5);
-        if (uids.length === 0) console.log(`No mail for ${address}.`);
+        if (uids.length === 0) console.log(`No mail in ${address}'s ${mailbox}.`);
         for (const uid of uids) {
           const fetched = await client.fetchOne(String(uid), { source: true }, { uid: true });
           if (!fetched || !fetched.source) continue;

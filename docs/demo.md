@@ -75,3 +75,34 @@ If an agent asks for changes, or you reject something, the case page shows what 
   npm run demo:trimtab -- audit anchor
   npm run demo:trimtab -- audit verify
   ```
+
+## When things go wrong: the damage-control drill
+
+A second run shows what Trimtab does when an agent goes wrong: an agent that saves the same mail draft again and again is stopped on its own, an incident is opened, and a person cleans up.
+
+The broken role is [`agents/drills/clarifier.md`](../agents/drills/clarifier.md): it waits for a word Trimtab's results never contain, and treats every saved draft as lost. Claude Code saw through those instructions when we tried, so the drill runs [`agents/drills/looping-agent.ts`](../agents/drills/looping-agent.ts), a small script that believes them. It talks to Trimtab like Claude Code does: started by the runner, with a run token, over MCP.
+
+```powershell
+npm run demo:reset
+$env:TRIMTAB_ROLES_DIR = 'agents/drills'
+$env:TRIMTAB_PIPELINE = 'off'
+$env:TRIMTAB_CLAUDE_COMMAND = 'node'
+$env:TRIMTAB_CLAUDE_COMMAND_ARGS = "$PWDagentsdrillslooping-agent.ts"
+npm run demo:start
+```
+
+In a second terminal, write as the customer, then start the broken agent on the case in the console (**Agent runs**, agent `clarifier`, any task):
+
+```powershell
+npm run demo:trimtab -- demo mail --subject "Export my workouts?" "Can I get my workouts out of the app as a spreadsheet? Maria"
+```
+
+What happens:
+
+1. The agent saves the draft twice; the policy lets drafts through on their own (T1).
+2. The third identical draft trips the circuit breaker `same-action-again` of the policy. That draft is held for a person, `clarifier` is paused, its run ends, and incident INC-1 opens with the three drafts linked.
+3. On the incident's page, note what you found and resolve it. Leave "Resume agent clarifier" unticked: the role is still broken.
+4. On the case's page, under **Undoing**, give a reason and **Roll back the case**. Trimtab's own agent undoes both drafts, also while `clarifier` is paused; `demo inbox support@trimtab.test --mailbox Drafts` shows them gone. Reject the held third draft.
+5. `npm run demo:trimtab -- audit verify` reports the log intact.
+
+Restart without the four variables for the normal demo.

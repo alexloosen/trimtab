@@ -27,7 +27,7 @@ const app = buildApp({
   anchors: new FileAnchorSink(config.anchorFile),
   anchorIntervalMs: config.anchorMinutes * 60_000,
   runner: {
-    launcher: config.runner ? new ClaudeCodeLauncher({ command: config.runner.command, commandArgs: [], maxBudgetUsd: config.runner.maxBudgetUsd }) : null,
+    launcher: config.runner ? new ClaudeCodeLauncher({ command: config.runner.command, commandArgs: config.runner.commandArgs, maxBudgetUsd: config.runner.maxBudgetUsd }) : null,
     roles,
     workspace: config.github ? new GitWorkspace(config.github) : null,
     repos: config.github?.repos ?? [],

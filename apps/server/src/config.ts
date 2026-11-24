@@ -34,7 +34,7 @@ export interface Config {
   /** IMAP folder for mail.draft (needs inbound mail configured). */
   draftsMailbox: string;
   /** Starting agents with Claude Code (TRIMTAB_RUNNER=claude-code); null: Trimtab starts no agents. */
-  runner: { command: string; maxBudgetUsd: number | null; timeoutMinutes: number; concurrency: number } | null;
+  runner: { command: string; commandArgs: string[]; maxBudgetUsd: number | null; timeoutMinutes: number; concurrency: number } | null;
   /** The pipeline that starts runs when things happen on cases; null if TRIMTAB_PIPELINE=off. Needs the runner. */
   pipelineFile: string | null;
   /** Role definitions, `<rolesDir>/<agent>.md`. */
@@ -60,6 +60,8 @@ function runnerFrom(env: NodeJS.ProcessEnv): Config['runner'] {
   if (runner !== 'claude-code') throw new Error(`TRIMTAB_RUNNER must be "off" or "claude-code", got "${runner}"`);
   return {
     command: env.TRIMTAB_CLAUDE_COMMAND ?? 'claude',
+    // Arguments before Claude Code's own, e.g. a script when the command is node (the drill's scripted agent).
+    commandArgs: (env.TRIMTAB_CLAUDE_COMMAND_ARGS ?? '').split(' ').filter(Boolean),
     maxBudgetUsd: env.TRIMTAB_RUN_MAX_USD === 'none' ? null : positiveNumber('TRIMTAB_RUN_MAX_USD', env.TRIMTAB_RUN_MAX_USD, 5),
     timeoutMinutes: positiveNumber('TRIMTAB_RUN_TIMEOUT_MINUTES', env.TRIMTAB_RUN_TIMEOUT_MINUTES, 30),
     concurrency: Math.floor(positiveNumber('TRIMTAB_RUN_CONCURRENCY', env.TRIMTAB_RUN_CONCURRENCY, 2)),
