@@ -51,15 +51,27 @@ Work packages, in this order (each ends with green CI and updated docs):
 
 **Phase 1b done ✅ (2026-11-24).** All seven work packages are done and tested. The done criterion was met with a real Claude Code (2.1.314) run headless as `clarifier` against `/mcp`, configured as in [docs/agents/claude-code.md](agents/claude-code.md): it opened a case and proposed a customer mail, which the tool result reported as waiting for approval (the agent did not retry); an admin approved it in the console with a comment; the executor put it in the outbox; in the resumed session the agent called `action_status` and reported the approver, the comment, the execution and that the result was simulated. `trimtab audit verify` then reported 47 entries intact and matching both anchors. Lessons from the run went into the guide: folder trust for `.claude/settings.json`, and passing the prompt through stdin on Windows PowerShell 5.1.
 
-Moved to phase 2, where the mail connector exists: approval by email reply, and editing an action (e.g. a mail draft) before approving it.
-
 ## Phase 2 – Reference pipeline end to end
-- `mail` connector (IMAP/SMTP against a dedicated test mailbox) and `github` connector.
-- Pipeline engine and `pipelines/customer-request.yaml` (see [concepts](concepts.md#reference-pipeline-customer-request--feature)).
-- Agent roles `intake`, `clarifier`, `planner`, `implementer`, `reviewer`.
-- Approval by email reply.
-- Edit an action before approving it (e.g. fix a mail draft); the original and the edit are both audited.
-- **Done when:** a real email to the test mailbox ends as a shipped feature in a demo app, with every action and approval traceable.
+
+**Goal:** Trimtab runs the [reference pipeline](concepts.md#reference-pipeline-customer-request--feature) on its own: a customer email starts a case, Trimtab starts the right agent for each step, agents work only through the gateway, and people decide where the policy says so, in the console or by replying to a notification email.
+
+**Done when:** a real email to the test mailbox ends as a merged pull request in the demo app's repository and a reply to the customer; the case page shows every message, agent run, action, edit and approval; the audit log verifies intact against its anchors.
+
+Prerequisites, decided before work package 1:
+- **A test mailbox** with IMAP and SMTP access, used only for this (no personal mail).
+- **A demo app** in its own GitHub repository, small and free of personal data, so agents can safely change it and the setup can be shown to others. A fine-grained token or GitHub App limited to that one repository.
+- **Agent runs cost model usage.** One pass through the pipeline starts about five Claude Code runs; budgets (ADR 0007) cap runaway loops, and phase 3 adds cost limits.
+
+Work packages, in this order (each ends with green CI and updated docs):
+
+1. **Inbound mail and conversations** ([ADR 0009](decisions/0009-inbound-mail-and-conversations.md)). A mail watcher polls the test mailbox over IMAP and stores messages; a new mail opens a case, a reply is threaded into its case (by `In-Reply-To`/`References`, then by a case reference in the subject). Messages are part of the case page and readable by agents (`case_messages` tool). Tests run against a local IMAP/SMTP server in Docker (GreenMail), never against the real mailbox.
+2. **Mail connector.** `mail.send` and `mail.draft` for real over SMTP, replying in the customer's thread, with the case reference in the subject. Sent mail is stored as an outgoing message of the case. Connectors become configurable (simulated or real per action type), so the outbox stays available for demos without sending.
+3. **Editing before approving** ([ADR 0011](decisions/0011-human-decisions-outside-the-console.md)). An approver can change a queued action's target or payload (e.g. fix the mail text) before approving. The edit is checked against the catalog, the policy rates the edited action again, and `action.amended` records the original, the edit and who made it. The agent sees the edit in `action_status`.
+4. **Notifications and approval by email reply** ([ADR 0011](decisions/0011-human-decisions-outside-the-console.md)). Users get an email address. Approvers are notified of queued actions by email; replying "approve" or "reject" (with an optional comment) decides, if the reply comes from the approver's address and carries the notification's one-time code. Only for T2; T3 needs the console.
+5. **GitHub connector.** `git.push` (from the agent's worktree, with Trimtab's credentials, never the agent's), `pr.open`, `pr.comment`, `pr.merge` against the demo repository through a token limited to it. Pull request events (merged, review comments) flow back into the case.
+6. **Agent runner** ([ADR 0010](decisions/0010-agent-runner-and-run-tokens.md)). Trimtab starts agents itself: Claude Code headless per role, with role instructions from the repository (`agents/roles/*.md`), the role's tools and permissions, and a token valid only for that run. The implementer gets its own git worktree of the demo repository. Every run is recorded on the case with its prompt, outcome and cost.
+7. **Pipeline engine** ([ADR 0012](decisions/0012-pipelines-as-event-rules.md)). `pipelines/customer-request.yaml` maps case events to agent runs: new mail → intake; ticket created → clarifier; customer reply → clarifier; spec approved → implementer; PR opened → reviewer; PR merged → intake (report back). The console shows each case's stage and lets an approver pause a case's pipeline.
+8. **End to end.** Demo app, real mailbox, a script that resets the demo, a recorded run meeting the done criterion, and a guide to reproduce it.
 
 ## Phase 3 – Damage control
 - Compensations for all T1 actions and rollback per case.
