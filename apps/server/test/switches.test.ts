@@ -9,7 +9,7 @@ import type { IncomingMessage } from '@trimtab/db';
 import { parsePipeline } from '@trimtab/pipeline';
 import { createServices, DEFAULT_RUNNER_OPTIONS, type Services } from '../src/services/index.ts';
 import { apiClient, TEST_SETUP, useTestApp } from './helpers.ts';
-import { gate, ScriptedLauncher, testRole } from './scripted-launcher.ts';
+import { gate, ScriptedLauncher, testRole, untilStopped } from './scripted-launcher.ts';
 
 const context = useTestApp();
 const api = apiClient(context);
@@ -28,7 +28,7 @@ function holdRuns(): void {
   const hold = gate();
   releases.push(hold.open);
   launcher.script = async (spec) => {
-    await Promise.race([hold.opened, new Promise((resolve) => spec.signal.addEventListener('abort', resolve))]);
+    await Promise.race([hold.opened, untilStopped(spec.signal)]);
     return { ok: !spec.signal.aborted, result: 'Done.' };
   };
 }

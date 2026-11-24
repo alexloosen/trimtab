@@ -234,6 +234,8 @@ export class AgentRunService {
       const role = this.#options.roles.get(run.agentId);
       if (!role) throw new Error(`Role ${run.agentId} is no longer defined`);
       await this.#prepare(run, workDir);
+      // Stopped while it was being prepared (a kill switch, a person): the agent never starts.
+      if (controller.signal.aborted) throw new Error('Stopped before the agent started');
       launched = await launcher.launch({
         runId: run.id,
         role,

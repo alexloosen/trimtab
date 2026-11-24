@@ -13,7 +13,7 @@ import { agentEnvironment, ClaudeCodeLauncher, claudeArguments } from '../src/ru
 import { loadRoles, parseRole } from '../src/runner/roles.ts';
 import { createServices, DEFAULT_RUNNER_OPTIONS, type RunnerOptions } from '../src/services/index.ts';
 import { apiClient, TEST_SETUP, useTestApp } from './helpers.ts';
-import { gate, testRole as role, ScriptedLauncher } from './scripted-launcher.ts';
+import { gate, testRole as role, ScriptedLauncher, untilStopped } from './scripted-launcher.ts';
 
 const runsDir = mkdtempSync(join(tmpdir(), 'trimtab-runs-'));
 after(() => rmSync(runsDir, { recursive: true, force: true }));
@@ -155,7 +155,7 @@ test('cancelling stops the agent, records who did it, and ends the token', async
   launcher.script = async (spec) => {
     token = spec.token;
     started.open();
-    await new Promise((resolve) => spec.signal.addEventListener('abort', resolve));
+    await untilStopped(spec.signal);
     return { ok: false, error: 'killed' };
   };
   const run = (await startRun()).json<AgentRun>();
@@ -172,7 +172,7 @@ test('cancelling stops the agent, records who did it, and ends the token', async
 test('a run past its time limit is stopped and recorded as timed out', async () => {
   const slow = new ScriptedLauncher();
   slow.script = async (spec) => {
-    await new Promise((resolve) => spec.signal.addEventListener('abort', resolve));
+    await untilStopped(spec.signal);
     return { ok: false };
   };
   const services = createServices(context.pool, context.policy, { runner: { ...RUNNER, launcher: slow, timeoutMinutes: 0.002 } });

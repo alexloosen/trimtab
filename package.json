@@ -27,7 +27,7 @@
     "trimtab": "node --env-file-if-exists=.env apps/server/src/cli.ts",
     "typecheck": "tsc -p tsconfig.json && tsc -p apps/console/tsconfig.json",
     "lint": "eslint .",
-    "test": "node --test --test-concurrency=1 \"packages/*/test/**/*.test.ts\" \"apps/server/test/**/*.test.ts\"",
+    "test": "node --test --test-concurrency=1 --test-timeout=60000 \"packages/*/test/**/*.test.ts\" \"apps/server/test/**/*.test.ts\"",
     "check": "npm run lint && npm run typecheck && npm test"
   },
   "devDependencies": {
