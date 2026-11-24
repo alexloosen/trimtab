@@ -186,11 +186,12 @@ export class AgentRunService {
       if (!run) return;
       const controller = new AbortController();
       this.#active.set(run.id, controller);
-      const execution = this.#execute(launcher, run, token, controller, timeoutMs).finally(() => {
-        this.#active.delete(run.id);
-        this.#inFlight.delete(execution);
-        void this.#pump().catch(this.#options.onError);
-      });
+      // Starting the next queued run belongs to this one's work, so settled() also waits for it.
+      const execution: Promise<void> = this.#execute(launcher, run, token, controller, timeoutMs)
+        .finally(() => this.#active.delete(run.id))
+        .then(() => this.#pump())
+        .catch(this.#options.onError)
+        .finally(() => this.#inFlight.delete(execution));
       this.#inFlight.add(execution);
     }
   }
