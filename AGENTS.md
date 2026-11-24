@@ -16,6 +16,7 @@ The project may become a professional product. The repository should look like o
 - **Clear layers.** Dependencies point one way:
   - `packages/core`: domain types and pure logic, no I/O.
   - `packages/policy`: pure policy parsing and evaluation.
+  - `packages/connectors`: the connector interface, the catalog of action types with their schemas, and the connectors. A connector knows one external system and nothing about the database or the policy.
   - `packages/db`: persistence. SQL lives here and nowhere else.
   - services (`apps/server/src/services`, use cases such as "propose an action"): orchestrate core, policy and db.
   - adapters (`apps/server/src/routes`, CLI, MCP, `apps/console`): translate between the outside world and the services. No business rules here.

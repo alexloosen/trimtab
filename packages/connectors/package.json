@@ -1,0 +1,13 @@
+{
+  "name": "@trimtab/connectors",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@trimtab/core": "*",
+    "ajv": "^8.20.0"
+  }
+}

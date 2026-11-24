@@ -14,6 +14,7 @@ import { CasesView } from './views/CasesView.tsx';
 import { CaseView } from './views/CaseView.tsx';
 import { InboxView } from './views/InboxView.tsx';
 import { LoginView } from './views/LoginView.tsx';
+import { OutboxView } from './views/OutboxView.tsx';
 import { PolicyView } from './views/PolicyView.tsx';
 import { UsersView } from './views/UsersView.tsx';
 
@@ -25,6 +26,8 @@ function Page({ route, user }: { route: Route; user: User }) {
       return <CasesView />;
     case 'case':
       return <CaseView id={route.id} />;
+    case 'outbox':
+      return <OutboxView />;
     case 'agents':
       return <AgentsView />;
     case 'users':

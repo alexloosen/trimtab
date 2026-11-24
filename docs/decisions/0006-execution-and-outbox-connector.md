@@ -1,6 +1,6 @@
 # 0006. Executor with connectors; a simulated outbox comes first
 
-Status: Proposed
+Status: Accepted (implemented in phase 1b, work package 4)
 Date: 2026-11-24
 
 ## Context

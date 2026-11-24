@@ -16,6 +16,15 @@ export function describeEntry(entry: AuditEntry, actions: Map<string, Action>): 
       return `approved ${type}`;
     case 'action.rejected':
       return `rejected ${type}`;
+    case 'action.executing':
+      return entry.payload.retry === true ? `retried ${type} (attempt ${String(entry.payload.attempt)})` : `started ${type}`;
+    case 'action.executed': {
+      const result = entry.payload.result as { outbox?: unknown; note?: unknown } | null;
+      const what = typeof result?.outbox === 'string' ? result.outbox : typeof result?.note === 'string' ? result.note : 'done';
+      return `executed ${type}: ${what}`;
+    }
+    case 'action.failed':
+      return `could not execute ${type}: ${String(entry.payload.error)}`;
     case 'agent.registered':
       return `registered agent ${entry.subject.id}`;
     case 'agent.paused':

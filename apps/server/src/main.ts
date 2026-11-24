@@ -11,6 +11,7 @@ const app = buildApp({
   secureCookies: config.secureCookies,
   sessionHours: config.sessionHours,
   consoleDir: config.consoleDir,
+  runExecutor: true,
   logger: true,
 });
 

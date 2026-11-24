@@ -1,4 +1,4 @@
-import type { Action, ActionStatus, Agent, AuditEntry, Case, CaseSummary, Role, User, UserStatus } from '@trimtab/core';
+import type { Action, ActionStatus, Agent, AuditEntry, Case, CaseSummary, OutboxEntry, Role, User, UserStatus } from '@trimtab/core';
 import type { Policy } from '@trimtab/policy';
 
 export class ApiError extends Error {
@@ -69,6 +69,7 @@ export const api = {
   rotateAgentToken: (id: string) => request<{ agent: Agent; token: string }>('POST', `/agents/${id}/rotate`),
 
   policy: () => request<Policy>('GET', '/policy'),
+  outbox: () => request<OutboxEntry[]>('GET', '/outbox'),
   cases: () => request<CaseSummary[]>('GET', '/cases'),
   case: (id: string) => request<Case>('GET', `/cases/${id}`),
   caseActions: (id: string) => request<Action[]>('GET', `/cases/${id}/actions`),

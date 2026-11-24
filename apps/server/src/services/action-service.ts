@@ -1,4 +1,5 @@
 import type { Action, Actor } from '@trimtab/core';
+import type { ConnectorCatalog } from '@trimtab/connectors';
 import { decideAction, getAction, listActions, proposeAction, type ActionQuery, type Pool, type ProposeActionInput } from '@trimtab/db';
 import { evaluate, type Policy } from '@trimtab/policy';
 
@@ -12,30 +13,47 @@ export interface DecideActionCommand {
 
 /**
  * Use cases around actions. Every way an action can enter the system (REST, MCP, CLI, demo)
- * goes through propose(), so the policy is applied the same way everywhere.
+ * goes through propose(), so the catalog and the policy apply the same way everywhere.
  */
 export class ActionService {
   readonly #pool: Pool;
   readonly #policy: Policy;
+  readonly #catalog: ConnectorCatalog;
+  readonly #onApproved: () => void;
 
-  constructor(pool: Pool, policy: Policy) {
+  /** `onApproved` runs after an action becomes approved, by the policy or a human (it kicks the executor). */
+  constructor(pool: Pool, policy: Policy, catalog: ConnectorCatalog, onApproved: () => void = () => {}) {
     this.#pool = pool;
     this.#policy = policy;
+    this.#catalog = catalog;
+    this.#onApproved = onApproved;
   }
 
   get policy(): Policy {
     return this.#policy;
   }
 
-  /** Records the proposal and the policy's decision on it. Nothing is executed. */
-  propose(command: ProposeActionCommand): Promise<Action> {
-    return proposeAction(this.#pool, command, evaluate(this.#policy, command));
+  get catalog(): ConnectorCatalog {
+    return this.#catalog;
+  }
+
+  /**
+   * Checks the proposal against the catalog (ValidationError if no connector handles it in this
+   * shape), then records it with the policy's decision.
+   */
+  async propose(command: ProposeActionCommand): Promise<Action> {
+    this.#catalog.validate(command);
+    const action = await proposeAction(this.#pool, command, evaluate(this.#policy, command));
+    if (action.status === 'approved') this.#onApproved();
+    return action;
   }
 
   /** A human approves or rejects a queued action. Throws ConflictError if it isn't queued. */
-  decide(id: string, command: DecideActionCommand): Promise<Action> {
+  async decide(id: string, command: DecideActionCommand): Promise<Action> {
     const comment = command.comment?.trim() || null;
-    return decideAction(this.#pool, id, { approve: command.approve, by: command.by, comment });
+    const action = await decideAction(this.#pool, id, { approve: command.approve, by: command.by, comment });
+    if (action.status === 'approved') this.#onApproved();
+    return action;
   }
 
   get(id: string): Promise<Action> {

@@ -754,8 +754,46 @@ a:focus-visible {
   background: color-mix(in srgb, var(--danger) 10%, transparent);
 }
 
-.decided {
+.decided,
+.execution {
   margin: 0;
+}
+
+.execution.done {
+  color: var(--ok);
+}
+
+.execution.failed {
+  color: var(--danger);
+}
+
+.outbox-entry {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 18px;
+}
+
+details > summary {
+  cursor: pointer;
+}
+
+details[open] > summary {
+  margin-bottom: 8px;
+}
+
+.status-executing {
+  color: var(--t1);
+  border-color: color-mix(in srgb, var(--t1) 40%, transparent);
+  background: color-mix(in srgb, var(--t1) 10%, transparent);
+}
+
+.event-action-executed .timeline-dot {
+  background: var(--ok);
+}
+
+.event-action-failed .timeline-dot {
+  background: var(--danger);
 }
 
 .hint {

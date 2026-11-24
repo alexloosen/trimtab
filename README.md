@@ -8,7 +8,7 @@ Orchestration and governance for AI agents: agents act only through a gateway th
 - [Decisions](docs/decisions/README.md): architecture decision records
 - [Contributing](AGENTS.md): code quality, testing and governance rules for humans and AI agents
 
-Status: **phase 1b in progress**. Registered agents propose actions through the API with their own tokens, a YAML policy rates each one and decides whether it runs on its own, waits for a human or is rejected, and a web console lets a human work through the queue. People log in with a role (auditor, approver, admin). Everything lands in a hash-chained audit log. Approved actions are not executed yet.
+Status: **phase 1b in progress**. Registered agents propose actions through the API with their own tokens, a YAML policy rates each one and decides whether it runs on its own, waits for a human or is rejected, and a web console lets a human work through the queue. People log in with a role (auditor, approver, admin). An executor carries out approved actions through connectors; for now one simulated connector records in an outbox what would have happened. Everything lands in a hash-chained audit log.
 
 ## Requirements
 
@@ -80,6 +80,10 @@ Invoke-RestMethod -Method Post -Uri http://127.0.0.1:4100/api/actions -Headers $
 
 A paused agent's token is refused (`403`) until it is resumed; an unknown or rotated token gets `401`.
 
+## Execution
+
+Every proposal is first checked against the connector catalog ([`packages/connectors`](packages/connectors/src/outbox-connector.ts)): its type must exist and its target and payload must match that type's schema, otherwise it is refused with a `400` naming every problem. Then the policy decides. Approved actions, whether approved by the policy or by a person, are carried out by the executor in the server process: `approved → executing → executed` or `failed`, each step in the audit log. The only connector so far is a simulation that records the effect in the **Outbox** page instead of sending mail or pushing code. Real connectors follow in phase 2.
+
 ## People and roles
 
 | Role | May |
@@ -113,6 +117,8 @@ All routes are under `/api`. Agents authenticate with `Authorization: Bearer <to
 | `GET` · `POST` | `/users` | admin | List users; create one (`id`, `displayName`, `role`), its password returned once |
 | `PATCH` | `/users/:id` | admin | Change `role` or `status` |
 | `POST` | `/users/:id/reset-password` | admin | New random password, returned once |
+| `GET` | `/catalog` | auditor | The action types that can be executed, with their target and payload schemas |
+| `GET` | `/outbox` | auditor | What the simulated connector has done, newest first |
 | `GET` | `/policy` | auditor | The active policy |
 
 ## Layout
@@ -123,6 +129,7 @@ apps/console        Web console (React + Vite)
 packages/core       Domain model, canonical JSON, hash chain, status transitions (no I/O)
 packages/db         Postgres: migrations, audit store, cases and actions
 packages/policy     Policy parser and evaluator
+packages/connectors Connector interface, action type catalog with schemas, simulated outbox connector
 policies/           Policy files
 db/init             Init scripts for the Postgres container
 ```

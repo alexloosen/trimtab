@@ -54,21 +54,21 @@ Existing parts are marked with ✅.
 apps/console     ✅ Web console
   src/lib            data loading, refresh, hash routing
   src/components     shell, action card, timeline, badges, value renderers
-  src/views          one file per page: inbox, cases, case, audit, policy
+  src/views          one file per page: inbox, cases, case, outbox, agents, users, account, audit, policy, login
 apps/server      ✅ Server process and CLI
-  src/services       use cases: CaseService, ActionService, AuditService
-  src/routes         REST adapter: one Fastify plugin per area, shared schemas, error mapping
+  src/services       use cases: actions, cases, agents, users, auth, execution, audit; secrets (tokens, passwords)
+  src/routes         REST adapter: one Fastify plugin per area, caller identification and guards, error mapping
   src/app.ts         wires services to the adapters
-packages/core    ✅ Domain model: Action, Case, Audit, risk tiers (pure)
-packages/db      ✅ Postgres: migrations, audit store, cases and actions (all SQL)
+packages/core    ✅ Domain model: actions, cases, agents, users, roles, audit chain, errors (pure)
+packages/db      ✅ Postgres: migrations and one store per area (all SQL)
 packages/policy  ✅ Policy parser and evaluator (pure); later capabilities and budgets
-packages/connectors mail, github, gitlab, jira, clickup, n8n
+packages/connectors ✅ Connector interface, catalog with schemas, simulated outbox; later mail, github, gitlab, jira, n8n
 packages/runner     Agent runner (Agent SDK, Claude Code headless)
 pipelines/          Pipeline definitions (e.g. customer-request.yaml)
 policies/        ✅ Policy files
 ```
 
-A request flows in one direction: route (validates input, determines the actor) → service (applies the policy, orchestrates) → store (SQL and the audit entry, in one transaction). The MCP server (phase 1b) is another adapter next to the routes, in `apps/server/src/mcp`, calling the same services.
+A request flows in one direction: route (validates input, determines the actor) → service (checks the catalog, applies the policy, orchestrates) → store (SQL and the audit entry, in one transaction). Approved actions are picked up by the executor, which calls the connector the catalog names and records the result the same way. The MCP server (phase 1b) is another adapter next to the routes, in `apps/server/src/mcp`, calling the same services.
 
 ## Open design decisions
 

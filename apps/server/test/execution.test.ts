@@ -1,0 +1,145 @@
+import assert from 'node:assert/strict';
+import { beforeEach, test } from 'node:test';
+import type { Action, OutboxEntry } from '@trimtab/core';
+import { ConnectorCatalog, OutboxConnector, type ActionTypeSpec, type Connector } from '@trimtab/connectors';
+import { createServices } from '../src/services/index.ts';
+import { apiClient, useTestApp } from './helpers.ts';
+
+const context = useTestApp();
+const api = apiClient(context);
+let token: string;
+
+beforeEach(async () => {
+  token = await api.registerAgent('clarifier');
+});
+
+async function getAction(id: string): Promise<Action> {
+  return (await api.inject({ method: 'GET', url: `/api/actions/${id}` }, 'auditor')).json<Action>();
+}
+
+async function executionEvents(actionId: string) {
+  return (await api.auditEntries())
+    .filter((e) => e.subject.id === actionId && e.eventType.startsWith('action.'))
+    .map((e) => [e.eventType, `${e.actor.type}:${e.actor.id}`]);
+}
+
+test('an approved T2 action is executed only after approval, and its effect lands in the outbox', async () => {
+  const opened = await api.openCase();
+  const action = await api.propose(token, opened.id);
+  assert.equal(await context.services.execution.drain(), 0, 'queued actions are not executed');
+
+  await api.inject({ method: 'POST', url: `/api/actions/${action.id}/approve`, payload: {} }, 'approver');
+  assert.equal(await context.services.execution.drain(), 1);
+
+  const executed = await getAction(action.id);
+  assert.equal(executed.status, 'executed');
+  assert.equal(executed.execution?.attempts, 1);
+  assert.deepEqual(executed.execution?.result, { simulated: true, outbox: 'Mail to customer@example.com: A question about your request' });
+
+  const outbox = (await api.inject({ method: 'GET', url: '/api/outbox' }, 'auditor')).json<OutboxEntry[]>();
+  assert.deepEqual(
+    outbox.map((e) => [e.actionId, e.type, e.connector, e.summary]),
+    [[action.id, 'mail.send', 'outbox', 'Mail to customer@example.com: A question about your request']],
+  );
+
+  assert.deepEqual(await executionEvents(action.id), [
+    ['action.proposed', 'agent:clarifier'],
+    ['action.evaluated', 'system:policy-engine'],
+    ['action.approved', 'human:approver'],
+    ['action.executing', 'system:executor'],
+    ['action.executed', 'system:executor'],
+  ]);
+  assert.equal((await api.verify()).ok, true);
+});
+
+test('actions the policy approves on its own are executed without a human; rejected ones never', async () => {
+  const opened = await api.openCase();
+  const read = await api.propose(token, opened.id, { type: 'mail.read' });
+  const ticket = await api.propose(token, opened.id, { type: 'ticket.create' });
+  const payment = await api.propose(token, opened.id, { type: 'payment.card.charge' });
+
+  assert.equal(await context.services.execution.drain(), 2);
+  assert.deepEqual((await getAction(read.id)).execution?.result, { simulated: true, note: 'Read-only: nothing changed.' });
+  assert.equal((await getAction(ticket.id)).status, 'executed');
+  assert.equal((await getAction(payment.id)).status, 'rejected');
+
+  const outbox = (await api.inject({ method: 'GET', url: '/api/outbox' }, 'auditor')).json<OutboxEntry[]>();
+  assert.deepEqual(outbox.map((e) => e.type), ['ticket.create'], 'reads leave no trace in the outbox');
+});
+
+test('a connector failure marks the action failed with the reason', async () => {
+  const failing: Connector = {
+    id: 'broken',
+    actionTypes: [{ type: 'mail.send', description: 'Always fails', target: { type: 'object' }, payload: { type: 'object' } } satisfies ActionTypeSpec],
+    execute: async () => {
+      throw new Error('SMTP server unreachable');
+    },
+  };
+  const services = createServices(context.pool, context.policy, { catalog: new ConnectorCatalog([failing]) });
+  const opened = await api.openCase();
+  const action = await api.propose(token, opened.id);
+  await api.inject({ method: 'POST', url: `/api/actions/${action.id}/approve`, payload: {} }, 'approver');
+
+  const failed = await services.execution.runOnce();
+  assert.equal(failed?.status, 'failed');
+  assert.equal(failed?.execution?.error, 'SMTP server unreachable');
+  const entry = (await api.auditEntries()).at(-1);
+  assert.deepEqual([entry?.eventType, entry?.payload], ['action.failed', { error: 'SMTP server unreachable' }]);
+});
+
+test('an execution interrupted by a crash is retried, without recording the effect twice', async () => {
+  const opened = await api.openCase();
+  const action = await api.propose(token, opened.id);
+  await api.inject({ method: 'POST', url: `/api/actions/${action.id}/approve`, payload: {} }, 'approver');
+  await context.services.execution.drain();
+
+  // Simulate a crash after the effect but before "executed" was recorded.
+  await context.pool.query(
+    `UPDATE actions SET status = 'executing', execution_started_at = now() - interval '1 hour', execution_finished_at = NULL WHERE id = $1`,
+    [action.id],
+  );
+  assert.equal(await context.services.execution.drain(), 1);
+  const retried = await getAction(action.id);
+  assert.deepEqual([retried.status, retried.execution?.attempts], ['executed', 2]);
+  const outbox = (await api.inject({ method: 'GET', url: '/api/outbox' }, 'auditor')).json<OutboxEntry[]>();
+  assert.equal(outbox.length, 1);
+  const retry = (await api.auditEntries()).filter((e) => e.eventType === 'action.executing').at(-1);
+  assert.deepEqual(retry?.payload, { attempt: 2, retry: true });
+});
+
+test('an execution in progress is not picked up a second time', async () => {
+  const opened = await api.openCase();
+  const action = await api.propose(token, opened.id);
+  await api.inject({ method: 'POST', url: `/api/actions/${action.id}/approve`, payload: {} }, 'approver');
+  await context.pool.query(`UPDATE actions SET status = 'executing', execution_started_at = now() WHERE id = $1`, [action.id]);
+  assert.equal(await context.services.execution.runOnce(), null);
+});
+
+test('parallel executors never execute the same action twice', async () => {
+  const opened = await api.openCase();
+  for (let i = 0; i < 10; i += 1) await api.propose(token, opened.id, { type: 'ticket.create', payload: { title: `Ticket ${i}` } });
+  const second = createServices(context.pool, context.policy);
+  const [a, b] = await Promise.all([context.services.execution.drain(), second.execution.drain()]);
+  assert.equal(a + b, 10);
+  const outbox = (await api.inject({ method: 'GET', url: '/api/outbox' }, 'auditor')).json<OutboxEntry[]>();
+  assert.equal(outbox.length, 10);
+  assert.equal((await api.verify()).ok, true);
+});
+
+test('proposals are checked against the catalog before the policy sees them', async () => {
+  const opened = await api.openCase();
+  const before = (await api.auditEntries()).length;
+  const unknown = await api.proposeRaw(token, api.actionBody(opened.id, { type: 'mail.fax' }));
+  assert.equal(unknown.statusCode, 400);
+  assert.match(unknown.json<{ error: string }>().error, /Unknown action type mail\.fax/);
+  const malformed = await api.proposeRaw(token, api.actionBody(opened.id, { target: { to: 'not-an-address' } }));
+  assert.equal(malformed.statusCode, 400);
+  assert.match(malformed.json<{ error: string }>().error, /target\.to must match pattern/);
+  assert.equal((await api.auditEntries()).length, before, 'refused proposals leave no trace');
+});
+
+test('the catalog is readable for everyone logged in', async () => {
+  const specs = (await api.inject({ method: 'GET', url: '/api/catalog' }, 'auditor')).json<ActionTypeSpec[]>();
+  assert.deepEqual(specs.map((s) => s.type), new OutboxConnector().actionTypes.map((s) => s.type).sort());
+  assert.equal((await api.inject({ method: 'GET', url: '/api/catalog' }, 'anonymous')).statusCode, 401);
+});

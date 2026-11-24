@@ -50,6 +50,7 @@ export function Shell({ route, version, queuedCount, children }: ShellProps) {
         <nav className="nav">
           <NavLink href="#/" label="Inbox" active={route.name === 'inbox'} count={queuedCount} />
           <NavLink href="#/cases" label="Cases" active={route.name === 'cases' || route.name === 'case'} />
+          <NavLink href="#/outbox" label="Outbox" active={route.name === 'outbox'} />
           <NavLink href="#/agents" label="Agents" active={route.name === 'agents'} />
           {can(user, 'admin') && <NavLink href="#/users" label="Users" active={route.name === 'users'} />}
           <NavLink href="#/audit" label="Audit log" active={route.name === 'audit'} />

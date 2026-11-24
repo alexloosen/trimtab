@@ -8,13 +8,13 @@ import {
   type Action,
   type ActionStatus,
   type Actor,
-  type ActorType,
   type Case,
   type CaseStatus,
   type CaseSummary,
   type JsonObject,
   type RiskTier,
 } from '@trimtab/core';
+import { toAction, type ActionRow } from './action-row.ts';
 import { appendAudit } from './audit-store.ts';
 import { withTransaction, type Pool } from './pool.ts';
 
@@ -28,54 +28,6 @@ interface CaseRow {
 
 function toCase(row: CaseRow): Case {
   return { id: row.id, title: row.title, source: row.source, status: row.status, createdAt: row.created_at.toISOString() };
-}
-
-interface ActionRow {
-  id: string;
-  case_id: string;
-  agent_id: string;
-  type: string;
-  target: JsonObject;
-  payload: JsonObject;
-  reason: string;
-  compensation: JsonObject | null;
-  risk_tier: RiskTier | null;
-  risk_reason: string | null;
-  status: ActionStatus;
-  policy_version: string | null;
-  decided_by_type: ActorType | null;
-  decided_by_id: string | null;
-  decided_at: Date | null;
-  decision_comment: string | null;
-  created_at: Date;
-  updated_at: Date;
-}
-
-function toAction(row: ActionRow): Action {
-  return {
-    id: row.id,
-    caseId: row.case_id,
-    agentId: row.agent_id,
-    type: row.type,
-    target: row.target,
-    payload: row.payload,
-    reason: row.reason,
-    compensation: row.compensation,
-    riskTier: row.risk_tier,
-    riskReason: row.risk_reason,
-    status: row.status,
-    policyVersion: row.policy_version,
-    decision:
-      row.decided_by_type && row.decided_by_id && row.decided_at
-        ? {
-            by: { type: row.decided_by_type, id: row.decided_by_id },
-            at: row.decided_at.toISOString(),
-            comment: row.decision_comment,
-          }
-        : null,
-    createdAt: row.created_at.toISOString(),
-    updatedAt: row.updated_at.toISOString(),
-  };
 }
 
 export interface OpenCaseInput {

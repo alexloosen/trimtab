@@ -152,11 +152,40 @@ export function ActionCard({ action, caseTitle }: { action: Action; caseTitle?: 
       ) : (
         action.decision && (
           <p className="decided muted small">
-            {action.status} by <ActorName actor={action.decision.by} /> <Time iso={action.decision.at} />
+            {action.status === 'rejected' ? 'Rejected' : 'Approved'} by{' '}
+            <ActorName actor={action.decision.by} /> <Time iso={action.decision.at} />
             {action.decision.comment && <> — “{action.decision.comment}”</>}
           </p>
         )
       )}
+      <ExecutionNote action={action} />
     </article>
+  );
+}
+
+/** What happened after approval: running, done (with the connector's result) or failed (with the reason). */
+function ExecutionNote({ action }: { action: Action }) {
+  const execution = action.execution;
+  if (action.status === 'approved') return <p className="execution muted small">Approved; waiting for the executor.</p>;
+  if (!execution) return null;
+  if (action.status === 'executing') return <p className="execution muted small">Executing since <Time iso={execution.startedAt} />…</p>;
+  if (action.status === 'failed') {
+    return (
+      <p className="execution failed small">
+        Failed: {execution.error}
+      </p>
+    );
+  }
+  const outbox = typeof execution.result?.outbox === 'string' ? execution.result.outbox : null;
+  return (
+    <p className="execution done small">
+      Executed {execution.finishedAt && <Time iso={execution.finishedAt} />}
+      {outbox && (
+        <>
+          : <a href="#/outbox">{outbox}</a>
+        </>
+      )}
+      {execution.attempts > 1 && <span className="muted"> (after {execution.attempts} attempts)</span>}
+    </p>
   );
 }

@@ -106,9 +106,35 @@ export interface Action {
   policyVersion: string | null;
   /** Who approved or rejected it: the policy engine for automatic decisions, a human for queued ones. */
   decision: ActionDecision | null;
+  /** Set once the executor has picked it up. */
+  execution: ActionExecution | null;
   createdAt: string;
   updatedAt: string;
 }
+
+export interface ActionExecution {
+  startedAt: string;
+  finishedAt: string | null;
+  /** More than 1 when an execution was interrupted and retried. */
+  attempts: number;
+  result: JsonObject | null;
+  error: string | null;
+}
+
+/** One effect recorded by the simulated outbox connector. */
+export interface OutboxEntry {
+  actionId: string;
+  caseId: string;
+  connector: string;
+  type: string;
+  target: JsonObject;
+  payload: JsonObject;
+  summary: string;
+  recordedAt: string;
+}
+
+/** The actor recorded for execution steps. */
+export const EXECUTOR: Actor = { type: 'system', id: 'executor' };
 
 export interface ActionDecision {
   by: Actor;

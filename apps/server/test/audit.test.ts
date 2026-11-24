@@ -65,7 +65,7 @@ test('parallel proposals still form one unbroken chain', async () => {
   const before = (await api.auditEntries()).length;
   const count = 25;
   const responses = await Promise.all(
-    Array.from({ length: count }, (_, i) => api.proposeRaw(token, api.actionBody(opened.id, { payload: { n: i } }))),
+    Array.from({ length: count }, (_, i) => api.proposeRaw(token, api.actionBody(opened.id, { payload: { subject: `Question ${i}`, body: 'Parallel proposal' } }))),
   );
   assert.ok(responses.every((res) => res.statusCode === 201));
 

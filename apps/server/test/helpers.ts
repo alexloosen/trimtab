@@ -1,6 +1,6 @@
 ﻿import assert from 'node:assert/strict';
 import { after, before, beforeEach } from 'node:test';
-import type { Action, Actor, AuditEntry, Case, Role } from '@trimtab/core';
+import type { Action, Actor, AuditEntry, Case, JsonObject, Role } from '@trimtab/core';
 import { createPool, createUser, migrate, recordLoginSuccess, type Pool } from '@trimtab/db';
 import { resetDatabase, testDatabaseUrl } from '@trimtab/db/testing';
 import type { Policy } from '@trimtab/policy';
@@ -17,6 +17,20 @@ process.env.TRIMTAB_PASSWORD_HASH_COST = '14';
 export const TEST_SETUP: Actor = { type: 'system', id: 'test-setup' };
 /** The password of every user the helpers create. */
 export const TEST_PASSWORD = 'correct horse battery staple';
+
+/** Target and payload that the default catalog accepts, per action type used in the tests. */
+export const SAMPLES: Record<string, { target: JsonObject; payload: JsonObject }> = {
+  'mail.read': { target: { mailbox: 'support', messageId: '<1@example.com>' }, payload: {} },
+  'mail.send': {
+    target: { to: 'customer@example.com' },
+    payload: { subject: 'A question about your request', body: 'Which columns do you need?' },
+  },
+  'ticket.create': { target: { board: 'fitness-app' }, payload: { title: 'Export workouts as CSV' } },
+  'ticket.comment': { target: { board: 'fitness-app', ticket: 'FIT-1' }, payload: { body: 'Spec attached.' } },
+  'pr.merge': { target: { repo: 'fitness-app', pr: 17 }, payload: { method: 'squash' } },
+  'payment.card.charge': { target: { provider: 'stripe' }, payload: { amountEur: 49 } },
+  'crm.contact.update': { target: { contact: 'customer@example.com' }, payload: { plan: 'premium' } },
+};
 
 /** One logged-in user per role, created before every test. Their ids equal their roles. */
 export type Who = Role | 'anonymous';
@@ -94,12 +108,14 @@ export function apiClient(context: TestContext) {
       return res.json<Case>();
     },
 
+    /** A valid proposal; overriding `type` picks a matching sample target and payload. */
     actionBody(caseId: string, overrides: Record<string, unknown> = {}) {
+      const type = typeof overrides.type === 'string' ? overrides.type : 'mail.send';
+      const sample = SAMPLES[type] ?? SAMPLES['mail.send']!;
       return {
         caseId,
-        type: 'mail.send',
-        target: { to: 'customer@example.com' },
-        payload: { subject: 'A question about your request', body: 'Which columns do you need?' },
+        type,
+        ...sample,
         reason: 'The request does not say which data should be exported.',
         compensation: null,
         ...overrides,
