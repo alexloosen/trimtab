@@ -767,6 +767,33 @@ a:focus-visible {
   color: var(--danger);
 }
 
+.message {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 16px;
+}
+
+.message-out {
+  border-left: 3px solid var(--accent);
+}
+
+.message-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+
+.message-subject {
+  margin: 0;
+  font-weight: 600;
+}
+
+.message .mail-body {
+  padding: 0;
+}
+
 .outbox-entry {
   display: flex;
   flex-direction: column;

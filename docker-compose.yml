@@ -18,5 +18,24 @@ services:
       timeout: 3s
       retries: 30
 
+  # A local mail server (SMTP 3025, IMAP 3143) for development and tests, so nothing touches a real
+  # mailbox. The mailbox support@trimtab.test logs in as "support" with the password "support".
+  # Mail lives in memory: it is gone after a restart.
+  mail:
+    image: greenmail/standalone:2.1.14
+    environment:
+      GREENMAIL_OPTS: >-
+        -Dgreenmail.setup.test.smtp -Dgreenmail.setup.test.imap -Dgreenmail.hostname=0.0.0.0
+        -Dgreenmail.users=support:support@trimtab.test -Dgreenmail.verbose=false
+    ports:
+      - "127.0.0.1:3025:3025"
+      - "127.0.0.1:3143:3143"
+    healthcheck:
+      # The image has no nc or curl; bash can open the IMAP port itself.
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/3143"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
 volumes:
   pgdata:

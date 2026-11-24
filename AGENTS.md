@@ -74,6 +74,6 @@ Treat the repository as public, even while it is private. Business strategy, cus
 ## Project specifics
 
 - Node.js runs TypeScript directly (type stripping): use erasable syntax only (no `enum`, no parameter properties, no `namespace`) and import local files with the `.ts` extension.
-- The console (`apps/console`) may import only types from `@trimtab/core` and `@trimtab/policy` (`import type`): their runtime code uses `node:crypto` and must not end up in the browser bundle.
+- The console (`apps/console`) imports runtime code from `@trimtab/core/domain` (pure domain logic, browser-safe) and only types from `@trimtab/core` and `@trimtab/policy`, whose entry points use `node:crypto`. ESLint enforces this; keep `packages/core/src/domain.ts` free of Node imports.
 - API routes live under `/api`; the console's dev server proxies them.
 - Integration tests reset the `trimtab_test` database; never point `DATABASE_URL_TEST` at real data (the reset refuses databases whose name doesn't end in `_test`).

@@ -12,5 +12,17 @@ export default defineConfig(
     files: ['apps/console/src/**/*.{ts,tsx}'],
     extends: [reactHooks.configs.flat.recommended],
     languageOptions: { globals: globals.browser },
+    rules: {
+      // These packages' entry points pull in node:crypto, which the browser bundle can't contain.
+      '@typescript-eslint/no-restricted-imports': [
+        'error',
+        {
+          paths: [
+            { name: '@trimtab/core', message: 'Import values from @trimtab/core/domain; only types from @trimtab/core.', allowTypeImports: true },
+            { name: '@trimtab/policy', message: 'Only types from @trimtab/policy in the browser.', allowTypeImports: true },
+          ],
+        },
+      ],
+    },
   },
 );

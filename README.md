@@ -19,7 +19,7 @@ Status: **phase 1b done**. Registered agents propose actions with their own toke
 
 ```powershell
 npm install
-npm run db:up            # Postgres on 127.0.0.1:5432 (databases trimtab and trimtab_test)
+npm run services:up      # Postgres on :5432 (trimtab, trimtab_test) and a local test mail server (GreenMail)
 npm run db:migrate
 npm run trimtab -- user add jane --name "Jane Doe" --role admin   # prints a password once
 npm run demo:seed        # demo agents and three cases from the reference pipeline
@@ -27,6 +27,23 @@ npm run dev              # API on :4100, console on http://127.0.0.1:5173
 ```
 
 Log in to the console with the user id and the printed password, then change it under your name in the sidebar. Further people are added in the console under **Users**.
+
+### Inbound mail
+
+Trimtab can watch a mailbox: every new mail opens a case, and replies are filed into the case they answer (by their `In-Reply-To`/`References` headers, or `[TT-<number>]` in the subject). The case page shows the conversation, and agents read it with the `case_messages` tool. Message bodies are stored with the case, not in the audit log, which only keeps sender, subject and a hash ([ADR 0009](docs/decisions/0009-inbound-mail-and-conversations.md)).
+
+To try it locally against the GreenMail container, add to `.env`:
+
+```
+TRIMTAB_IMAP_HOST=127.0.0.1
+TRIMTAB_IMAP_PORT=3143
+TRIMTAB_IMAP_SECURE=false
+TRIMTAB_IMAP_USER=support
+TRIMTAB_IMAP_PASSWORD=support
+TRIMTAB_MAIL_POLL_SECONDS=10
+```
+
+Then send a mail to `support@trimtab.test` over GreenMail's SMTP port `127.0.0.1:3025` (any mail client or `Send-MailMessage`); within a poll interval it appears as a case. For a real mailbox, use its IMAP host with TLS (`TRIMTAB_IMAP_SECURE=true`, port 993) and an app password.
 
 On Windows, if PowerShell refuses to run `npm` ("running scripts is disabled"), use `npm.cmd` or allow local scripts with `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`.
 

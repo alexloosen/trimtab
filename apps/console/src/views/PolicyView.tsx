@@ -1,5 +1,4 @@
-// Only types from @trimtab/core: its runtime code uses node:crypto and must not end up in the browser bundle.
-import type { RiskTier } from '@trimtab/core';
+import { RISK_TIERS } from '@trimtab/core/domain';
 import type { Capability, Policy } from '@trimtab/policy';
 import { api } from '../api.ts';
 import { TierBadge } from '../components/badges.tsx';
@@ -7,7 +6,6 @@ import { ErrorNote, PageHeader } from '../components/page.tsx';
 import { useResource } from '../lib/resource.ts';
 
 const DECISION_LABELS = { allow: 'runs automatically', queue: 'waits for a human', deny: 'is rejected' } as const;
-const RISK_TIERS = ['T0', 'T1', 'T2', 'T3'] as const satisfies readonly RiskTier[];
 
 /** The active policy as a table a non-developer can read. */
 export function PolicyView() {

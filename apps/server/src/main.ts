@@ -14,6 +14,7 @@ const app = buildApp({
   consoleDir: config.consoleDir,
   anchors: new FileAnchorSink(config.anchorFile),
   anchorIntervalMs: config.anchorMinutes * 60_000,
+  mail: config.imap ? { imap: config.imap, pollMs: config.mailPollSeconds * 1000 } : undefined,
   runBackgroundJobs: true,
   logger: true,
 });
@@ -30,4 +31,5 @@ if (!['127.0.0.1', 'localhost', '::1'].includes(config.host) && !config.secureCo
   app.log.warn('Listening beyond localhost without TRIMTAB_SECURE_COOKIES=true: session cookies would travel unencrypted. Put the server behind HTTPS.');
 }
 app.log.info(`Policy ${policy.version}; audit anchors every ${config.anchorMinutes} min to ${config.anchorFile}`);
+app.log.info(config.imap ? `Inbound mail: ${config.imap.user}@${config.imap.host}, every ${config.mailPollSeconds} s` : 'Inbound mail is off (TRIMTAB_IMAP_HOST not set)');
 await app.listen({ host: config.host, port: config.port });

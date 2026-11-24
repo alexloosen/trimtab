@@ -59,6 +59,7 @@ apps/server      ✅ Server process and CLI
   src/services       use cases: actions, cases, agents, users, auth, execution, audit; secrets (tokens, passwords)
   src/routes         REST adapter: one Fastify plugin per area, caller identification and guards, error mapping
   src/mcp            MCP adapter for agents: tools generated from the catalog, served at /mcp
+  src/mail           Mail ingress: IMAP watcher and parsing; threads incoming mail into cases
   src/app.ts         wires services to the adapters
 packages/core    ✅ Domain model: actions, cases, agents, users, roles, audit chain, errors (pure)
 packages/db      ✅ Postgres: migrations and one store per area (all SQL)

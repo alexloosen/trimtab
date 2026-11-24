@@ -60,10 +60,36 @@ export type CaseStatus = (typeof CASE_STATUSES)[number];
 /** One run through a pipeline, e.g. one customer request. Actions, artifacts and approvals hang off it. */
 export interface Case {
   id: string;
+  /** Short, readable reference, used in mail subjects as `[TT-<number>]`. */
+  number: number;
   title: string;
   source: string | null;
   status: CaseStatus;
   createdAt: string;
+}
+
+/** `[TT-42]`: what mail subjects carry so a reply finds its case. */
+export function caseReference(number: number): string {
+  return `TT-${number}`;
+}
+
+export const MESSAGE_DIRECTIONS = ['in', 'out'] as const;
+export type MessageDirection = (typeof MESSAGE_DIRECTIONS)[number];
+
+/** One email of a case's conversation. */
+export interface Message {
+  id: string;
+  caseId: string;
+  direction: MessageDirection;
+  /** RFC 5322 Message-ID without angle brackets. */
+  messageId: string;
+  inReplyTo: string | null;
+  references: string[];
+  from: { address: string; name: string | null };
+  to: string[];
+  subject: string;
+  text: string;
+  sentAt: string;
 }
 
 export interface CaseSummary extends Case {

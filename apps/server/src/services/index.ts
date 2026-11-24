@@ -8,6 +8,7 @@ import { AuditService, DEFAULT_ANCHORING_OPTIONS, type AnchoringOptions } from '
 import { AuthService, type AuthOptions } from './auth-service.ts';
 import { CaseService } from './case-service.ts';
 import { DEFAULT_EXECUTION_OPTIONS, ExecutionService, type ExecutionOptions } from './execution-service.ts';
+import { MessageService } from './message-service.ts';
 import { UserService } from './user-service.ts';
 
 export * from './action-service.ts';
@@ -17,6 +18,7 @@ export * from './audit-service.ts';
 export * from './auth-service.ts';
 export * from './case-service.ts';
 export * from './execution-service.ts';
+export * from './message-service.ts';
 export * from './user-service.ts';
 
 /** Everything the adapters (REST routes, CLI, MCP) need. */
@@ -25,6 +27,7 @@ export interface Services {
   users: UserService;
   auth: AuthService;
   cases: CaseService;
+  messages: MessageService;
   actions: ActionService;
   execution: ExecutionService;
   audit: AuditService;
@@ -50,6 +53,7 @@ export function createServices(pool: Pool, policy: Policy, options: Partial<Serv
     users: new UserService(pool),
     auth: new AuthService(pool, options.auth ?? DEFAULT_AUTH_OPTIONS),
     cases: new CaseService(pool),
+    messages: new MessageService(pool),
     // Approvals kick the executor; it only acts if its loop was started (see buildApp's runBackgroundJobs).
     actions: new ActionService(pool, policy, catalog, () => execution.kick()),
     execution,

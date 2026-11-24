@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { parsePolicy, type Policy } from '@trimtab/policy';
+import type { ImapSettings } from './mail/imap-watcher.ts';
 
 const REPO_ROOT = fileURLToPath(new URL('../../../', import.meta.url));
 
@@ -17,6 +18,24 @@ export interface Config {
   /** Where audit anchors are appended. Should live on a different disk or share than the database. */
   anchorFile: string;
   anchorMinutes: number;
+  /** The mailbox customer mail arrives in; null leaves inbound mail off. */
+  imap: ImapSettings | null;
+  mailPollSeconds: number;
+}
+
+function imapFrom(env: NodeJS.ProcessEnv): ImapSettings | null {
+  if (!env.TRIMTAB_IMAP_HOST) return null;
+  const missing = ['TRIMTAB_IMAP_USER', 'TRIMTAB_IMAP_PASSWORD'].filter((name) => !env[name]);
+  if (missing.length > 0) throw new Error(`TRIMTAB_IMAP_HOST is set, so ${missing.join(' and ')} must be set too`);
+  const secure = env.TRIMTAB_IMAP_SECURE !== 'false';
+  return {
+    host: env.TRIMTAB_IMAP_HOST,
+    port: positiveNumber('TRIMTAB_IMAP_PORT', env.TRIMTAB_IMAP_PORT, secure ? 993 : 143),
+    secure,
+    user: env.TRIMTAB_IMAP_USER!,
+    password: env.TRIMTAB_IMAP_PASSWORD!,
+    mailbox: env.TRIMTAB_IMAP_MAILBOX ?? 'INBOX',
+  };
 }
 
 function positiveNumber(name: string, value: string | undefined, fallback: number): number {
@@ -42,6 +61,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     sessionHours: positiveNumber('TRIMTAB_SESSION_HOURS', env.TRIMTAB_SESSION_HOURS, 12),
     anchorFile: env.TRIMTAB_ANCHOR_FILE ?? `${REPO_ROOT}data/audit-anchors.jsonl`,
     anchorMinutes: positiveNumber('TRIMTAB_ANCHOR_MINUTES', env.TRIMTAB_ANCHOR_MINUTES, 15),
+    imap: imapFrom(env),
+    mailPollSeconds: positiveNumber('TRIMTAB_MAIL_POLL_SECONDS', env.TRIMTAB_MAIL_POLL_SECONDS, 60),
   };
 }
 

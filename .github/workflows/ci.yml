@@ -22,6 +22,21 @@ jobs:
           --health-interval 2s
           --health-timeout 3s
           --health-retries 30
+      # The same local mail server as docker-compose.yml, for the mail watcher's test.
+      mail:
+        image: greenmail/standalone:2.1.14
+        env:
+          GREENMAIL_OPTS: >-
+            -Dgreenmail.setup.test.smtp -Dgreenmail.setup.test.imap -Dgreenmail.hostname=0.0.0.0
+            -Dgreenmail.users=support:support@trimtab.test -Dgreenmail.verbose=false
+        ports:
+          - 3025:3025
+          - 3143:3143
+        options: >-
+          --health-cmd "bash -c 'exec 3<>/dev/tcp/127.0.0.1/3143'"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 30
     env:
       DATABASE_URL_TEST: postgres://trimtab:trimtab@localhost:5432/trimtab_test
     steps:

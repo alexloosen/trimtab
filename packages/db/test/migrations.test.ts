@@ -7,7 +7,7 @@ import { after, before, test } from 'node:test';
 import { createPool, migrate, type Pool } from '../src/index.ts';
 import { resetDatabase, testDatabaseUrl } from '../src/testing.ts';
 
-// Needs Postgres: `npm run db:up`.
+// Needs Postgres: `npm run services:up`.
 const MIGRATIONS = fileURLToPath(new URL('../migrations/', import.meta.url));
 let pool: Pool;
 let partial: string;

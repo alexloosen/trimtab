@@ -16,10 +16,11 @@ import {
 } from '@trimtab/core';
 import { toAction, type ActionRow } from './action-row.ts';
 import { appendAudit } from './audit-store.ts';
-import { withTransaction, type Pool } from './pool.ts';
+import { withTransaction, type Pool, type PoolClient } from './pool.ts';
 
 interface CaseRow {
   id: string;
+  number: string;
   title: string;
   source: string | null;
   status: CaseStatus;
@@ -27,7 +28,14 @@ interface CaseRow {
 }
 
 function toCase(row: CaseRow): Case {
-  return { id: row.id, title: row.title, source: row.source, status: row.status, createdAt: row.created_at.toISOString() };
+  return {
+    id: row.id,
+    number: Number(row.number),
+    title: row.title,
+    source: row.source,
+    status: row.status,
+    createdAt: row.created_at.toISOString(),
+  };
 }
 
 export interface OpenCaseInput {
@@ -36,25 +44,35 @@ export interface OpenCaseInput {
   openedBy: Actor;
 }
 
-export async function openCase(pool: Pool, input: OpenCaseInput): Promise<Case> {
-  return withTransaction(pool, async (client) => {
-    const inserted = await client.query<CaseRow>(
-      'INSERT INTO cases (id, title, source) VALUES ($1, $2, $3) RETURNING *',
-      [randomUUID(), input.title, input.source ?? null],
-    );
-    const created = toCase(inserted.rows[0]!);
-    await appendAudit(client, {
-      actor: input.openedBy,
-      eventType: 'case.opened',
-      subject: { type: 'case', id: created.id },
-      caseId: created.id,
-      payload: { title: created.title, source: created.source },
-    });
-    return created;
+/** Inserts and audits a case inside a running transaction, for callers that store more with it. */
+export async function insertCase(client: PoolClient, input: OpenCaseInput): Promise<Case> {
+  const inserted = await client.query<CaseRow>('INSERT INTO cases (id, title, source) VALUES ($1, $2, $3) RETURNING *', [
+    randomUUID(),
+    input.title,
+    input.source ?? null,
+  ]);
+  const created = toCase(inserted.rows[0]!);
+  await appendAudit(client, {
+    actor: input.openedBy,
+    eventType: 'case.opened',
+    subject: { type: 'case', id: created.id },
+    caseId: created.id,
+    payload: { title: created.title, source: created.source, number: created.number },
   });
+  return created;
 }
 
-export async function getCase(pool: Pool, id: string): Promise<Case> {
+export async function openCase(pool: Pool, input: OpenCaseInput): Promise<Case> {
+  return withTransaction(pool, (client) => insertCase(client, input));
+}
+
+export async function findCaseByNumber(pool: Pool | PoolClient, number: number): Promise<Case | null> {
+  const result = await pool.query<CaseRow>('SELECT * FROM cases WHERE number = $1', [number]);
+  const row = result.rows[0];
+  return row ? toCase(row) : null;
+}
+
+export async function getCase(pool: Pool | PoolClient, id: string): Promise<Case> {
   const result = await pool.query<CaseRow>('SELECT * FROM cases WHERE id = $1', [id]);
   const row = result.rows[0];
   if (!row) throw new NotFoundError('Case', id);

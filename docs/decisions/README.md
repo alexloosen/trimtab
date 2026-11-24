@@ -12,7 +12,7 @@ One short record per decision a newcomer would otherwise question. Records are n
 | [0006](0006-execution-and-outbox-connector.md) | Executor with connectors; a simulated outbox comes first | Accepted |
 | [0007](0007-capabilities-and-budgets.md) | Capabilities and budgets in the policy | Accepted |
 | [0008](0008-audit-anchoring.md) | Anchor the audit log outside its database | Accepted |
-| [0009](0009-inbound-mail-and-conversations.md) | Inbound mail opens and continues cases | Proposed |
+| [0009](0009-inbound-mail-and-conversations.md) | Inbound mail opens and continues cases | Accepted |
 | [0010](0010-agent-runner-and-run-tokens.md) | Trimtab starts agents itself, each run with its own token | Proposed |
 | [0011](0011-human-decisions-outside-the-console.md) | Editing before approving, and approving by email reply | Proposed |
 | [0012](0012-pipelines-as-event-rules.md) | Pipelines as event rules that start agent runs | Proposed |

@@ -12,8 +12,8 @@
     "apps/*"
   ],
   "scripts": {
-    "db:up": "docker compose up -d --wait postgres",
-    "db:down": "docker compose down",
+    "services:up": "docker compose up -d --wait",
+    "services:down": "docker compose down",
     "db:migrate": "npm run trimtab -- db migrate",
     "demo:seed": "npm run trimtab -- demo seed",
     "dev": "concurrently --names server,console --prefix-colors blue,magenta \"npm:dev:server\" \"npm:dev:console\"",

@@ -1,6 +1,6 @@
 # 0009. Inbound mail opens and continues cases
 
-Status: Proposed
+Status: Accepted (implemented in phase 2, work package 1)
 Date: 2026-11-24
 
 ## Context

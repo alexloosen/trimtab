@@ -53,7 +53,7 @@ export interface TestContext {
 /**
  * Registers the hooks for an API test file: one app per file, and before every test a freshly
  * migrated database with an admin, an approver and an auditor who are logged in.
- * Needs Postgres (`npm run db:up`).
+ * Needs Postgres (`npm run services:up`).
  */
 export function useTestApp(): TestContext {
   const context = { sessions: {} } as TestContext;

@@ -11,6 +11,7 @@ import { auditRoutes } from './routes/audit-routes.ts';
 import { identifyCaller } from './routes/auth.ts';
 import { authRoutes } from './routes/auth-routes.ts';
 import { caseRoutes } from './routes/case-routes.ts';
+import { ImapMailWatcher, type ImapSettings } from './mail/imap-watcher.ts';
 import { DEFAULT_MCP_OPTIONS, type McpOptions } from './mcp/mcp-server.ts';
 import { handleError } from './routes/errors.ts';
 import { executionRoutes } from './routes/execution-routes.ts';
@@ -31,14 +32,16 @@ export interface AppOptions {
   /** The connectors that carry out actions; everything simulated by default. */
   catalog?: ConnectorCatalog;
   /**
-   * Run the background jobs in this process: the executor loop and scheduled anchoring, both
-   * stopped when the app closes (anchoring once more on the way out). Off by default so tests can
+   * Run the background jobs in this process: the executor loop, scheduled anchoring and the mail
+   * watcher, all stopped when the app closes (anchoring once more on the way out). Off by default so tests can
    * drive execution and anchoring deterministically.
    */
   runBackgroundJobs?: boolean;
   /** Where audit anchors are kept; in memory if not given. */
   anchors?: AnchorSink;
   anchorIntervalMs?: number;
+  /** Inbound mail: the mailbox to watch while background jobs run, and how often. Off if not given. */
+  mail?: { imap: ImapSettings; pollMs: number };
   /** Send the session cookie only over HTTPS. */
   secureCookies?: boolean;
   sessionHours?: number;
@@ -92,12 +95,21 @@ export function buildApp(options: AppOptions): FastifyInstance {
     app.register(fastifyStatic, { root: consoleDir });
   }
 
+  const mailWatcher = options.mail
+    ? new ImapMailWatcher(options.mail.imap, services.messages, {
+        pollMs: options.mail.pollMs,
+        onError: (error) => app.log.error(error, 'Mail watcher error'),
+      })
+    : null;
+
   if (runBackgroundJobs) {
     app.addHook('onReady', async () => {
       services.execution.start();
       services.audit.startAnchoring();
+      mailWatcher?.start();
     });
     app.addHook('onClose', async () => {
+      await mailWatcher?.stop();
       await services.execution.stop();
       // After the executor, so its last audit entries are anchored too.
       await services.audit.stopAnchoring();

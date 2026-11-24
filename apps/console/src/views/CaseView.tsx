@@ -1,5 +1,7 @@
-﻿import { api } from '../api.ts';
+﻿import { caseReference } from '@trimtab/core/domain';
+import { api } from '../api.ts';
 import { ActionCard } from '../components/ActionCard.tsx';
+import { Conversation } from '../components/Conversation.tsx';
 import { StatusBadge, TierBadge } from '../components/badges.tsx';
 import { ErrorNote, PageHeader } from '../components/page.tsx';
 import { Timeline } from '../components/Timeline.tsx';
@@ -13,6 +15,7 @@ export function CaseView({ id }: { id: string }) {
   const detail = useResource(`case:${id}:${version}`, () => api.case(id));
   const actions = useResource(`case-actions:${id}:${version}`, () => api.caseActions(id), 5000);
   const audit = useResource(`case-audit:${id}:${version}`, () => api.audit({ caseId: id, limit: 1000 }), 5000);
+  const messages = useResource(`case-messages:${id}:${version}`, () => api.caseMessages(id), 10000);
 
   if (detail.error) return <ErrorNote error={detail.error} />;
   if (!detail.data) return <p className="muted">Loading…</p>;
@@ -27,9 +30,16 @@ export function CaseView({ id }: { id: string }) {
       </p>
       <PageHeader title={detail.data.title}>
         <span className="muted">
-          {detail.data.source ?? 'no source'} · opened <Time iso={detail.data.createdAt} />
+          <code>{caseReference(detail.data.number)}</code> · {detail.data.source ?? 'no source'} · opened <Time iso={detail.data.createdAt} />
         </span>
       </PageHeader>
+
+      {messages.data && messages.data.length > 0 && (
+        <section className="section">
+          <h2>Conversation</h2>
+          <Conversation messages={messages.data} />
+        </section>
+      )}
 
       {queued.length > 0 && (
         <section className="section">

@@ -86,6 +86,18 @@ const STATUS_TOOLS: Tool[] = [
     },
   },
   {
+    name: 'case_messages',
+    description:
+      "Read a case's conversation: every email the customer sent and every reply, oldest first, with sender, date and text. " +
+      'Read it before writing to the customer.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['caseId'],
+      properties: { caseId: { type: 'string', pattern: UUID_PATTERN } },
+    },
+  },
+  {
     name: 'case_actions',
     description: 'List all actions of a case, by every agent, with their status. Use it to see what has happened so far.',
     inputSchema: {
@@ -204,6 +216,16 @@ export function createMcpServer(services: Services, agent: Agent, options: McpOp
           // Agents only see the status of their own actions; others' look the same as missing ones.
           if (action.agentId !== agent.id) throw new NotFoundError('Action', action.id);
           return outcome(action);
+        }
+        case 'case_messages': {
+          const messages = await services.messages.ofCase(requireString(args, 'caseId'));
+          const text = messages
+            .map((m) => `--- ${m.direction === 'in' ? 'From' : 'To'} ${m.direction === 'in' ? m.from.address : m.to.join(', ')}, ${m.sentAt}\nSubject: ${m.subject}\n\n${m.text}`)
+            .join('\n\n');
+          return {
+            content: [{ type: 'text', text: text || 'No messages in this case.' }],
+            structuredContent: { messages },
+          };
         }
         case 'case_actions': {
           const actions = await services.cases.actionsOf(requireString(args, 'caseId'));

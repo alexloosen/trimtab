@@ -56,7 +56,7 @@ function LoggedIn({ session }: { session: SessionState }) {
         <Shell route={route} version={version} queuedCount={queue.data?.length}>
           {apiDown ? (
             <div className="error-note" role="alert">
-              The API is not reachable. Start it with <code>npm run dev</code> and make sure Postgres runs (<code>npm run db:up</code>).
+              The API is not reachable. Start it with <code>npm run dev</code> and make sure Postgres runs (<code>npm run services:up</code>).
             </div>
           ) : (
             <Page route={route} user={session.user} />
@@ -95,7 +95,7 @@ export function App() {
     return (
       <div className="login-page">
         <div className="error-note" role="alert">
-          The API is not reachable. Start it with <code>npm run dev</code> and make sure Postgres runs (<code>npm run db:up</code>), then reload.
+          The API is not reachable. Start it with <code>npm run dev</code> and make sure Postgres runs (<code>npm run services:up</code>), then reload.
         </div>
       </div>
     );

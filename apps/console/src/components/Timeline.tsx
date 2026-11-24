@@ -8,6 +8,8 @@ export function describeEntry(entry: AuditEntry, actions: Map<string, Action>): 
   switch (entry.eventType) {
     case 'case.opened':
       return `opened the case “${String(entry.payload.title)}”`;
+    case 'message.received':
+      return `received a mail from ${String(entry.payload.from)}: “${String(entry.payload.subject)}”`;
     case 'action.proposed':
       return `proposed ${type}`;
     case 'action.evaluated':
