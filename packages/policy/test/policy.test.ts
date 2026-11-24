@@ -53,6 +53,7 @@ test('the version changes with the source and not otherwise', () => {
   assert.equal(parsePolicy(MINIMAL).version, a.version);
   assert.notEqual(parsePolicy(`${MINIMAL}\n# edited\n`).version, a.version);
   assert.match(a.version, /^test@[0-9a-f]{12}$/);
+  assert.equal(parsePolicy(MINIMAL.replace(/\n/g, '\r\n')).version, a.version, 'line endings do not change the version');
 });
 
 test('invalid policies are rejected with the offending path', () => {

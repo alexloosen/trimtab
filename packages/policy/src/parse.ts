@@ -146,7 +146,8 @@ export function parsePolicy(source: string): Policy {
   const rawBudgets = doc.budgets ?? [];
   if (!Array.isArray(rawBudgets)) throw new PolicyError('policy.budgets must be a list');
 
-  const digest = createHash('sha256').update(source, 'utf8').digest('hex').slice(0, 12);
+  // Line endings are normalized first, so a Windows checkout gets the same version as everyone else.
+  const digest = createHash('sha256').update(source.replace(/\r\n/g, '\n'), 'utf8').digest('hex').slice(0, 12);
   return {
     id,
     version: `${id}@${digest}`,
