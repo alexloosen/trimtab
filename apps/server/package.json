@@ -1,0 +1,14 @@
+{
+  "name": "@trimtab/server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "trimtab": "./src/cli.ts"
+  },
+  "dependencies": {
+    "@trimtab/core": "*",
+    "@trimtab/db": "*",
+    "fastify": "^5.12.8"
+  }
+}

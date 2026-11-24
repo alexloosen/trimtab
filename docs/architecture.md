@@ -1,0 +1,70 @@
+# Architecture
+
+Target architecture. What exists today is listed in the [roadmap](roadmap.md).
+
+```
+ External systems           Trimtab                                     Agents
+ ────────────────    ┌──────────────────────────────────────┐     ─────────────────
+ Email (IMAP/SMTP) ◄─┤ Connectors ◄── Action Gateway ◄──────┼──── MCP tools
+ GitHub / GitLab   ◄─┤                 │  ▲                 │     (the agents'
+ Jira / ClickUp    ◄─┤                 ▼  │                 │      only tools)
+ n8n (webhooks)    ◄─┤          Policy Engine               │
+ Build/Deploy      ◄─┤          (capabilities, budget,      │     Agent Runner
+                     │           risk tier)                 │     (Claude Agent SDK /
+                     │                 │                    │      Claude Code, own
+                     │     auto ┌──────┼──────┐ deny        │      worktrees, no network,
+                     │          ▼      ▼      ▼             │      no secrets)
+                     │    execute  Approval   Audit log     │
+                     │             inbox      (hash chain)  │
+                     │                 │                    │
+                     │   Pipeline Engine (state machine)    │
+                     │   Incident Manager · Kill Switch     │
+                     │   Reports (AI Act, auditors)         │
+                     └──────────────┬───────────────────────┘
+                                    ▼
+                          Web console + notifications
+                          (email, later Signal/Teams)
+```
+
+## Building blocks
+
+- **Action gateway:** the only place where anything has an external effect. Agents get their tools as an **MCP server** from Trimtab and nothing else. Every tool call becomes an action that the policy engine decides on. That makes the governance work for any agent that speaks MCP: Claude Code, the Agent SDK and third-party agents.
+- **Policy engine:** checks capabilities, budgets and risk tier and returns `allow`, `queue` or `deny` with a reason. Policies live as YAML in the repository and are versioned and reviewed like code.
+- **Connectors:** each wraps one system, with execution and compensation. The n8n connector is the glue for everything that has no dedicated connector yet, which also lets an existing agent pipeline be put under Trimtab's governance.
+- **Pipeline engine:** state machines in the database that react to events (new mail, approval granted, PR merged). Every step is idempotent and can be retried.
+- **Agent runner:** starts agent runs in isolation, in their own worktrees or containers. It meters tokens and cost against the budget and attaches every run to the case as an artifact.
+- **Approval inbox:** the web console shows the queue. Each action is shown with context: case, the agent's reason, diff or mail draft, risk rationale. One click approves, rejects or edits it. A notification also goes out by email, and replying "ok" or "no" counts as the decision.
+- **Kill switch and rollback:** agents, pipelines or everything can be paused instantly. A rollback runs the compensations of a case's actions, or of a time window, in reverse order. Whatever cannot be undone is listed as a manual task.
+- **Incident manager:** an incident collects detection, containment, fix and postmortem, and ends with a proposed policy change.
+- **Reports:** evidence for auditors, insurers and works councils: agent inventory, active policies, approval statistics, incidents and audit log integrity.
+
+## Tech stack
+
+- **TypeScript on Node.js** in an npm-workspaces monorepo. Node runs TypeScript directly (type stripping); `tsc` only type-checks.
+- **Fastify** for the API, **PostgreSQL** for state and the audit log, plain SQL migrations.
+- **React + Vite** for the web console (planned).
+- **Claude Agent SDK** for custom agent roles, **Claude Code** in headless mode for implementation (planned). Both get only the Trimtab MCP server as their tool.
+- **Deployment:** Docker Compose, runnable on premises.
+
+## Layout
+
+Existing parts are marked with ✅.
+
+```
+apps/console        Web console (inbox, cases, audit, incidents, policies)
+apps/server      ✅ API, CLI; later gateway, pipeline engine, scheduler
+packages/core    ✅ Domain model: Action, Case, Audit; later Policy, Risk
+packages/db      ✅ Postgres: migrations, audit store, cases and actions
+packages/policy     Policy parser and evaluator
+packages/mcp        MCP server that offers gateway tools to agents
+packages/connectors mail, github, gitlab, jira, clickup, n8n
+packages/runner     Agent runner (Agent SDK, Claude Code headless)
+pipelines/          Pipeline definitions (e.g. customer-request.yaml)
+policies/           Policy sets per tenant
+```
+
+## Open design decisions
+
+1. **Policy language:** custom YAML (simple, readable for non-developers) or OPA/Rego or Cedar (powerful, standard). Proposal: custom YAML mapped onto a small evaluator; switching later remains possible.
+2. **Agent isolation:** git worktrees (simple, works on Windows) or containers (stronger isolation). Proposal: worktrees first, containers before the first production deployment.
+3. **Console audience:** a single operator first, or several roles right away (operator, approver, auditor). Proposal: put the role model into the data model, but build the UI for one person first.

@@ -1,0 +1,73 @@
+import type { JsonObject } from './canonical-json.ts';
+
+/** T0 read · T1 internal and reversible · T2 visible outside or hard to undo · T3 critical. See docs/concepts.md. */
+export const RISK_TIERS = ['T0', 'T1', 'T2', 'T3'] as const;
+export type RiskTier = (typeof RISK_TIERS)[number];
+
+export const ACTOR_TYPES = ['agent', 'human', 'system'] as const;
+export type ActorType = (typeof ACTOR_TYPES)[number];
+
+export interface Actor {
+  type: ActorType;
+  id: string;
+}
+
+export const CASE_STATUSES = ['open', 'closed'] as const;
+export type CaseStatus = (typeof CASE_STATUSES)[number];
+
+/** One run through a pipeline, e.g. one customer request. Actions, artifacts and approvals hang off it. */
+export interface Case {
+  id: string;
+  title: string;
+  source: string | null;
+  status: CaseStatus;
+  createdAt: string;
+}
+
+export const ACTION_STATUSES = [
+  'proposed',
+  'queued',
+  'approved',
+  'rejected',
+  'executing',
+  'executed',
+  'failed',
+  'compensated',
+] as const;
+export type ActionStatus = (typeof ACTION_STATUSES)[number];
+
+/** Anything an agent wants to do outside itself. Only the gateway turns an action into an effect. */
+export interface Action {
+  id: string;
+  caseId: string;
+  agentId: string;
+  /** Dotted name, e.g. `mail.send` or `git.push`. */
+  type: string;
+  target: JsonObject;
+  payload: JsonObject;
+  /** The agent's own explanation, shown to whoever approves it. */
+  reason: string;
+  /** How to undo the action, if it can be undone. */
+  compensation: JsonObject | null;
+  /** Set by the policy engine; null until evaluated. */
+  riskTier: RiskTier | null;
+  status: ActionStatus;
+  /** The policy version the decision was made under; null until evaluated. */
+  policyVersion: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+const ACTION_TYPE_PATTERN = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/;
+export const ACTION_TYPE_PATTERN_SOURCE = ACTION_TYPE_PATTERN.source;
+
+export function isActionType(value: string): boolean {
+  return ACTION_TYPE_PATTERN.test(value);
+}
+
+const AGENT_ID_PATTERN = /^[a-z0-9][a-z0-9._-]{0,99}$/;
+export const AGENT_ID_PATTERN_SOURCE = AGENT_ID_PATTERN.source;
+
+export function isAgentId(value: string): boolean {
+  return AGENT_ID_PATTERN.test(value);
+}

@@ -1,0 +1,71 @@
+# Concepts
+
+Trimtab orchestrates AI agents across the systems a delivery process runs through: email with customers, the ticket system, the repository, build and release. At the same time it governs what these agents may do, and proves it.
+
+The core idea: **orchestration and governance are the same product.** Wiring agents together is becoming a commodity. What organizations need before they let agents act is control and evidence: who allowed what, under which rule, and what happens when it goes wrong.
+
+The name comes from the trim tab, the small flap on a rudder that keeps a large ship or aircraft stable and on course. It doesn't drive anything; it steers a lot of mass with very little surface.
+
+## Principles
+
+1. **Human over the loop, not a rubber stamp.** Humans don't approve every action. They define what agents may do, set the risk limits and build the monitoring. Only what is rare and critical gets escalated. Approving 500 actions an hour is worse than no approval at all, because it fakes a safety that isn't there.
+2. **Accountability doesn't disappear, it moves.** For every action you can answer who set the rule it ran under.
+3. **Guard against AI-specific failure modes.** A human makes a mistake once. An agent with a wrong pattern makes it a thousand times, in parallel, within minutes. The building blocks are therefore: limited blast radius, reversibility, rate limits and anomaly detection.
+4. **Agents never act directly.** Every external effect goes through the action gateway. Agents get no network access, no secrets and no direct API access.
+
+## Core concepts
+
+| Concept | Meaning |
+|---|---|
+| **Agent** | A role with an identity, e.g. `intake`, `planner`, `implementer`. It has a model, tools, permissions and a budget. |
+| **Capability** | An allowed action type, scoped to resources, e.g. `mail.send` only to the sender of an open case, or `git.push` only to `agent/*`. |
+| **Budget** | Limits per agent or pipeline: tokens/cost, actions per hour, external messages per day, concurrent runs. |
+| **Action** | Every external effect is an action with type, target, payload, reason, trigger and **compensation**. The compensation undoes the action where that is possible. |
+| **Risk tier** | Computed per action, see below. It decides: execute automatically, queue for a human, or reject. |
+| **Policy** | A declarative rule, versioned as YAML, with an author and an approval. The policy version is recorded with every action, which shows where accountability moved to. |
+| **Pipeline** | A state machine over cases, e.g. "customer request → release". State lives in the database and survives any restart. There are no waiting processes. |
+| **Case** | One run through a pipeline, e.g. one customer request. All actions, artifacts and approvals hang off it. |
+| **Audit log** | Append-only and hash-chained (each entry contains the previous entry's hash), so it is tamper-evident. It records who did what, why, under which policy. |
+| **Incident** | A failure detected by a rule or a human. It goes through contain, fix, postmortem and policy adjustment. |
+
+## Risk-tiered approvals
+
+Every action is rated on five axes. The highest axis determines the tier; a policy can raise or lower it.
+
+- **Reversibility:** can the action be undone automatically? A branch push yes, a sent email no.
+- **Blast radius:** does it affect one case, one repository or all customers?
+- **External visibility:** is it internal, visible to the customer, or public?
+- **Data sensitivity:** are personal data, health data or credentials involved?
+- **Cost:** how much money or compute does it cost?
+
+| Tier | Handling | Examples |
+|---|---|---|
+| **T0** Read | runs immediately, logged | read repository, read mail, read ticket |
+| **T1** Internal, reversible | runs immediately, compensation registered | push a branch, comment on a ticket, open a draft PR |
+| **T2** Externally visible or hard to undo | queued. A human approves, or the policy lets it through automatically once it has a track record | follow-up email to the customer, merge a PR, staging deploy |
+| **T3** Critical | approval required, possibly four-eyes | production release, deleting data, spending money, changing a policy |
+
+**Trust ramp:** for an action kind that was approved N times without correction, Trimtab proposes a downgrade, e.g. "this agent's follow-up questions to existing customers run automatically from now on". A human accepts the downgrade, and it is logged as a policy change. That keeps the human above the process without turning them into a rubber stamp.
+
+**Against mass failures:** rate limits per action type. On anomalies, a circuit breaker automatically pauses an agent or an entire pipeline and opens an incident. Anomalies are, for example, a burst of identical actions, rising rejection rates or an unusual cost profile.
+
+## Reference pipeline: customer request → feature
+
+The first pipeline Trimtab is built against, and the one that shows all concepts at work.
+
+| # | Step | Agent / actor | Actions (tier) |
+|---|---|---|---|
+| 1 | Mail arrives | `mail` connector | open case (T0) |
+| 2 | Structure the request: wish, context, urgency, open points | `intake` | create ticket (T1) |
+| 3 | Clarify: ask the customer until the requirement is testable | `clarifier` | mail to customer (**T2**, later downgraded via trust ramp) |
+| 4 | Specification with acceptance criteria | `planner` | spec on the ticket (T1) |
+| 5 | Approve scope and cost | human | approval (T2) |
+| 6 | Implement in its own worktree | `implementer` | branch push, draft PR (T1) |
+| 7 | Build and tests | runner | check result (T0) |
+| 8 | Independent review against the acceptance criteria | `reviewer` | PR comment (T1) |
+| 9 | Merge and staging deploy | human / `release` | merge (T2), deploy (T2) |
+| 10 | Customer acceptance: preview link and questions | `clarifier` | mail to customer (T2) |
+| 11 | Production release | human | release (**T3**) |
+| 12 | Report back to the customer, close the case | `intake` | mail (T2), close ticket (T1) |
+
+Every step writes to the audit log. At the end, the case shows on one page who decided what, under which policy.
