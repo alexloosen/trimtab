@@ -1,27 +1,36 @@
-import type { Actor } from '@trimtab/core';
-import { useCallback, useMemo, useState } from 'react';
-import { api } from './api.ts';
+import type { User } from '@trimtab/core';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { ApiError, api, setUnauthorizedHandler } from './api.ts';
+import { ErrorNote } from './components/page.tsx';
 import { Shell } from './components/Shell.tsx';
 import { RefreshContext } from './lib/refresh.ts';
 import { useResource } from './lib/resource.ts';
 import { useRoute, type Route } from './lib/router.ts';
+import { can, SessionContext, type SessionState } from './lib/session.ts';
+import { AccountView } from './views/AccountView.tsx';
 import { AgentsView } from './views/AgentsView.tsx';
 import { AuditView } from './views/AuditView.tsx';
 import { CasesView } from './views/CasesView.tsx';
 import { CaseView } from './views/CaseView.tsx';
 import { InboxView } from './views/InboxView.tsx';
+import { LoginView } from './views/LoginView.tsx';
 import { PolicyView } from './views/PolicyView.tsx';
+import { UsersView } from './views/UsersView.tsx';
 
-function Page({ route, operator }: { route: Route; operator: Actor | null }) {
+function Page({ route, user }: { route: Route; user: User }) {
   switch (route.name) {
     case 'inbox':
-      return <InboxView operator={operator} />;
+      return <InboxView />;
     case 'cases':
       return <CasesView />;
     case 'case':
-      return <CaseView id={route.id} operator={operator} />;
+      return <CaseView id={route.id} />;
     case 'agents':
       return <AgentsView />;
+    case 'users':
+      return can(user, 'admin') ? <UsersView /> : <ErrorNote error={new Error('Only admins manage users.')} />;
+    case 'account':
+      return <AccountView />;
     case 'audit':
       return <AuditView />;
     case 'policy':
@@ -29,26 +38,65 @@ function Page({ route, operator }: { route: Route; operator: Actor | null }) {
   }
 }
 
-export function App() {
+/** Everything behind the login: the shell with the current page. */
+function LoggedIn({ session }: { session: SessionState }) {
   const route = useRoute();
   const [version, setVersion] = useState(0);
   const bump = useCallback(() => setVersion((n) => n + 1), []);
   const refresh = useMemo(() => ({ version, bump }), [version, bump]);
   const queue = useResource(`nav-queue:${version}`, () => api.actions('queued'), 5000);
-  const me = useResource('me', api.me);
-  const apiDown = queue.error !== undefined && queue.data === undefined;
+  const apiDown = queue.error !== undefined && !(queue.error instanceof ApiError) && queue.data === undefined;
 
   return (
-    <RefreshContext.Provider value={refresh}>
-      <Shell route={route} version={version} queuedCount={queue.data?.length} operator={me.data?.operator}>
-        {apiDown ? (
-          <div className="error-note" role="alert">
-            The API is not reachable. Start it with <code>npm run dev</code> and make sure Postgres runs (<code>npm run db:up</code>).
-          </div>
-        ) : (
-          <Page route={route} operator={me.data?.operator ?? null} />
-        )}
-      </Shell>
-    </RefreshContext.Provider>
+    <SessionContext.Provider value={session}>
+      <RefreshContext.Provider value={refresh}>
+        <Shell route={route} version={version} queuedCount={queue.data?.length}>
+          {apiDown ? (
+            <div className="error-note" role="alert">
+              The API is not reachable. Start it with <code>npm run dev</code> and make sure Postgres runs (<code>npm run db:up</code>).
+            </div>
+          ) : (
+            <Page route={route} user={session.user} />
+          )}
+        </Shell>
+      </RefreshContext.Provider>
+    </SessionContext.Provider>
   );
+}
+
+type Auth = { state: 'checking' } | { state: 'anonymous' } | { state: 'unreachable' } | { state: 'logged-in'; user: User };
+
+export function App() {
+  const [auth, setAuth] = useState<Auth>({ state: 'checking' });
+
+  useEffect(() => {
+    setUnauthorizedHandler(() => setAuth({ state: 'anonymous' }));
+    api.session().then(
+      ({ user }) => setAuth({ state: 'logged-in', user }),
+      (error: unknown) => setAuth({ state: error instanceof ApiError ? 'anonymous' : 'unreachable' }),
+    );
+  }, []);
+
+  const logout = useCallback(async () => {
+    try {
+      await api.logout();
+    } finally {
+      setAuth({ state: 'anonymous' });
+    }
+  }, []);
+
+  const session = useMemo(() => (auth.state === 'logged-in' ? { user: auth.user, logout } : null), [auth, logout]);
+
+  if (auth.state === 'checking') return null;
+  if (auth.state === 'unreachable') {
+    return (
+      <div className="login-page">
+        <div className="error-note" role="alert">
+          The API is not reachable. Start it with <code>npm run dev</code> and make sure Postgres runs (<code>npm run db:up</code>), then reload.
+        </div>
+      </div>
+    );
+  }
+  if (!session) return <LoginView onLogin={(user) => setAuth({ state: 'logged-in', user })} />;
+  return <LoggedIn session={session} />;
 }

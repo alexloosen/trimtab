@@ -1,0 +1,84 @@
+import { actorOf, AuthenticationError, type User } from '@trimtab/core';
+import { endSession, findSessionUser, getUserCredentials, recordLoginFailure, recordLoginSuccess, setUserPassword, type Pool } from '@trimtab/db';
+import { assertPasswordAcceptable } from './user-service.ts';
+import { dummyPasswordHash, hashPassword, hashToken, newToken, verifyPassword } from './secrets.ts';
+
+const SESSION_PREFIX = 'tts_';
+/** Consecutive failed logins before an account is locked, and for how long. */
+const LOCK_AFTER = 10;
+const LOCK_MINUTES = 15;
+
+export interface Session {
+  user: User;
+  /** Goes into the cookie; only its hash is stored. */
+  token: string;
+  expiresAt: Date;
+}
+
+export interface AuthOptions {
+  sessionHours: number;
+}
+
+/** Logging humans in and out. Every attempt is audited, successful or not. */
+export class AuthService {
+  readonly #pool: Pool;
+  readonly #options: AuthOptions;
+
+  constructor(pool: Pool, options: AuthOptions) {
+    this.#pool = pool;
+    this.#options = options;
+  }
+
+  /**
+   * Checks the password and starts a session. Every failure gives the same answer, so the response
+   * doesn't reveal whether a user exists, is disabled or is locked; the audit log records which it was.
+   */
+  async login(userId: string, password: string): Promise<Session> {
+    const credentials = await getUserCredentials(this.#pool, userId);
+    // Always run the slow hash, so a missing user takes as long as a wrong password.
+    const passwordOk = await verifyPassword(password, credentials?.passwordHash ?? (await dummyPasswordHash()));
+
+    const reason = !credentials
+      ? 'unknown_user'
+      : credentials.user.status !== 'active'
+        ? 'disabled'
+        : credentials.lockedUntil && credentials.lockedUntil > new Date()
+          ? 'locked'
+          : !passwordOk
+            ? 'wrong_password'
+            : null;
+    if (reason) {
+      await recordLoginFailure(this.#pool, { userId, reason, lockAfter: LOCK_AFTER, lockMinutes: LOCK_MINUTES });
+      throw new AuthenticationError('Invalid user id or password');
+    }
+
+    const token = newToken(SESSION_PREFIX);
+    const expiresAt = new Date(Date.now() + this.#options.sessionHours * 3600_000);
+    const user = await recordLoginSuccess(this.#pool, { userId, sessionTokenHash: hashToken(token), expiresAt });
+    return { user, token, expiresAt };
+  }
+
+  /** The user behind a session token, or null if it is unknown, expired or the user is disabled. */
+  sessionUser(token: string): Promise<User | null> {
+    if (!token.startsWith(SESSION_PREFIX)) return Promise.resolve(null);
+    return findSessionUser(this.#pool, hashToken(token));
+  }
+
+  logout(token: string, user: User): Promise<void> {
+    return endSession(this.#pool, hashToken(token), user);
+  }
+
+  /** The user changes their own password; their other sessions end, this one stays. */
+  async changePassword(user: User, sessionToken: string, currentPassword: string, newPassword: string): Promise<void> {
+    const credentials = await getUserCredentials(this.#pool, user.id);
+    if (!credentials || !(await verifyPassword(currentPassword, credentials.passwordHash))) {
+      throw new AuthenticationError('The current password is wrong');
+    }
+    assertPasswordAcceptable(newPassword);
+    await setUserPassword(this.#pool, user.id, {
+      passwordHash: await hashPassword(newPassword),
+      by: actorOf(user),
+      keepSessionHash: hashToken(sessionToken),
+    });
+  }
+}

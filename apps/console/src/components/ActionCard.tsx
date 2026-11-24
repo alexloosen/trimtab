@@ -1,7 +1,8 @@
-import type { Action, Actor, JsonObject } from '@trimtab/core';
+import type { Action, JsonObject } from '@trimtab/core';
 import { useState } from 'react';
 import { api } from '../api.ts';
 import { useRefresh } from '../lib/refresh.ts';
+import { can, useSession } from '../lib/session.ts';
 import { StatusBadge, TierBadge } from './badges.tsx';
 import { ActorName, Json, Time } from './values.tsx';
 
@@ -54,7 +55,8 @@ function Reversibility({ compensation }: { compensation: JsonObject | null }) {
   );
 }
 
-function DecisionForm({ action, operator }: { action: Action; operator: Actor | null }) {
+function DecisionForm({ action }: { action: Action }) {
+  const { user } = useSession();
   const { bump } = useRefresh();
   const [comment, setComment] = useState('');
   const [busy, setBusy] = useState<'approve' | 'reject' | null>(null);
@@ -72,12 +74,8 @@ function DecisionForm({ action, operator }: { action: Action; operator: Actor | 
     }
   }
 
-  if (!operator) {
-    return (
-      <p className="hint">
-        Decisions are disabled: set <code>TRIMTAB_OPERATOR</code> in <code>.env</code> and restart the server, so the audit log can record who decided.
-      </p>
-    );
+  if (!can(user, 'approver')) {
+    return <p className="hint">Waiting for an approver. As an {user.role}, you can follow it but not decide.</p>;
   }
 
   return (
@@ -101,7 +99,7 @@ function DecisionForm({ action, operator }: { action: Action; operator: Actor | 
           {busy === 'reject' ? 'Rejecting…' : 'Reject'}
         </button>
         <span className="muted small">
-          as <ActorName actor={operator} />
+          as <ActorName actor={{ type: 'human', id: user.id }} />
         </span>
       </div>
       {error && (
@@ -113,7 +111,7 @@ function DecisionForm({ action, operator }: { action: Action; operator: Actor | 
   );
 }
 
-export function ActionCard({ action, caseTitle, operator }: { action: Action; caseTitle?: string; operator: Actor | null }) {
+export function ActionCard({ action, caseTitle }: { action: Action; caseTitle?: string }) {
   return (
     <article className={`card action-card tier-edge-${(action.riskTier ?? 't3').toLowerCase()}`}>
       <header className="action-head">
@@ -150,7 +148,7 @@ export function ActionCard({ action, caseTitle, operator }: { action: Action; ca
       <Reversibility compensation={action.compensation} />
 
       {action.status === 'queued' ? (
-        <DecisionForm action={action} operator={operator} />
+        <DecisionForm action={action} />
       ) : (
         action.decision && (
           <p className="decided muted small">

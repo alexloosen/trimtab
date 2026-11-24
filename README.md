@@ -8,7 +8,7 @@ Orchestration and governance for AI agents: agents act only through a gateway th
 - [Decisions](docs/decisions/README.md): architecture decision records
 - [Contributing](AGENTS.md): code quality, testing and governance rules for humans and AI agents
 
-Status: **phase 1b in progress**. Registered agents propose actions through the API with their own tokens, a YAML policy rates each one and decides whether it runs on its own, waits for a human or is rejected, and a web console lets a human work through the queue. Everything lands in a hash-chained audit log. Approved actions are not executed yet, and humans don't log in yet.
+Status: **phase 1b in progress**. Registered agents propose actions through the API with their own tokens, a YAML policy rates each one and decides whether it runs on its own, waits for a human or is rejected, and a web console lets a human work through the queue. People log in with a role (auditor, approver, admin). Everything lands in a hash-chained audit log. Approved actions are not executed yet.
 
 ## Requirements
 
@@ -19,14 +19,14 @@ Status: **phase 1b in progress**. Registered agents propose actions through the 
 
 ```powershell
 npm install
-copy .env.example .env   # then set TRIMTAB_OPERATOR to your name, e.g. TRIMTAB_OPERATOR=jane
 npm run db:up            # Postgres on 127.0.0.1:5432 (databases trimtab and trimtab_test)
 npm run db:migrate
+npm run trimtab -- user add jane --name "Jane Doe" --role admin   # prints a password once
 npm run demo:seed        # demo agents and three cases from the reference pipeline
 npm run dev              # API on :4100, console on http://127.0.0.1:5173
 ```
 
-`TRIMTAB_OPERATOR` names the human recorded for approvals and rejections. Without it, the console shows the queue but refuses decisions, because the audit log needs to know who decided.
+Log in to the console with the user id and the printed password, then change it under your name in the sidebar. Further people are added in the console under **Users**.
 
 On Windows, if PowerShell refuses to run `npm` ("running scripts is disabled"), use `npm.cmd` or allow local scripts with `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`.
 
@@ -38,6 +38,8 @@ On Windows, if PowerShell refuses to run `npm` ("running scripts is disabled"), 
 | `npm run demo:seed` | Add the demo cases again (new ones on every run; agents only once) |
 | `npm run trimtab -- agent add <id> --description "…"` | Register an agent and print its token, once |
 | `npm run trimtab -- agent list` · `pause <id>` · `resume <id>` · `rotate <id>` | Manage agents; `rotate` issues a new token and invalidates the old one |
+| `npm run trimtab -- user add <id> --name "…" --role <role>` | Create an account and print its password, once |
+| `npm run trimtab -- user list` · `role <id> <role>` · `disable <id>` · `enable <id>` · `reset-password <id>` | Manage accounts without the console, e.g. to recover access |
 | `npm run trimtab -- audit verify` | Verify the audit log's hash chain, exit code 1 if broken |
 | `npm run trimtab -- policy check` | Validate the policy file and print its version |
 | `npm run trimtab -- db migrate` | Apply pending migrations |
@@ -62,11 +64,13 @@ Rules are checked top to bottom and the first match wins; a rule can override it
 
 Every agent is registered and proposes actions with its own bearer token. The audit log records the agent the token belongs to; a request body cannot claim another identity.
 
+Admins register agents in the console under **Agents**, or with the CLI:
+
 ```powershell
 npm run trimtab -- agent add clarifier --description "Asks customers follow-up questions"
 ```
 
-The token is printed once and only its hash is stored. Send it with every proposal:
+The token is shown once and only its hash is stored. Send it with every proposal:
 
 ```powershell
 $headers = @{ Authorization = "Bearer tt_…" }
@@ -76,23 +80,40 @@ Invoke-RestMethod -Method Post -Uri http://127.0.0.1:4100/api/actions -Headers $
 
 A paused agent's token is refused (`403`) until it is resumed; an unknown or rotated token gets `401`.
 
+## People and roles
+
+| Role | May |
+|---|---|
+| `auditor` | read everything: inbox, cases, agents, audit log, policy |
+| `approver` | also approve and reject queued actions, and open cases |
+| `admin` | also manage users and agents |
+
+Passwords are stored as salted scrypt hashes and need at least 12 characters. A login lasts 12 hours (`TRIMTAB_SESSION_HOURS`) in an `HttpOnly`, `SameSite=Strict` cookie; ten wrong passwords in a row lock the account for 15 minutes. Disabling a user or resetting their password ends their sessions at once. The last active admin can't be demoted or disabled. Logins, failed logins and every account change are in the audit log.
+
+The server listens on `127.0.0.1` by default. Before making it reachable from other machines, put it behind HTTPS and set `TRIMTAB_SECURE_COOKIES=true`.
+
 ## API
 
-All routes are under `/api`. Proposing actions needs an agent token; humans don't log in yet, so the server only listens on `127.0.0.1`.
+All routes are under `/api`. Agents authenticate with `Authorization: Bearer <token>`; people with the session cookie, plus the header `X-Trimtab-Request: 1` on every state-changing request (CSRF protection; the console sends it).
 
-| Method | Path | Purpose |
-|---|---|---|
-| `POST` | `/cases` | Open a case (`title`, optional `source`) |
-| `GET` | `/cases` | Cases with action counts |
-| `GET` | `/cases/:id` · `/cases/:id/actions` | A case and its actions |
-| `POST` | `/actions` | Propose an action as the agent of the bearer token (`caseId`, `type`, `target`, `payload`, `reason`, optional `compensation`); the policy decides at once |
-| `GET` | `/actions?status=&caseId=` | List actions, oldest first |
-| `GET` | `/actions/:id` | Read an action |
-| `POST` | `/actions/:id/approve` · `/actions/:id/reject` | Decide a queued action (optional `comment`) |
-| `GET` | `/audit?afterSeq=&limit=&caseId=` | Read the audit log page by page |
-| `GET` | `/audit/verify` | Verify the hash chain |
-| `GET` | `/agents` · `/agents/:id` | Registered agents and their status (never their tokens) |
-| `GET` | `/policy` · `/me` | The active policy; the configured operator |
+| Method | Path | Who | Purpose |
+|---|---|---|---|
+| `GET` | `/health` | anyone | Liveness check |
+| `POST` | `/auth/login` · `/auth/logout` | anyone · logged in | Start or end a session (`userId`, `password`) |
+| `GET` | `/auth/session` | logged in | The current user |
+| `POST` | `/auth/password` | logged in | Change one's own password (`currentPassword`, `newPassword`) |
+| `GET` | `/cases` · `/cases/:id` · `/cases/:id/actions` | auditor | Cases, with action counts, and their actions |
+| `POST` | `/cases` | agent or approver | Open a case (`title`, optional `source`) |
+| `POST` | `/actions` | agent | Propose an action as the agent of the token (`caseId`, `type`, `target`, `payload`, `reason`, optional `compensation`); the policy decides at once |
+| `GET` | `/actions?status=&caseId=` · `/actions/:id` | auditor | Actions, oldest first |
+| `POST` | `/actions/:id/approve` · `/actions/:id/reject` | approver | Decide a queued action (optional `comment`) |
+| `GET` | `/audit?afterSeq=&limit=&caseId=` · `/audit/verify` | auditor | Read the audit log page by page; verify the hash chain |
+| `GET` | `/agents` · `/agents/:id` | auditor | Agents and their status (never their tokens) |
+| `POST` | `/agents` · `/agents/:id/pause` · `/resume` · `/rotate` | admin | Register and manage agents; new tokens are returned once |
+| `GET` · `POST` | `/users` | admin | List users; create one (`id`, `displayName`, `role`), its password returned once |
+| `PATCH` | `/users/:id` | admin | Change `role` or `status` |
+| `POST` | `/users/:id/reset-password` | admin | New random password, returned once |
+| `GET` | `/policy` | auditor | The active policy |
 
 ## Layout
 

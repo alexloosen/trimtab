@@ -5,7 +5,14 @@ import { loadConfig, loadPolicy } from './config.ts';
 const config = loadConfig();
 const policy = await loadPolicy(config.policyFile);
 const pool = createPool(config.databaseUrl);
-const app = buildApp({ pool, policy, operator: config.operator, consoleDir: config.consoleDir, logger: true });
+const app = buildApp({
+  pool,
+  policy,
+  secureCookies: config.secureCookies,
+  sessionHours: config.sessionHours,
+  consoleDir: config.consoleDir,
+  logger: true,
+});
 
 async function shutdown(): Promise<void> {
   await app.close();
@@ -15,5 +22,8 @@ async function shutdown(): Promise<void> {
 process.once('SIGINT', () => void shutdown());
 process.once('SIGTERM', () => void shutdown());
 
-app.log.info(`Policy ${policy.version}, operator ${config.operator?.id ?? '(none: decisions are refused)'}`);
+if (!['127.0.0.1', 'localhost', '::1'].includes(config.host) && !config.secureCookies) {
+  app.log.warn('Listening beyond localhost without TRIMTAB_SECURE_COOKIES=true: session cookies would travel unencrypted. Put the server behind HTTPS.');
+}
+app.log.info(`Policy ${policy.version}`);
 await app.listen({ host: config.host, port: config.port });

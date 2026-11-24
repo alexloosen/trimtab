@@ -1,5 +1,6 @@
 import type { FastifyPluginAsync } from 'fastify';
 import type { Services } from '../services/index.ts';
+import { requireRole } from './auth.ts';
 import { UUID } from './schemas.ts';
 
 interface AuditQuerystring {
@@ -18,10 +19,13 @@ const AUDIT_QUERYSTRING = {
   },
 } as const;
 
+/** Reading and verifying the audit log; auditors and above. */
 export const auditRoutes: FastifyPluginAsync<{ services: Services }> = async (api, { services }) => {
-  api.get<{ Querystring: AuditQuerystring }>('/audit', { schema: { querystring: AUDIT_QUERYSTRING } }, async (request) =>
+  const read = { onRequest: requireRole('auditor') };
+
+  api.get<{ Querystring: AuditQuerystring }>('/audit', { ...read, schema: { querystring: AUDIT_QUERYSTRING } }, async (request) =>
     services.audit.read(request.query),
   );
 
-  api.get('/audit/verify', async () => services.audit.verify());
+  api.get('/audit/verify', read, async () => services.audit.verify());
 };

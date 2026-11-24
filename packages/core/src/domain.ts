@@ -27,6 +27,33 @@ export interface Agent {
   updatedAt: string;
 }
 
+/** Ordered from least to most privileged: each role can do everything the ones before it can. */
+export const ROLES = ['auditor', 'approver', 'admin'] as const;
+export type Role = (typeof ROLES)[number];
+
+export function hasRole(role: Role, required: Role): boolean {
+  return ROLES.indexOf(role) >= ROLES.indexOf(required);
+}
+
+export const USER_STATUSES = ['active', 'disabled'] as const;
+export type UserStatus = (typeof USER_STATUSES)[number];
+
+/** A human account. Credentials are never part of this type. */
+export interface User {
+  id: string;
+  displayName: string;
+  role: Role;
+  /** A disabled user cannot log in, and their sessions end. */
+  status: UserStatus;
+  lastLoginAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export function actorOf(user: Pick<User, 'id'>): Actor {
+  return { type: 'human', id: user.id };
+}
+
 export const CASE_STATUSES = ['open', 'closed'] as const;
 export type CaseStatus = (typeof CASE_STATUSES)[number];
 

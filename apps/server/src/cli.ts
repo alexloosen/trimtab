@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 import { parseArgs } from 'node:util';
-import type { Actor, Agent } from '@trimtab/core';
+import type { Actor, Agent, Role, User } from '@trimtab/core';
 import { createPool, migrate, type Pool } from '@trimtab/db';
 import { loadConfig, loadPolicy } from './config.ts';
 import { seedDemo } from './demo.ts';
-import { createServices, type AgentWithToken, type Services } from './services/index.ts';
+import { createServices, type AgentWithToken, type Services, type UserWithPassword } from './services/index.ts';
 
 const USAGE = `Usage: trimtab <command>
 
@@ -17,9 +17,20 @@ Commands:
   agent list                              List agents and their status
   agent pause <id>                        Refuse the agent's token until it is resumed
   agent resume <id>                       Accept the agent's token again
-  agent rotate <id>                       Issue a new token; the old one stops working`;
+  agent rotate <id>                       Issue a new token; the old one stops working
+  user add <id> --name <name> --role <r>  Create a person's account (auditor, approver or admin); prints a password once
+  user list                               List accounts
+  user role <id> <role>                   Change a person's role
+  user disable <id> | enable <id>         Block or unblock logging in; disabling ends all sessions
+  user reset-password <id>                Set a new random password, printed once; ends all sessions
 
-/** Who the audit log records for changes made through the CLI, until humans authenticate. */
+Day-to-day management happens in the console. The CLI is for setting up the first admin and for
+recovery; it needs direct database access, and its changes are recorded as system:cli.`;
+
+/**
+ * The actor recorded for changes made through the CLI. Whoever runs it has direct database access,
+ * which is above every role in the console, so it is recorded as the system itself.
+ */
 const CLI: Actor = { type: 'system', id: 'cli' };
 
 interface Context {
@@ -27,7 +38,7 @@ interface Context {
   pool: Pool;
   /** Positional arguments after the command words. */
   args: string[];
-  options: { description?: string };
+  options: { description?: string; name?: string; role?: string };
 }
 
 type Command = (context: Context) => Promise<number>;
@@ -35,6 +46,15 @@ type Command = (context: Context) => Promise<number>;
 function printToken({ agent, token }: AgentWithToken): void {
   console.log(`Token for agent ${agent.id} (shown only once, store it now):\n\n  ${token}\n`);
   console.log(`Agents send it as the header: Authorization: Bearer ${token.slice(0, 6)}…`);
+}
+
+function printPassword({ user, password }: UserWithPassword): void {
+  console.log(`Password for ${user.id} (shown only once; they can change it in the console):\n\n  ${password}\n`);
+}
+
+function formatUser(user: User): string {
+  const login = user.lastLoginAt ? `last login ${user.lastLoginAt.slice(0, 16).replace('T', ' ')}` : 'never logged in';
+  return `${user.id.padEnd(20)} ${user.role.padEnd(9)} ${user.status.padEnd(9)} ${login.padEnd(28)} ${user.displayName}`;
 }
 
 function formatAgent(agent: Agent): string {
@@ -102,13 +122,57 @@ const COMMANDS: Record<string, Command> = {
     printToken(rotated);
     return 0;
   },
+  'user add': async ({ services, args, options }) => {
+    const usage = 'trimtab user add <id> --name <display name> --role <auditor|approver|admin>';
+    const id = requireId(args, usage);
+    if (!options.name || !options.role) throw new UsageError(usage);
+    const created = await services.users.create(id, options.name, options.role as Role, CLI);
+    console.log(`User ${created.user.id} (${created.user.role}) created.`);
+    printPassword(created);
+    return 0;
+  },
+  'user list': async ({ services }) => {
+    const users = await services.users.list();
+    if (users.length === 0) console.log('No users yet. Create the first admin with: trimtab user add <id> --name <name> --role admin');
+    for (const user of users) console.log(formatUser(user));
+    return 0;
+  },
+  'user role': async ({ services, args }) => {
+    const usage = 'trimtab user role <id> <auditor|approver|admin>';
+    const [id, role] = args;
+    if (!id || !role) throw new UsageError(usage);
+    const user = await services.users.changeRole(id, role as Role, CLI);
+    console.log(`${user.id} is now ${user.role}.`);
+    return 0;
+  },
+  'user disable': async ({ services, args }) => {
+    const user = await services.users.disable(requireId(args, 'trimtab user disable <id>'), CLI);
+    console.log(`${user.id} is disabled; their sessions have ended.`);
+    return 0;
+  },
+  'user enable': async ({ services, args }) => {
+    const user = await services.users.enable(requireId(args, 'trimtab user enable <id>'), CLI);
+    console.log(`${user.id} can log in again.`);
+    return 0;
+  },
+  'user reset-password': async ({ services, args }) => {
+    const reset = await services.users.resetPassword(requireId(args, 'trimtab user reset-password <id>'), CLI);
+    console.log(`New password set for ${reset.user.id}; their sessions have ended.`);
+    printPassword(reset);
+    return 0;
+  },
 };
 
 async function run(argv: string[]): Promise<number> {
   const { positionals, values } = parseArgs({
     args: argv,
     allowPositionals: true,
-    options: { description: { type: 'string', short: 'd' }, help: { type: 'boolean', short: 'h' } },
+    options: {
+      description: { type: 'string', short: 'd' },
+      name: { type: 'string', short: 'n' },
+      role: { type: 'string', short: 'r' },
+      help: { type: 'boolean', short: 'h' },
+    },
   });
   const name = positionals.slice(0, 2).join(' ');
 
@@ -129,7 +193,8 @@ async function run(argv: string[]): Promise<number> {
   const pool = createPool(config.databaseUrl);
   try {
     const services = createServices(pool, await loadPolicy(config.policyFile));
-    return await command({ services, pool, args: positionals.slice(2), options: { description: values.description } });
+    const options = { description: values.description, name: values.name, role: values.role };
+    return await command({ services, pool, args: positionals.slice(2), options });
   } finally {
     await pool.end();
   }

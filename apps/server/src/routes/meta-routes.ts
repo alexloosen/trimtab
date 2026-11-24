@@ -1,17 +1,10 @@
-import type { Actor } from '@trimtab/core';
 import type { FastifyPluginAsync } from 'fastify';
 import type { Services } from '../services/index.ts';
+import { requireRole } from './auth.ts';
 
-export interface MetaRoutesOptions {
-  services: Services;
-  operator: Actor | null;
-}
-
-/** Health check, the active policy and who decides in this instance. */
-export const metaRoutes: FastifyPluginAsync<MetaRoutesOptions> = async (api, { services, operator }) => {
+/** Health check (public) and the active policy. */
+export const metaRoutes: FastifyPluginAsync<{ services: Services }> = async (api, { services }) => {
   api.get('/health', async () => ({ ok: true }));
 
-  api.get('/me', async () => ({ operator }));
-
-  api.get('/policy', async () => services.actions.policy);
+  api.get('/policy', { onRequest: requireRole('auditor') }, async () => services.actions.policy);
 };

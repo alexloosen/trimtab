@@ -1,63 +1,190 @@
+import type { Agent } from '@trimtab/core';
+import { useState, type FormEvent } from 'react';
 import { api } from '../api.ts';
 import { AgentStatusBadge } from '../components/badges.tsx';
 import { Empty, ErrorNote, PageHeader } from '../components/page.tsx';
+import { SecretNotice } from '../components/SecretNotice.tsx';
 import { Time } from '../components/values.tsx';
 import { useRefresh } from '../lib/refresh.ts';
 import { useResource } from '../lib/resource.ts';
+import { can, useSession } from '../lib/session.ts';
 
-/** Registered agents. Read-only until humans log in; managing them happens through the CLI. */
+interface Secret {
+  title: string;
+  value: string;
+}
+
+function RegisterAgentForm({ onRegistered }: { onRegistered: (secret: Secret) => void }) {
+  const [id, setId] = useState('');
+  const [description, setDescription] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      const { agent, token } = await api.registerAgent(id.trim(), description.trim());
+      setId('');
+      setDescription('');
+      onRegistered({ title: `Token for agent ${agent.id}`, value: token });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <form className="card form-card" onSubmit={submit}>
+      <div className="form-grid">
+        <label className="field">
+          <span>Agent id</span>
+          <input value={id} onChange={(e) => setId(e.target.value)} placeholder="clarifier" pattern="[a-z0-9][a-z0-9._\-]*" required disabled={busy} />
+        </label>
+        <label className="field wide-field">
+          <span>What it does</span>
+          <input value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Asks customers follow-up questions" disabled={busy} />
+        </label>
+      </div>
+      {error && (
+        <p className="error-note" role="alert">
+          {error}
+        </p>
+      )}
+      <div className="row">
+        <button type="submit" className="button primary" disabled={busy}>
+          {busy ? 'Registering…' : 'Register agent'}
+        </button>
+        <span className="muted small">Its token is shown once; configure the agent with it.</span>
+      </div>
+    </form>
+  );
+}
+
+function AgentActions({ agent, onSecret, onError }: { agent: Agent; onSecret: (s: Secret) => void; onError: (e: string) => void }) {
+  const { bump } = useRefresh();
+  const [busy, setBusy] = useState(false);
+
+  async function run(task: () => Promise<unknown>) {
+    setBusy(true);
+    try {
+      await task();
+      bump();
+    } catch (e) {
+      onError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="row">
+      <button
+        type="button"
+        className="button small"
+        disabled={busy}
+        onClick={() => run(() => (agent.status === 'active' ? api.pauseAgent(agent.id) : api.resumeAgent(agent.id)))}
+      >
+        {agent.status === 'active' ? 'Pause' : 'Resume'}
+      </button>
+      <button
+        type="button"
+        className="button small"
+        disabled={busy}
+        onClick={() =>
+          window.confirm(`Issue a new token for ${agent.id}? The current one stops working at once.`) &&
+          run(async () => {
+            const { token } = await api.rotateAgentToken(agent.id);
+            onSecret({ title: `New token for agent ${agent.id}`, value: token });
+          })
+        }
+      >
+        {agent.hasToken ? 'Rotate token' : 'Issue token'}
+      </button>
+    </div>
+  );
+}
+
+/** Registered agents; admins register, pause and resume them and rotate their tokens. */
 export function AgentsView() {
-  const { version } = useRefresh();
+  const { user } = useSession();
+  const isAdmin = can(user, 'admin');
+  const { version, bump } = useRefresh();
   const agents = useResource(`agents:${version}`, api.agents, 10000);
+  const [secret, setSecret] = useState<Secret | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
   return (
     <>
       <PageHeader title="Agents">
         <span className="muted">Every agent proposes actions with its own token; a paused agent's token is refused.</span>
       </PageHeader>
+      {secret && <SecretNotice title={secret.title} secret={secret.value} onDone={() => setSecret(null)} />}
       {agents.error && <ErrorNote error={agents.error} />}
-      {agents.data?.length === 0 && (
-        <Empty title="No agents registered.">
-          Register one with <code>npm run trimtab -- agent add &lt;id&gt;</code>; it prints the agent's token once.
-        </Empty>
+      {error && (
+        <p className="error-note" role="alert">
+          {error}
+        </p>
       )}
+      {agents.data?.length === 0 && <Empty title="No agents registered.">{isAdmin ? 'Register the first one below.' : 'An admin registers them.'}</Empty>}
       {agents.data && agents.data.length > 0 && (
-        <>
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>Agent</th>
-                  <th>Description</th>
-                  <th>Status</th>
-                  <th>Token</th>
-                  <th>Registered</th>
+        <div className="table-wrap">
+          <table className="table">
+            <thead>
+              <tr>
+                <th>Agent</th>
+                <th>Description</th>
+                <th>Status</th>
+                <th>Token</th>
+                <th>Registered</th>
+                {isAdmin && <th />}
+              </tr>
+            </thead>
+            <tbody>
+              {agents.data.map((agent) => (
+                <tr key={agent.id}>
+                  <td>
+                    <code>{agent.id}</code>
+                  </td>
+                  <td className="wide">{agent.description || <span className="muted">—</span>}</td>
+                  <td>
+                    <AgentStatusBadge status={agent.status} />
+                  </td>
+                  <td className="muted nowrap">
+                    {agent.hasToken && agent.tokenCreatedAt ? (
+                      <>
+                        issued <Time iso={agent.tokenCreatedAt} />
+                      </>
+                    ) : (
+                      'none'
+                    )}
+                  </td>
+                  <td className="muted nowrap">
+                    <Time iso={agent.createdAt} />
+                  </td>
+                  {isAdmin && (
+                    <td className="nowrap">
+                      <AgentActions agent={agent} onSecret={setSecret} onError={setError} />
+                    </td>
+                  )}
                 </tr>
-              </thead>
-              <tbody>
-                {agents.data.map((agent) => (
-                  <tr key={agent.id}>
-                    <td>
-                      <code>{agent.id}</code>
-                    </td>
-                    <td className="wide">{agent.description || <span className="muted">—</span>}</td>
-                    <td>
-                      <AgentStatusBadge status={agent.status} />
-                    </td>
-                    <td className="muted nowrap">{agent.hasToken && agent.tokenCreatedAt ? <>issued <Time iso={agent.tokenCreatedAt} /></> : 'none'}</td>
-                    <td className="muted nowrap">
-                      <Time iso={agent.createdAt} />
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          <p className="hint section">
-            Manage agents with the CLI: <code>agent add</code>, <code>pause</code>, <code>resume</code> and <code>rotate</code> (see{' '}
-            <code>npm run trimtab -- help</code>). They move into the console once people log in.
-          </p>
-        </>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {isAdmin && (
+        <section className="section">
+          <h2>Register an agent</h2>
+          <RegisterAgentForm
+            onRegistered={(registered) => {
+              setSecret(registered);
+              bump();
+            }}
+          />
+        </section>
       )}
     </>
   );

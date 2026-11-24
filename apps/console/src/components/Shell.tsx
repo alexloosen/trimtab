@@ -1,9 +1,9 @@
-import type { Actor } from '@trimtab/core';
 import type { ReactNode } from 'react';
 import { api } from '../api.ts';
 import { useResource } from '../lib/resource.ts';
 import type { Route } from '../lib/router.ts';
-import { ActorName, Hash } from './values.tsx';
+import { can, useSession } from '../lib/session.ts';
+import { Hash } from './values.tsx';
 
 function ChainBadge({ version }: { version: number }) {
   const chain = useResource(`chain:${version}`, api.verify, 10000);
@@ -33,13 +33,13 @@ export interface ShellProps {
   /** Bumped after every change; reloads the chain status. */
   version: number;
   queuedCount: number | undefined;
-  /** undefined while loading, null when no operator is configured. */
-  operator: Actor | null | undefined;
   children: ReactNode;
 }
 
-/** The frame around every page: sidebar navigation, chain status, content. */
-export function Shell({ route, version, queuedCount, operator, children }: ShellProps) {
+/** The frame around every page: sidebar navigation, the logged-in user, chain status, content. */
+export function Shell({ route, version, queuedCount, children }: ShellProps) {
+  const { user, logout } = useSession();
+
   return (
     <div className="shell">
       <aside className="sidebar">
@@ -51,16 +51,18 @@ export function Shell({ route, version, queuedCount, operator, children }: Shell
           <NavLink href="#/" label="Inbox" active={route.name === 'inbox'} count={queuedCount} />
           <NavLink href="#/cases" label="Cases" active={route.name === 'cases' || route.name === 'case'} />
           <NavLink href="#/agents" label="Agents" active={route.name === 'agents'} />
+          {can(user, 'admin') && <NavLink href="#/users" label="Users" active={route.name === 'users'} />}
           <NavLink href="#/audit" label="Audit log" active={route.name === 'audit'} />
           <NavLink href="#/policy" label="Policy" active={route.name === 'policy'} />
         </nav>
-        <div className="sidebar-foot muted small">
-          {operator === null && 'No operator configured'}
-          {operator && (
-            <>
-              Operator <ActorName actor={operator} />
-            </>
-          )}
+        <div className="sidebar-foot">
+          <a className={route.name === 'account' ? 'user-link active' : 'user-link'} href="#/account">
+            <span className="user-name">{user.displayName}</span>
+            <span className="muted small">{user.role}</span>
+          </a>
+          <button type="button" className="button small" onClick={() => void logout()}>
+            Log out
+          </button>
         </div>
       </aside>
       <div className="main">

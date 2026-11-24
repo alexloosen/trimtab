@@ -1,14 +1,8 @@
-import { ACTION_STATUSES, ACTION_TYPE_PATTERN_SOURCE, type ActionStatus, type Actor, type JsonObject } from '@trimtab/core';
+import { ACTION_STATUSES, ACTION_TYPE_PATTERN_SOURCE, actorOf, type ActionStatus, type JsonObject } from '@trimtab/core';
 import type { FastifyPluginAsync } from 'fastify';
 import type { Services } from '../services/index.ts';
-import { agentOf, requireAgent } from './agent-auth.ts';
+import { agentOf, humanOf, requireAgent, requireRole } from './auth.ts';
 import { ID_PARAMS, UUID, type IdParams } from './schemas.ts';
-
-export interface ActionRoutesOptions {
-  services: Services;
-  /** The human recorded for approvals and rejections; null refuses decisions. */
-  operator: Actor | null;
-}
 
 /** The proposing agent is not part of the body: it is whoever the bearer token belongs to. */
 interface ProposeActionBody {
@@ -63,26 +57,30 @@ const DECISION_SCHEMA = {
   },
 } as const;
 
-export const actionRoutes: FastifyPluginAsync<ActionRoutesOptions> = async (api, { services, operator }) => {
-  api.get<{ Querystring: ActionsQuerystring }>('/actions', { schema: { querystring: ACTIONS_QUERYSTRING } }, async (request) =>
+/** Agents propose; approvers decide; everyone logged in can read. */
+export const actionRoutes: FastifyPluginAsync<{ services: Services }> = async (api, { services }) => {
+  const read = { onRequest: requireRole('auditor') };
+
+  api.get<{ Querystring: ActionsQuerystring }>('/actions', { ...read, schema: { querystring: ACTIONS_QUERYSTRING } }, async (request) =>
     services.actions.list(request.query),
   );
 
   api.post<{ Body: ProposeActionBody }>(
     '/actions',
     // onRequest runs before the body is parsed: unauthenticated callers learn nothing about the schema.
-    { schema: { body: PROPOSE_ACTION_BODY }, onRequest: requireAgent(services.agents) },
+    { schema: { body: PROPOSE_ACTION_BODY }, onRequest: requireAgent() },
     async (request, reply) => {
       const action = await services.actions.propose({ ...request.body, agentId: agentOf(request).id });
       return reply.code(201).send(action);
     },
   );
 
-  api.get<{ Params: IdParams }>('/actions/:id', { schema: { params: ID_PARAMS } }, async (request) =>
+  api.get<{ Params: IdParams }>('/actions/:id', { ...read, schema: { params: ID_PARAMS } }, async (request) =>
     services.actions.get(request.params.id),
   );
 
   const decisionOptions = {
+    onRequest: requireRole('approver'),
     schema: DECISION_SCHEMA,
     // The comment is optional, so a request without any body is fine.
     preValidation: async (request: { body: unknown }) => {
@@ -94,11 +92,8 @@ export const actionRoutes: FastifyPluginAsync<ActionRoutesOptions> = async (api,
     ['approve', true],
     ['reject', false],
   ] as const) {
-    api.post<{ Params: IdParams; Body: DecisionBody }>(`/actions/:id/${verb}`, decisionOptions, async (request, reply) => {
-      if (!operator) {
-        return reply.code(403).send({ error: 'No operator is configured (TRIMTAB_OPERATOR), so nobody can be recorded as deciding.' });
-      }
-      return services.actions.decide(request.params.id, { approve, by: operator, comment: request.body.comment });
-    });
+    api.post<{ Params: IdParams; Body: DecisionBody }>(`/actions/:id/${verb}`, decisionOptions, async (request) =>
+      services.actions.decide(request.params.id, { approve, by: actorOf(humanOf(request).user), comment: request.body.comment }),
+    );
   }
 };

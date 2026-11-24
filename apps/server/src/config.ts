@@ -1,6 +1,5 @@
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { isActorId, type Actor } from '@trimtab/core';
 import { parsePolicy, type Policy } from '@trimtab/policy';
 
 const REPO_ROOT = fileURLToPath(new URL('../../../', import.meta.url));
@@ -12,28 +11,32 @@ export interface Config {
   policyFile: string;
   /** Where the built console is; served at / if it exists. */
   consoleDir: string;
-  /**
-   * The human who approves and rejects in this instance. Stand-in until there is authentication
-   * (phase 1b): without it, the API refuses decisions, because a decision needs a known actor.
-   */
-  operator: Actor | null;
+  /** Send the session cookie only over HTTPS. Must be on whenever the server is reachable beyond localhost. */
+  secureCookies: boolean;
+  sessionHours: number;
+}
+
+function positiveNumber(name: string, value: string | undefined, fallback: number): number {
+  if (value === undefined || value === '') return fallback;
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed) || parsed <= 0) throw new Error(`${name} must be a positive number, got "${value}"`);
+  return parsed;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
-  const port = Number(env.PORT ?? 4100);
-  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error(`PORT must be a port number, got "${env.PORT}"`);
-  const operatorId = env.TRIMTAB_OPERATOR?.trim() || null;
-  if (operatorId !== null && !isActorId(operatorId)) {
-    throw new Error(`TRIMTAB_OPERATOR must be lower case letters, digits, ".", "_" or "-", got "${operatorId}"`);
+  const port = positiveNumber('PORT', env.PORT, 4100);
+  if (!Number.isInteger(port) || port > 65535) throw new Error(`PORT must be a port number, got "${env.PORT}"`);
+  if (env.TRIMTAB_OPERATOR) {
+    throw new Error('TRIMTAB_OPERATOR is no longer used: people log in now. Remove it and create users with "trimtab user add".');
   }
   return {
     databaseUrl: env.DATABASE_URL ?? 'postgres://trimtab:trimtab@localhost:5432/trimtab',
-    // Loopback only until there is authentication.
     host: env.HOST ?? '127.0.0.1',
     port,
     policyFile: env.TRIMTAB_POLICY_FILE ?? `${REPO_ROOT}policies/default.yaml`,
     consoleDir: env.TRIMTAB_CONSOLE_DIR ?? `${REPO_ROOT}apps/console/dist`,
-    operator: operatorId === null ? null : { type: 'human', id: operatorId },
+    secureCookies: env.TRIMTAB_SECURE_COOKIES === 'true',
+    sessionHours: positiveNumber('TRIMTAB_SESSION_HOURS', env.TRIMTAB_SESSION_HOURS, 12),
   };
 }
 

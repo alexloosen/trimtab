@@ -1,12 +1,11 @@
-import type { Actor } from '@trimtab/core';
-import { api } from '../api.ts';
+﻿import { api } from '../api.ts';
 import { ActionCard } from '../components/ActionCard.tsx';
 import { Empty, ErrorNote, PageHeader } from '../components/page.tsx';
 import { useRefresh } from '../lib/refresh.ts';
 import { useResource } from '../lib/resource.ts';
 
 /** The queue of actions the policy holds back for a human, oldest first. */
-export function InboxView({ operator }: { operator: Actor | null }) {
+export function InboxView() {
   const { version } = useRefresh();
   const queue = useResource(`queue:${version}`, () => api.actions('queued'), 5000);
   const cases = useResource(`cases:${version}`, api.cases);
@@ -25,7 +24,7 @@ export function InboxView({ operator }: { operator: Actor | null }) {
       )}
       <div className="stack">
         {queue.data?.map((action) => (
-          <ActionCard key={action.id} action={action} caseTitle={titles.get(action.caseId) ?? 'Unknown case'} operator={operator} />
+          <ActionCard key={action.id} action={action} caseTitle={titles.get(action.caseId) ?? 'Unknown case'} />
         ))}
       </div>
     </>

@@ -23,11 +23,11 @@ test('the audit log can be filtered by case and paged', async () => {
     ['case.opened', 'action.proposed', 'action.evaluated'],
   );
 
-  // Entry 1 is the agent's registration, 2 the first case.
-  const page = await api.inject({ method: 'GET', url: '/api/audit?afterSeq=2&limit=1' });
+  const firstOpened = (await api.auditEntries()).find((e) => e.subject.id === first.id)!;
+  const page = await api.inject({ method: 'GET', url: `/api/audit?afterSeq=${firstOpened.seq}&limit=1` });
   const body = page.json<{ entries: AuditEntry[]; nextAfterSeq: number }>();
   assert.deepEqual(body.entries.map((e) => e.subject.id), [second.id]);
-  assert.equal(body.nextAfterSeq, 3);
+  assert.equal(body.nextAfterSeq, firstOpened.seq + 1);
 });
 
 test('verify reports the whole chain', async () => {

@@ -37,7 +37,8 @@ test('migration 003 adopts agents that proposed actions before agents were regis
     );
   }
 
-  assert.deepEqual(await migrate(pool), ['003_agents.sql']);
+  const applied = await migrate(pool);
+  assert.equal(applied[0], '003_agents.sql', 'the remaining migrations start with 003');
   const agents = await pool.query<{ id: string; status: string; token_hash: string | null }>(
     'SELECT id, status, token_hash FROM agents ORDER BY id',
   );

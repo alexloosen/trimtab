@@ -1,4 +1,4 @@
-import type { Action, ActionStatus, Actor, Agent, AuditEntry, Case, CaseSummary } from '@trimtab/core';
+import type { Action, ActionStatus, Agent, AuditEntry, Case, CaseSummary, Role, User, UserStatus } from '@trimtab/core';
 import type { Policy } from '@trimtab/policy';
 
 export class ApiError extends Error {
@@ -11,10 +11,18 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(method: 'GET' | 'POST', path: string, body?: unknown): Promise<T> {
+let onUnauthorized: () => void = () => {};
+
+/** Called whenever the API answers 401, e.g. because the session expired; the app then shows the login. */
+export function setUnauthorizedHandler(handler: () => void): void {
+  onUnauthorized = handler;
+}
+
+async function request<T>(method: 'GET' | 'POST' | 'PATCH', path: string, body?: unknown): Promise<T> {
   const response = await fetch(`/api${path}`, {
     method,
-    headers: body === undefined ? undefined : { 'content-type': 'application/json' },
+    // The server requires this header on state-changing requests from browsers (CSRF protection).
+    headers: { 'x-trimtab-request': '1', ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const text = await response.text();
@@ -25,6 +33,7 @@ async function request<T>(method: 'GET' | 'POST', path: string, body?: unknown):
     throw new ApiError(response.status, `Unexpected response from the server (${response.status})`);
   }
   if (!response.ok) {
+    if (response.status === 401 && path !== '/auth/login') onUnauthorized();
     const message = (data as { error?: string } | null)?.error ?? response.statusText;
     throw new ApiError(response.status, message);
   }
@@ -41,9 +50,25 @@ export interface AuditPage {
 }
 
 export const api = {
-  me: () => request<{ operator: Actor | null }>('GET', '/me'),
-  policy: () => request<Policy>('GET', '/policy'),
+  session: () => request<{ user: User }>('GET', '/auth/session'),
+  login: (userId: string, password: string) => request<{ user: User }>('POST', '/auth/login', { userId, password }),
+  logout: () => request<{ ok: true }>('POST', '/auth/logout'),
+  changePassword: (currentPassword: string, newPassword: string) =>
+    request<{ ok: true }>('POST', '/auth/password', { currentPassword, newPassword }),
+
+  users: () => request<User[]>('GET', '/users'),
+  createUser: (id: string, displayName: string, role: Role) =>
+    request<{ user: User; password: string }>('POST', '/users', { id, displayName, role }),
+  updateUser: (id: string, change: { role: Role } | { status: UserStatus }) => request<User>('PATCH', `/users/${id}`, change),
+  resetPassword: (id: string) => request<{ user: User; password: string }>('POST', `/users/${id}/reset-password`),
+
   agents: () => request<Agent[]>('GET', '/agents'),
+  registerAgent: (id: string, description: string) => request<{ agent: Agent; token: string }>('POST', '/agents', { id, description }),
+  pauseAgent: (id: string) => request<Agent>('POST', `/agents/${id}/pause`),
+  resumeAgent: (id: string) => request<Agent>('POST', `/agents/${id}/resume`),
+  rotateAgentToken: (id: string) => request<{ agent: Agent; token: string }>('POST', `/agents/${id}/rotate`),
+
+  policy: () => request<Policy>('GET', '/policy'),
   cases: () => request<CaseSummary[]>('GET', '/cases'),
   case: (id: string) => request<Case>('GET', `/cases/${id}`),
   caseActions: (id: string) => request<Action[]>('GET', `/cases/${id}/actions`),

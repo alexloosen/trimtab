@@ -1,0 +1,72 @@
+import { actorOf, ACTOR_ID_PATTERN_SOURCE, ROLES, type Role, type UserStatus } from '@trimtab/core';
+import type { FastifyPluginAsync } from 'fastify';
+import type { Services } from '../services/index.ts';
+import { humanOf, requireRole } from './auth.ts';
+
+const USER_PARAMS = {
+  type: 'object',
+  required: ['id'],
+  properties: { id: { type: 'string', pattern: ACTOR_ID_PATTERN_SOURCE } },
+} as const;
+
+interface CreateUserBody {
+  id: string;
+  displayName: string;
+  role: Role;
+}
+
+const CREATE_USER_BODY = {
+  type: 'object',
+  required: ['id', 'displayName', 'role'],
+  additionalProperties: false,
+  properties: {
+    id: { type: 'string', pattern: ACTOR_ID_PATTERN_SOURCE },
+    displayName: { type: 'string', minLength: 1, maxLength: 200 },
+    role: { type: 'string', enum: [...ROLES] },
+  },
+} as const;
+
+interface UpdateUserBody {
+  role?: Role;
+  status?: UserStatus;
+}
+
+const UPDATE_USER_BODY = {
+  type: 'object',
+  additionalProperties: false,
+  minProperties: 1,
+  maxProperties: 1,
+  properties: {
+    role: { type: 'string', enum: [...ROLES] },
+    status: { type: 'string', enum: ['active', 'disabled'] },
+  },
+} as const;
+
+/** User management, for admins only. New and reset passwords are returned once. */
+export const userRoutes: FastifyPluginAsync<{ services: Services }> = async (api, { services }) => {
+  const admin = { onRequest: requireRole('admin') };
+
+  api.get('/users', admin, async () => services.users.list());
+
+  api.post<{ Body: CreateUserBody }>('/users', { ...admin, schema: { body: CREATE_USER_BODY } }, async (request, reply) => {
+    const { id, displayName, role } = request.body;
+    const created = await services.users.create(id, displayName, role, actorOf(humanOf(request).user));
+    return reply.code(201).send(created);
+  });
+
+  api.patch<{ Params: { id: string }; Body: UpdateUserBody }>(
+    '/users/:id',
+    { ...admin, schema: { params: USER_PARAMS, body: UPDATE_USER_BODY } },
+    async (request) => {
+      const by = actorOf(humanOf(request).user);
+      const { id } = request.params;
+      const { role, status } = request.body;
+      if (role) return services.users.changeRole(id, role, by);
+      return status === 'disabled' ? services.users.disable(id, by) : services.users.enable(id, by);
+    },
+  );
+
+  api.post<{ Params: { id: string } }>('/users/:id/reset-password', { ...admin, schema: { params: USER_PARAMS } }, async (request) =>
+    services.users.resetPassword(request.params.id, actorOf(humanOf(request).user)),
+  );
+};

@@ -1,5 +1,6 @@
 import type { FastifyPluginAsync } from 'fastify';
 import type { Services } from '../services/index.ts';
+import { actorOfCaller, callerOf, requireAgentOrRole, requireRole } from './auth.ts';
 import { ID_PARAMS, type IdParams } from './schemas.ts';
 
 interface OpenCaseBody {
@@ -17,20 +18,26 @@ const OPEN_CASE_BODY = {
   },
 } as const;
 
+/** Cases are opened by agents (e.g. intake on a new mail) or by approvers; everyone logged in can read them. */
 export const caseRoutes: FastifyPluginAsync<{ services: Services }> = async (api, { services }) => {
-  api.get('/cases', async () => services.cases.list());
+  const read = { onRequest: requireRole('auditor') };
 
-  api.post<{ Body: OpenCaseBody }>('/cases', { schema: { body: OPEN_CASE_BODY } }, async (request, reply) => {
-    // Until there is authentication, the API itself is the actor.
-    const created = await services.cases.open({ ...request.body, openedBy: { type: 'system', id: 'api' } });
-    return reply.code(201).send(created);
-  });
+  api.get('/cases', read, async () => services.cases.list());
 
-  api.get<{ Params: IdParams }>('/cases/:id', { schema: { params: ID_PARAMS } }, async (request) =>
+  api.post<{ Body: OpenCaseBody }>(
+    '/cases',
+    { onRequest: requireAgentOrRole('approver'), schema: { body: OPEN_CASE_BODY } },
+    async (request, reply) => {
+      const created = await services.cases.open({ ...request.body, openedBy: actorOfCaller(callerOf(request)) });
+      return reply.code(201).send(created);
+    },
+  );
+
+  api.get<{ Params: IdParams }>('/cases/:id', { ...read, schema: { params: ID_PARAMS } }, async (request) =>
     services.cases.get(request.params.id),
   );
 
-  api.get<{ Params: IdParams }>('/cases/:id/actions', { schema: { params: ID_PARAMS } }, async (request) =>
+  api.get<{ Params: IdParams }>('/cases/:id/actions', { ...read, schema: { params: ID_PARAMS } }, async (request) =>
     services.cases.actionsOf(request.params.id),
   );
 };

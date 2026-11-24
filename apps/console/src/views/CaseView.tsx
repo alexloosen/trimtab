@@ -1,5 +1,4 @@
-import type { Actor } from '@trimtab/core';
-import { api } from '../api.ts';
+﻿import { api } from '../api.ts';
 import { ActionCard } from '../components/ActionCard.tsx';
 import { StatusBadge, TierBadge } from '../components/badges.tsx';
 import { ErrorNote, PageHeader } from '../components/page.tsx';
@@ -9,7 +8,7 @@ import { useRefresh } from '../lib/refresh.ts';
 import { useResource } from '../lib/resource.ts';
 
 /** One case: what waits for a decision, all its actions, and its history from the audit log. */
-export function CaseView({ id, operator }: { id: string; operator: Actor | null }) {
+export function CaseView({ id }: { id: string }) {
   const { version } = useRefresh();
   const detail = useResource(`case:${id}:${version}`, () => api.case(id));
   const actions = useResource(`case-actions:${id}:${version}`, () => api.caseActions(id), 5000);
@@ -37,7 +36,7 @@ export function CaseView({ id, operator }: { id: string; operator: Actor | null 
           <h2>Waiting for a decision</h2>
           <div className="stack">
             {queued.map((action) => (
-              <ActionCard key={action.id} action={action} operator={operator} />
+              <ActionCard key={action.id} action={action} />
             ))}
           </div>
         </section>

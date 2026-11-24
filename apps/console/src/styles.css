@@ -193,6 +193,29 @@ h4 {
 .sidebar-foot {
   margin-top: auto;
   padding: 0 8px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.user-link {
+  display: flex;
+  flex-direction: column;
+  color: var(--text);
+  padding: 4px 6px;
+  margin: 0 -6px;
+  border-radius: 6px;
+}
+
+.user-link:hover,
+.user-link.active {
+  background: var(--surface-2);
+  text-decoration: none;
+}
+
+.user-name {
+  font-weight: 600;
 }
 
 .main {
@@ -581,6 +604,137 @@ a:focus-visible {
   cursor: default;
 }
 
+.button:not(.primary):not(.danger) {
+  background: var(--surface);
+  color: var(--text);
+  border-color: var(--border);
+}
+
+.button:not(.primary):not(.danger):hover:not(:disabled) {
+  background: var(--surface-2);
+}
+
+.button.small {
+  padding: 3px 10px;
+  font-size: 12.5px;
+}
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Forms */
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.field input,
+.field select,
+.table select {
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-weight: 400;
+}
+
+.table select {
+  padding: 3px 6px;
+}
+
+.field input:focus-visible,
+.field select:focus-visible,
+.table select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.form-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-width: 720px;
+  padding: 16px 18px;
+}
+
+.form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px;
+}
+
+.wide-field {
+  grid-column: span 2;
+}
+
+@media (max-width: 760px) {
+  .wide-field {
+    grid-column: auto;
+  }
+}
+
+.login-page {
+  display: grid;
+  place-items: center;
+  min-height: 100vh;
+  padding: 16px;
+}
+
+.login-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  width: 100%;
+  max-width: 360px;
+  padding: 24px;
+}
+
+.login-brand {
+  padding: 0 0 6px;
+}
+
+.login-card .muted {
+  margin: 0;
+}
+
+.secret-notice {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 16px;
+  padding: 14px 16px;
+  border-radius: var(--radius);
+  border: 1px solid color-mix(in srgb, var(--t2) 45%, transparent);
+  background: color-mix(in srgb, var(--t2) 8%, transparent);
+}
+
+.secret-notice p {
+  margin: 0;
+}
+
+.secret-title {
+  font-weight: 650;
+}
+
+.secret-value {
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
 .button.primary {
   background: var(--accent);
   color: var(--accent-text);
@@ -671,6 +825,11 @@ a:focus-visible {
 
 .table tbody tr:last-child td {
   border-bottom: 0;
+}
+
+/* Identifiers such as "e2e-admin" must not break at their hyphens. */
+.table td > code {
+  white-space: nowrap;
 }
 
 /* A text column that should get the room rather than wrap word by word. */

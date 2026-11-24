@@ -7,6 +7,7 @@
     "trimtab": "./src/cli.ts"
   },
   "dependencies": {
+    "@fastify/cookie": "^11.1.5",
     "@fastify/static": "^10.1.12",
     "@trimtab/core": "*",
     "@trimtab/db": "*",
