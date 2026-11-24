@@ -1,6 +1,6 @@
 # 0015. Circuit breakers open incidents
 
-Status: Proposed
+Status: Accepted (incidents implemented in phase 3, work package 2; breakers follow in work package 3)
 Date: 2026-11-24
 
 ## Context

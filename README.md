@@ -147,6 +147,8 @@ Three kill switches stop everything in their scope at once ([ADR 0014](docs/deci
 
 A banner on every page shows what is stopped, by whom and why. Resuming replays nothing: the inbox shows what waits. The CLI flips the same switches when the console is unreachable.
 
+When something went wrong, an approver opens an **incident** (Incidents page): what is wrong, which agent, optionally pausing it at once. Notes record what was found; resolving it says what was done and can resume what the incident paused. Notes and resolutions stay out of the audit log, which keeps their hashes. Circuit breakers will open incidents on their own ([ADR 0015](docs/decisions/0015-circuit-breakers-and-incidents.md)).
+
 ## People and roles
 
 | Role | May |
@@ -192,6 +194,8 @@ All routes are under `/api`. Agents authenticate with `Authorization: Bearer <to
 | `POST` | `/agents` · `/agents/:id/rotate` | admin | Register agents and issue tokens; new tokens are returned once |
 | `POST` | `/agents/:id/pause` (`reason`) · `/agents/:id/resume` | approver | Kill switch for one agent: tokens refused, runs stopped, approved actions held |
 | `GET` | `/switches` | auditor | Which global kill switches are engaged, by whom and why |
+| `GET` | `/incidents?unresolved=` · `/incidents/:id` | auditor | Incidents, newest first; one with what it is about and its notes |
+| `POST` | `/incidents` · `/incidents/:id/notes` · `/contain` · `/resolve` | approver | Open (`title`, optional `summary`, `agentId`, `pauseAgent`, `caseIds`, `actionIds`, `runIds`), note (`text`), contain, resolve (`resolution`, `release`; lifting a halt needs an admin) |
 | `POST` | `/switches/halt` (`reason`) · `/switches/halt/release` | admin | Halt everything; lift the halt |
 | `POST` | `/switches/pipeline` (`reason`) · `/switches/pipeline/release` | approver | Pause and resume the pipeline |
 | `GET` · `POST` | `/users` | admin | List users; create one (`id`, `displayName`, `role`), its password returned once |

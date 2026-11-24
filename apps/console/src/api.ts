@@ -6,6 +6,8 @@ import type {
   AuditAnchor,
   AuditEntry,
   Case,
+  Incident,
+  IncidentDetail,
   CasePipeline,
   CaseSummary,
   ChainStatus,
@@ -106,6 +108,14 @@ export const api = {
   pauseCasePipeline: (caseId: string) => request<CasePipeline>('POST', `/cases/${caseId}/pipeline/pause`),
   resumeCasePipeline: (caseId: string) => request<CasePipeline>('POST', `/cases/${caseId}/pipeline/resume`),
   switches: () => request<Switches>('GET', '/switches'),
+  incidents: (unresolved = false) => request<Incident[]>('GET', unresolved ? '/incidents?unresolved=true' : '/incidents'),
+  incident: (id: string) => request<IncidentDetail>('GET', `/incidents/${id}`),
+  openIncident: (incident: { title: string; summary: string; agentId?: string; pauseAgent?: boolean; caseIds?: string[] }) =>
+    request<IncidentDetail>('POST', '/incidents', incident),
+  noteIncident: (id: string, text: string) => request<IncidentDetail>('POST', `/incidents/${id}/notes`, { text }),
+  containIncident: (id: string) => request<IncidentDetail>('POST', `/incidents/${id}/contain`),
+  resolveIncident: (id: string, resolution: string, release: boolean) =>
+    request<IncidentDetail>('POST', `/incidents/${id}/resolve`, { resolution, release }),
   halt: (reason: string) => request<Switches>('POST', '/switches/halt', { reason }),
   releaseHalt: () => request<Switches>('POST', '/switches/halt/release'),
   pausePipeline: (reason: string) => request<Switches>('POST', '/switches/pipeline', { reason }),

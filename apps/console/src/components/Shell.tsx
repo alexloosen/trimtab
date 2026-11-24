@@ -39,11 +39,13 @@ export interface ShellProps {
   /** Bumped after every change; reloads the chain status. */
   version: number;
   queuedCount: number | undefined;
+  /** Incidents not resolved yet. */
+  incidentCount: number | undefined;
   children: ReactNode;
 }
 
 /** The frame around every page: sidebar navigation, the logged-in user, chain status, content. */
-export function Shell({ route, version, queuedCount, children }: ShellProps) {
+export function Shell({ route, version, queuedCount, incidentCount, children }: ShellProps) {
   const { user, logout } = useSession();
   const switches = useResource(`switches:${version}`, api.switches, 5000);
 
@@ -59,6 +61,7 @@ export function Shell({ route, version, queuedCount, children }: ShellProps) {
           <NavLink href="#/cases" label="Cases" active={route.name === 'cases' || route.name === 'case'} />
           <NavLink href="#/outbox" label="Outbox" active={route.name === 'outbox'} />
           <NavLink href="#/agents" label="Agents" active={route.name === 'agents'} />
+          <NavLink href="#/incidents" label="Incidents" active={route.name === 'incidents' || route.name === 'incident'} count={incidentCount} />
           {can(user, 'admin') && <NavLink href="#/users" label="Users" active={route.name === 'users'} />}
           <NavLink href="#/audit" label="Audit log" active={route.name === 'audit'} />
           <NavLink href="#/policy" label="Policy" active={route.name === 'policy'} />

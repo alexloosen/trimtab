@@ -46,6 +46,57 @@ export interface EngagedSwitch {
 /** The global kill switches; null where a switch is not engaged. */
 export type Switches = Record<SwitchName, EngagedSwitch | null>;
 
+export const INCIDENT_STATUSES = ['open', 'contained', 'resolved'] as const;
+/** `open`: something is wrong; `contained`: the damage is stopped; `resolved`: dealt with, with a note why. */
+export type IncidentStatus = (typeof INCIDENT_STATUSES)[number];
+
+/** The kill switch an incident flipped (ADR 0014), so resolving it can release that switch. */
+export type IncidentSwitch = { kind: 'agent'; agentId: string } | { kind: 'pipeline' } | { kind: 'halt' };
+
+/** Something went wrong (ADR 0015): opened by a person or a circuit breaker, followed until resolved. */
+export interface Incident {
+  id: string;
+  number: number;
+  title: string;
+  summary: string;
+  status: IncidentStatus;
+  /** Who noticed: a person, or a breaker rule of the policy. */
+  trigger: { kind: 'person' } | { kind: 'breaker'; rule: string };
+  agentId: string | null;
+  switch: IncidentSwitch | null;
+  openedBy: Actor;
+  createdAt: string;
+  containedAt: string | null;
+  resolved: { by: Actor; at: string; resolution: string } | null;
+}
+
+/** `INC-7`. */
+export function incidentReference(number: number): string {
+  return `INC-${number}`;
+}
+
+/** A case, action or agent run an incident is about, with a line that says what it is. */
+export interface IncidentLink {
+  type: 'case' | 'action' | 'run';
+  id: string;
+  /** The case it belongs to (for a case: itself), to link to its page. */
+  caseId: string;
+  label: string;
+}
+
+export interface IncidentNote {
+  id: string;
+  author: Actor;
+  text: string;
+  createdAt: string;
+}
+
+export interface IncidentDetail extends Incident {
+  links: IncidentLink[];
+  /** Oldest first. */
+  notes: IncidentNote[];
+}
+
 /** Ordered from least to most privileged: each role can do everything the ones before it can. */
 export const ROLES = ['auditor', 'approver', 'admin'] as const;
 export type Role = (typeof ROLES)[number];

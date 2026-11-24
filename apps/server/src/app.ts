@@ -17,6 +17,7 @@ import { ImapMailWatcher, type ImapSettings } from './mail/imap-watcher.ts';
 import { DEFAULT_MCP_OPTIONS, type McpOptions } from './mcp/mcp-server.ts';
 import { handleError } from './routes/errors.ts';
 import { executionRoutes } from './routes/execution-routes.ts';
+import { incidentRoutes } from './routes/incident-routes.ts';
 import { mcpRoutes } from './routes/mcp-routes.ts';
 import { metaRoutes } from './routes/meta-routes.ts';
 import { pipelineRoutes } from './routes/pipeline-routes.ts';
@@ -113,6 +114,7 @@ export function buildApp(options: AppOptions): FastifyInstance {
       await api.register(runRoutes, { services });
       await api.register(pipelineRoutes, { services });
       await api.register(switchRoutes, { services });
+      await api.register(incidentRoutes, { services });
       await api.register(executionRoutes, { services });
       await api.register(auditRoutes, { services });
     },

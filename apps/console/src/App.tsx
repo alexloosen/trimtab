@@ -13,6 +13,8 @@ import { AuditView } from './views/AuditView.tsx';
 import { CasesView } from './views/CasesView.tsx';
 import { CaseView } from './views/CaseView.tsx';
 import { InboxView } from './views/InboxView.tsx';
+import { IncidentsView } from './views/IncidentsView.tsx';
+import { IncidentView } from './views/IncidentView.tsx';
 import { LoginView } from './views/LoginView.tsx';
 import { OutboxView } from './views/OutboxView.tsx';
 import { PolicyView } from './views/PolicyView.tsx';
@@ -30,6 +32,10 @@ function Page({ route, user }: { route: Route; user: User }) {
       return <OutboxView />;
     case 'agents':
       return <AgentsView />;
+    case 'incidents':
+      return <IncidentsView />;
+    case 'incident':
+      return <IncidentView id={route.id} />;
     case 'users':
       return can(user, 'admin') ? <UsersView /> : <ErrorNote error={new Error('Only admins manage users.')} />;
     case 'account':
@@ -48,12 +54,13 @@ function LoggedIn({ session }: { session: SessionState }) {
   const bump = useCallback(() => setVersion((n) => n + 1), []);
   const refresh = useMemo(() => ({ version, bump }), [version, bump]);
   const queue = useResource(`nav-queue:${version}`, () => api.actions('queued'), 5000);
+  const incidents = useResource(`nav-incidents:${version}`, () => api.incidents(true), 10000);
   const apiDown = queue.error !== undefined && !(queue.error instanceof ApiError) && queue.data === undefined;
 
   return (
     <SessionContext.Provider value={session}>
       <RefreshContext.Provider value={refresh}>
-        <Shell route={route} version={version} queuedCount={queue.data?.length}>
+        <Shell route={route} version={version} queuedCount={queue.data?.length} incidentCount={incidents.data?.length}>
           {apiDown ? (
             <div className="error-note" role="alert">
               The API is not reachable. Start it with <code>npm run dev</code> and make sure Postgres runs (<code>npm run services:up</code>).

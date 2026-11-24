@@ -1,4 +1,4 @@
-import type { ActionStatus, AgentStatus, RiskTier } from '@trimtab/core';
+import type { ActionStatus, AgentStatus, IncidentStatus, RiskTier } from '@trimtab/core';
 
 const TIER_LABELS: Record<RiskTier, string> = {
   T0: 'Read',
@@ -22,4 +22,14 @@ export function StatusBadge({ status }: { status: ActionStatus }) {
 
 export function AgentStatusBadge({ status }: { status: AgentStatus }) {
   return <span className={`badge status agent-${status}`}>{status}</span>;
+}
+
+const INCIDENT_CLASSES: Record<IncidentStatus, string> = {
+  open: 'status-failed',
+  contained: 'status-queued',
+  resolved: 'status-executed',
+};
+
+export function IncidentStatusBadge({ status }: { status: IncidentStatus }) {
+  return <span className={`badge status ${INCIDENT_CLASSES[status]}`}>{status}</span>;
 }

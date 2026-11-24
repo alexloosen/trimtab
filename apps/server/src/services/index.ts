@@ -12,6 +12,7 @@ import { CaseService } from './case-service.ts';
 import { DEFAULT_EXECUTION_OPTIONS, ExecutionService, type ExecutionOptions } from './execution-service.ts';
 import { MessageService } from './message-service.ts';
 import { DEFAULT_PIPELINE_OPTIONS, PipelineService, type PipelineOptions } from './pipeline-service.ts';
+import { IncidentService } from './incident-service.ts';
 import { PullRequestService } from './pull-request-service.ts';
 import { SwitchService } from './switch-service.ts';
 import { UserService } from './user-service.ts';
@@ -29,6 +30,7 @@ export * from './execution-service.ts';
 export * from './message-service.ts';
 export * from './pipeline-service.ts';
 export * from './pipeline-events.ts';
+export * from './incident-service.ts';
 export * from './pull-request-service.ts';
 export * from './switch-service.ts';
 export * from './run-scope.ts';
@@ -40,6 +42,7 @@ export interface Services {
   runs: AgentRunService;
   pipeline: PipelineService;
   switches: SwitchService;
+  incidents: IncidentService;
   users: UserService;
   auth: AuthService;
   cases: CaseService;
@@ -88,11 +91,13 @@ export function createServices(pool: Pool, policy: Policy, options: Partial<Serv
   });
   const approvals = new ApprovalMailService(pool, actions, mailer, notificationOptions);
   const runs = new AgentRunService(pool, options.runner ?? DEFAULT_RUNNER_OPTIONS);
+  const switches = new SwitchService(pool, runs);
   return {
     agents: new AgentService(pool),
     runs,
     pipeline: new PipelineService(pool, runs, options.pipeline ?? DEFAULT_PIPELINE_OPTIONS),
-    switches: new SwitchService(pool, runs),
+    switches,
+    incidents: new IncidentService(pool, switches),
     users: new UserService(pool),
     auth: new AuthService(pool, options.auth ?? DEFAULT_AUTH_OPTIONS),
     cases: new CaseService(pool),

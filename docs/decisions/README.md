@@ -18,7 +18,7 @@ One short record per decision a newcomer would otherwise question. Records are n
 | [0012](0012-pipelines-as-event-rules.md) | Pipelines as event rules that start agent runs | Accepted |
 | [0013](0013-github-connector-and-pull-request-tracking.md) | GitHub connector and pull request tracking | Accepted |
 | [0014](0014-kill-switches.md) | Kill switches: agent, pipeline, everything | Accepted |
-| [0015](0015-circuit-breakers-and-incidents.md) | Circuit breakers open incidents | Proposed |
+| [0015](0015-circuit-breakers-and-incidents.md) | Circuit breakers open incidents | Accepted |
 | [0016](0016-hard-budgets.md) | Hard budgets for actions and model cost | Proposed |
 | [0017](0017-compensations-and-rollback.md) | Compensations come from connectors; rollback per case | Proposed |
 
