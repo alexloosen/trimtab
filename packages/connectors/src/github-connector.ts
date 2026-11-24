@@ -22,7 +22,8 @@ export function actionMarker(actionId: string): string {
   return `<!-- trimtab-action:${actionId} -->`;
 }
 
-export const ACTION_MARKER = /<!-- trimtab-action:[0-9a-f-]{36} -->/;
+/** Finds the marker; its first group is the action's id. */
+export const ACTION_MARKER = /<!-- trimtab-action:([0-9a-f-]{36}) -->/;
 
 const REPO_NAME = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 
@@ -117,6 +118,8 @@ export class GithubConnector implements Connector {
     const pull = await this.#api.getPull(repo, pr);
     if (pull.merged) return { summary: `${repo}#${pr} was merged already`, url: pull.html_url };
     if (pull.state === 'closed') throw new Error(`${repo}#${pr} is closed without being merged`);
+    // pr.open opens drafts, and GitHub refuses to merge one. Approving the merge makes it ready.
+    if (pull.draft) await this.#api.markReadyForReview(pull);
     const merged = await this.#api.mergePull(repo, pr, method);
     return { summary: `Merged ${repo}#${pr} (${method})`, url: pull.html_url, sha: merged.sha };
   }

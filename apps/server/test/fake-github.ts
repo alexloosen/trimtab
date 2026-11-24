@@ -96,9 +96,17 @@ export class FakeGithub {
     app.put<{ Params: PullParams; Body: { merge_method: string } }>('/repos/:owner/:name/pulls/:number/merge', async (request, reply) => {
       const pull = this.#pull(`${request.params.owner}/${request.params.name}`, Number(request.params.number));
       if (!pull) return reply.code(404).send({ message: 'Not Found' });
-      if (pull.state !== 'open') return reply.code(405).send({ message: 'Pull Request is not mergeable' });
+      if (pull.state !== 'open' || pull.draft) return reply.code(405).send({ message: 'Pull Request is not mergeable' });
       this.merge(`${request.params.owner}/${request.params.name}`, pull.number, 'trimtab-bot');
       return { sha: 'f'.repeat(40), merged: true, message: `Merged with ${request.body.merge_method}` };
+    });
+
+    app.post<{ Body: { query: string; variables: { id: string } } }>('/graphql', async (request) => {
+      const [repo, number] = request.body.variables.id.split('#');
+      const pull = this.#pull(repo ?? '', Number(number));
+      if (!request.body.query.includes('markPullRequestReadyForReview') || !pull) return { errors: [{ message: 'Could not resolve to a node' }] };
+      pull.draft = false;
+      return { data: { markPullRequestReadyForReview: { pullRequest: { isDraft: false } } } };
     });
 
     app.get<{ Params: PullParams }>('/repos/:owner/:name/issues/:number/comments', async (request) =>
@@ -158,7 +166,7 @@ export class FakeGithub {
   }
 
   #view(repo: string, pull: FakePull) {
-    return { ...pull, html_url: `https://github.com/${repo}/pull/${pull.number}`, head: { ref: pull.head, sha: 'a'.repeat(40) }, base: { ref: pull.base } };
+    return { ...pull, node_id: `${repo}#${pull.number}`, html_url: `https://github.com/${repo}/pull/${pull.number}`, head: { ref: pull.head, sha: 'a'.repeat(40) }, base: { ref: pull.base } };
   }
 
   #list<T>(map: Map<string, T[]>, repo: string, number: number): T[] {

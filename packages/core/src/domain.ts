@@ -128,6 +128,8 @@ export interface PullRequestEvent {
   body: string;
   url: string | null;
   occurredAt: string;
+  /** Posted by Trimtab for an agent's `pr.comment` (the author is then the token's account). */
+  fromTrimtab: boolean;
 }
 
 export interface PullRequestWithEvents extends PullRequest {

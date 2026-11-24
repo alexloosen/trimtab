@@ -10,3 +10,4 @@ export * from './approval-store.ts';
 export * from './pull-request-store.ts';
 export * from './run-store.ts';
 export * from './pipeline-store.ts';
+export * from './admin.ts';

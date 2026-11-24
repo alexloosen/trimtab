@@ -18,7 +18,9 @@ The implementer, reviewer and release agents change code. Their external effects
 - `pr.comment` ends with an invisible marker naming the action; a retry finds it and doesn't comment twice.
 - `pr.merge` treats an already merged pull request as done.
 
-**Tracking by polling.** Every pull request a `pr.open` created is stored with its case. A watcher in the server polls each open one (`TRIMTAB_GITHUB_POLL_SECONDS`) for its state, comments and reviews, and files new ones as events of the case: `merged`, `closed`, `comment`, `review`. Comments Trimtab posted itself are recognized by the marker and skipped, since the action already records them. Events are unique by their GitHub id, so polling twice stores nothing twice. Like mail, their text lives in the database and the audit log keeps author, kind and a hash. Agents read them with the `case_pull_requests` tool.
+**Tracking by polling.** Every pull request a `pr.open` created is stored with its case. A watcher in the server polls each open one (`TRIMTAB_GITHUB_POLL_SECONDS`) for its state, comments and reviews, and files new ones as events of the case: `merged`, `closed`, `comment`, `review`. Comments Trimtab posted itself are recognized by the marker (first skipped, now filed and marked; see below). Events are unique by their GitHub id, so polling twice stores nothing twice. Like mail, their text lives in the database and the audit log keeps author, kind and a hash. Agents read them with the `case_pull_requests` tool.
+
+**Added in work package 8.** GitHub refuses to merge a draft, and `pr.open` opens drafts: approving `pr.merge` therefore marks the draft ready first (GraphQL's `markPullRequestReadyForReview`; the REST API can't), since the person approving the merge has decided it is ready. Comments Trimtab posts are now filed too, marked `fromTrimtab` and with the action that posted them, because other agents need to read them (the release agent reads the reviewer agent's review); a rule can react to them once the watcher has seen them (`pr.commented` with `fromTrimtab` and `agent`).
 
 ## Consequences
 

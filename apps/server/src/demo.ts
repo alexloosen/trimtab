@@ -3,8 +3,8 @@ import type { Services } from './services/index.ts';
 
 const SEED: Actor = { type: 'system', id: 'demo-seed' };
 
-/** The agent roles of the reference pipeline (see docs/concepts.md). */
-const DEMO_AGENTS: Record<string, string> = {
+/** One agent per role of the reference pipeline (see docs/concepts.md and agents/roles). */
+export const DEMO_AGENTS: Record<string, string> = {
   intake: 'Reads customer mail and turns requests into tickets.',
   clarifier: 'Asks the customer until a requirement is testable.',
   planner: 'Writes the specification with acceptance criteria.',

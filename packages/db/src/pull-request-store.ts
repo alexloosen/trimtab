@@ -25,6 +25,7 @@ interface PullRequestEventRow {
   body: string;
   url: string | null;
   occurred_at: Date;
+  from_trimtab: boolean;
 }
 
 function toPullRequest(row: PullRequestRow): PullRequest {
@@ -52,6 +53,7 @@ function toEvent(row: PullRequestEventRow): PullRequestEvent {
     body: row.body,
     url: row.url,
     occurredAt: row.occurred_at.toISOString(),
+    fromTrimtab: row.from_trimtab,
   };
 }
 
@@ -105,6 +107,10 @@ export interface ObservedPullRequestEvent {
   occurredAt: Date;
   /** For reviews: approved, changes_requested, commented or dismissed. */
   verdict?: string;
+  /** A comment Trimtab posted for an agent's pr.comment. */
+  fromTrimtab?: boolean;
+  /** For such comments: the pr.comment action, which names the agent. */
+  actionId?: string;
 }
 
 /**
@@ -122,11 +128,11 @@ export async function recordPullRequestEvents(
     const stored: PullRequestEvent[] = [];
     for (const event of events) {
       const inserted = await client.query<PullRequestEventRow>(
-        `INSERT INTO pull_request_events (id, pull_request_id, external_id, kind, author, body, url, occurred_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+        `INSERT INTO pull_request_events (id, pull_request_id, external_id, kind, author, body, url, occurred_at, from_trimtab)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
          ON CONFLICT (pull_request_id, external_id) DO NOTHING
          RETURNING *`,
-        [randomUUID(), pull.id, event.externalId, event.kind, event.author, event.body, event.url, event.occurredAt],
+        [randomUUID(), pull.id, event.externalId, event.kind, event.author, event.body, event.url, event.occurredAt, event.fromTrimtab === true],
       );
       const row = inserted.rows[0];
       if (!row) continue;
@@ -145,6 +151,8 @@ export async function recordPullRequestEvents(
           url: event.url,
           bodySha256: createHash('sha256').update(event.body, 'utf8').digest('hex'),
           ...(event.verdict ? { verdict: event.verdict } : {}),
+          ...(event.fromTrimtab ? { fromTrimtab: true } : {}),
+          ...(event.actionId ? { actionId: event.actionId } : {}),
         },
       });
       stored.push(toEvent(row));

@@ -5,7 +5,8 @@ import globals from 'globals';
 import tseslint from 'typescript-eslint';
 
 export default defineConfig(
-  { ignores: ['**/node_modules/**', '**/dist/**'] },
+  // data/ holds local state, including working copies of other repositories (the demo app).
+  { ignores: ['**/node_modules/**', '**/dist/**', 'data/**'] },
   js.configs.recommended,
   tseslint.configs.recommended,
   {

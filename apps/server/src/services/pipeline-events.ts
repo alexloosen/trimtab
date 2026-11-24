@@ -48,8 +48,10 @@ export async function pipelineEventOf(pool: Pool, entry: AuditEntry): Promise<Pi
       return event('message.received', { first: payload.openedCase === true });
     case 'agent.run_finished':
       return event('run.finished', { agent: text(payload.agentId), status: text(payload.status) });
-    case 'pull_request.comment':
-      return event('pr.commented', { repo: text(payload.repo), author: text(payload.author) });
+    case 'pull_request.comment': {
+      const agent = typeof payload.actionId === 'string' ? (await getAction(pool, payload.actionId)).agentId : '';
+      return event('pr.commented', { repo: text(payload.repo), author: text(payload.author), fromTrimtab: payload.fromTrimtab === true, agent });
+    }
     case 'pull_request.review':
       return event('pr.reviewed', { repo: text(payload.repo), author: text(payload.author), verdict: text(payload.verdict) || 'commented' });
     default:

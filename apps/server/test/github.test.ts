@@ -4,8 +4,10 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, beforeEach, test } from 'node:test';
-import { defaultCatalog, GithubApi, GithubConnector } from '@trimtab/connectors';
+import { defaultCatalog, GitWorkspace, GithubApi, GithubConnector } from '@trimtab/connectors';
 import type { Action, JsonObject } from '@trimtab/core';
+import { loadConfig } from '../src/config.ts';
+import { resetDemo } from '../src/demo-reset.ts';
 import { PullRequestWatcher } from '../src/github/pull-request-watcher.ts';
 import { createServices, type Services } from '../src/services/index.ts';
 import { FAKE_GITHUB_TOKEN, FakeGithub } from './fake-github.ts';
@@ -169,8 +171,9 @@ test('pr.comment marks its comment, so a retried execution doesn\'t comment twic
   assert.equal(comments[0]?.body, `Addressed the review.\n\n<!-- trimtab-action:${comment.id} -->`);
 });
 
-test('pr.merge merges, and an already merged pull request counts as done', async () => {
-  await carryOut('pr.open', { repo: REPO, base: 'main', head: 'agent/fix' }, { title: 'Fix', draft: false });
+test('pr.merge makes a draft ready and merges it; an already merged pull request counts as done', async () => {
+  await carryOut('pr.open', { repo: REPO, base: 'main', head: 'agent/fix' }, { title: 'Fix' });
+  assert.equal(github.pulls.get(REPO)?.[0]?.draft, true);
   const merged = await carryOut('pr.merge', { repo: REPO, pr: 1 }, { method: 'squash' });
   assert.equal(merged.status, 'executed', JSON.stringify(merged.execution));
   assert.equal(merged.execution?.result?.summary, 'Merged acme/app#1 (squash)');
@@ -180,7 +183,7 @@ test('pr.merge merges, and an already merged pull request counts as done', async
 
 test('the watcher files comments, reviews and the merge into the case, once, and then stops watching', async () => {
   await carryOut('pr.open', { repo: REPO, base: 'main', head: 'agent/fix' }, { title: 'Fix' });
-  await carryOut('pr.comment', { repo: REPO, pr: 1 }, { body: 'Ready for review.' });
+  const ready = await carryOut('pr.comment', { repo: REPO, pr: 1 }, { body: 'Ready for review.' });
   // Apart in time, so the order of events is defined.
   github.review(REPO, 1, 'reviewer', 'CHANGES_REQUESTED', 'Please add a test.');
   await pause();
@@ -188,7 +191,7 @@ test('the watcher files comments, reviews and the merge into the case, once, and
   await pause();
   github.comment(REPO, 1, 'maintainer', 'Looks close.');
 
-  assert.equal(await watcher.pollOnce(), 3, "Trimtab's own comment is not filed again");
+  assert.equal(await watcher.pollOnce(), 4);
   assert.equal(await watcher.pollOnce(), 0, 'polling twice stores nothing twice');
 
   github.review(REPO, 1, 'reviewer', 'APPROVED', '');
@@ -202,6 +205,7 @@ test('the watcher files comments, reviews and the merge into the case, once, and
   assert.deepEqual(
     pull?.events.map((e) => [e.kind, e.author, e.body]),
     [
+      ['comment', 'trimtab-bot', 'Ready for review.'],
       ['review', 'reviewer', 'Changes requested: Please add a test.'],
       ['comment', 'reviewer', 'src/export.ts:12: Off by one.'],
       ['comment', 'maintainer', 'Looks close.'],
@@ -213,13 +217,36 @@ test('the watcher files comments, reviews and the merge into the case, once, and
   const audit = (await api.auditEntries()).filter((e) => e.eventType.startsWith('pull_request.') && e.eventType !== 'pull_request.tracked');
   assert.deepEqual(
     audit.map((e) => e.eventType),
-    ['pull_request.review', 'pull_request.comment', 'pull_request.comment', 'pull_request.review', 'pull_request.merged'],
+    ['pull_request.comment', 'pull_request.review', 'pull_request.comment', 'pull_request.comment', 'pull_request.review', 'pull_request.merged'],
   );
-  assert.equal(audit[0]?.actor.id, 'github');
-  assert.match(String(audit[0]?.payload.bodySha256), /^[0-9a-f]{64}$/);
+  assert.equal(audit[0]?.payload.fromTrimtab, true, "the agent's own comment is marked");
+  assert.equal(audit[0]?.payload.actionId, ready.id, 'and names its action');
+  assert.equal(pull?.events[0]?.fromTrimtab, true);
+  assert.equal(audit[1]?.actor.id, 'github');
+  assert.match(String(audit[1]?.payload.bodySha256), /^[0-9a-f]{64}$/);
   assert.doesNotMatch(JSON.stringify(audit), /Please add a test/, 'texts stay out of the audit log');
   assert.equal((await api.verify()).ok, true);
 
   const response = await api.inject({ method: 'GET', url: `/api/cases/${caseId}/pull-requests` }, 'auditor');
-  assert.equal(response.json()[0].events.length, 5);
+  assert.equal(response.json()[0].events.length, 6);
+});
+
+test('resetting the working copy drops agent branches and leftover worktrees, and follows the remote', async () => {
+  const workspace = new GitWorkspace({ token: FAKE_GITHUB_TOKEN, workspaceDir: join(dir, 'workspaces'), gitUrl: remoteRoot.replaceAll('\\', '/') });
+  commit('feature.txt', 'one', 'agent/tt-1');
+  git(workingCopy, 'checkout', '-q', 'main');
+  await workspace.addWorktree(REPO, join(dir, 'runs', 'left-over'), 'agent/tt-2');
+
+  assert.deepEqual(await workspace.resetToRemote(REPO), ['agent/tt-1', 'agent/tt-2']);
+  assert.equal(git(workingCopy, 'worktree', 'list').split('\n').length, 1);
+  assert.equal(git(workingCopy, 'branch', '--list', 'agent/*'), '');
+  assert.equal(git(workingCopy, 'rev-parse', 'HEAD'), remoteHead('main'));
+});
+
+test('the demo reset refuses databases that are not demo databases', async () => {
+  const config = { ...loadConfig({}), databaseUrl: 'postgres://trimtab:trimtab@localhost:5432/trimtab' };
+  await assert.rejects(
+    resetDemo({ config, policy: context.policy, by: { type: 'system', id: 'cli' }, resetMain: false, log: () => undefined }),
+    /only works on a database whose name ends in _demo/,
+  );
 });

@@ -1,8 +1,13 @@
 #!/usr/bin/env node
+import { randomUUID } from 'node:crypto';
 import { parseArgs } from 'node:util';
+import { ImapFlow } from 'imapflow';
 import type { Actor, Agent, Role, User } from '@trimtab/core';
 import { createPool, migrate, type Pool } from '@trimtab/db';
-import { loadConfig, loadPipeline, loadPolicy } from './config.ts';
+import { loadConfig, loadPipeline, loadPolicy, parseAddress } from './config.ts';
+import { resetDemo } from './demo-reset.ts';
+import { SmtpMailer } from './mail/mailer.ts';
+import { parseMail } from './mail/parse-mail.ts';
 import { loadRoles } from './runner/roles.ts';
 import { seedDemo } from './demo.ts';
 import { createServices, FileAnchorSink, type AgentWithToken, type Services, type UserWithPassword } from './services/index.ts';
@@ -16,6 +21,11 @@ Commands:
   policy check                            Validate the policy file and print its version
   pipeline check                          Validate the pipeline file against the known events and roles
   demo seed                               Add demo agents and cases from the reference pipeline
+  demo reset --yes [--main]               Reset the end-to-end demo (a database ending in _demo, see docs/demo.md);
+                                          --main also forces the demo repository's main back to its demo-start tag
+  demo mail [--from <a>] [--subject <s>] [--case TT-n] <text>
+                                          Send a mail as the customer to the watched mailbox (needs SMTP)
+  demo inbox <address>                    Show the newest mails a GreenMail mailbox received, e.g. the customer's
   agent add <id> [--description <text>]   Register an agent and print its token (shown once)
   agent list                              List agents and their status
   agent pause <id>                        Refuse the agent's token until it is resumed
@@ -188,10 +198,87 @@ async function run(argv: string[]): Promise<number> {
       description: { type: 'string', short: 'd' },
       name: { type: 'string', short: 'n' },
       role: { type: 'string', short: 'r' },
+      from: { type: 'string' },
+      subject: { type: 'string' },
+      case: { type: 'string' },
+      yes: { type: 'boolean' },
+      main: { type: 'boolean' },
       help: { type: 'boolean', short: 'h' },
     },
   });
   const name = positionals.slice(0, 2).join(' ');
+
+  if (name === 'demo reset') {
+    if (!values.yes) throw new UsageError('trimtab demo reset --yes [--main]   (deletes all data in the _demo database)');
+    const config = loadConfig();
+    const { adminPassword } = await resetDemo({
+      config,
+      policy: await loadPolicy(config.policyFile),
+      by: CLI,
+      resetMain: values.main === true,
+      log: (line) => console.log(line),
+    });
+    console.log(`
+Password for admin (shown only once):
+
+  ${adminPassword}
+`);
+    return 0;
+  }
+
+  if (name === 'demo mail') {
+    const config = loadConfig();
+    const text = positionals.slice(2).join(' ').trim();
+    if (!text) throw new UsageError('trimtab demo mail [--from <address>] [--subject <subject>] [--case TT-<n>] <text>');
+    if (!config.smtp || !config.mailFrom) throw new Error('demo mail needs TRIMTAB_SMTP_HOST and TRIMTAB_MAIL_FROM');
+    const from = parseAddress(values.from ?? 'Maria Keller <maria@example.com>');
+    if (!from) throw new UsageError('--from must be an address like "Maria <maria@example.com>"');
+    const reference = values.case ? `[${values.case.toUpperCase()}]` : '';
+    const subject = values.subject ?? (reference ? `Re: ${reference}` : 'A question about the workout log');
+    const mailer = new SmtpMailer(config.smtp, from);
+    try {
+      await mailer.send({
+        to: config.mailFrom.address,
+        subject: reference && !subject.includes(reference) ? `${subject} ${reference}` : subject,
+        text,
+        messageId: `${randomUUID()}@${from.address.split('@')[1]}`,
+      });
+    } finally {
+      mailer.close();
+    }
+    console.log(`Sent "${subject}" from ${from.address} to ${config.mailFrom.address}.`);
+    return 0;
+  }
+
+  if (name === 'demo inbox') {
+    const config = loadConfig();
+    const address = requireId(positionals.slice(2), 'trimtab demo inbox <address>   (GreenMail only: it logs in with the address as password)');
+    if (!config.imap) throw new Error('demo inbox needs TRIMTAB_IMAP_HOST');
+    const client = new ImapFlow({ ...config.imap, auth: { user: address, pass: address }, logger: false });
+    await client.connect();
+    try {
+      const lock = await client.getMailboxLock('INBOX');
+      try {
+        const uids = ((await client.search({ all: true }, { uid: true })) || []).slice(-5);
+        if (uids.length === 0) console.log(`No mail for ${address}.`);
+        for (const uid of uids) {
+          const fetched = await client.fetchOne(String(uid), { source: true }, { uid: true });
+          if (!fetched || !fetched.source) continue;
+          const mail = await parseMail(fetched.source);
+          console.log(`--- ${mail.sentAt.toISOString().slice(0, 16).replace('T', ' ')} from ${mail.from.address}
+Subject: ${mail.subject}
+
+${mail.text.trim()}
+`);
+        }
+      } finally {
+        lock.release();
+      }
+    } finally {
+      await client.logout();
+    }
+    return 0;
+  }
 
   if (name === 'policy check') {
     const config = loadConfig();

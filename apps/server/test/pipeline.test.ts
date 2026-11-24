@@ -245,4 +245,13 @@ test('pull request reviews become events with their verdict; policy refusals cou
   const evaluated = (await api.auditEntries()).find((e) => e.eventType === 'action.evaluated' && e.subject.id === denied.id);
   assert.ok(evaluated);
   assert.deepEqual((await pipelineEventOf(context.pool, evaluated))?.attributes, { type: 'payment.card.charge', agent: 'clarifier' });
+
+  // An agent's comment, once the watcher saw it on GitHub, names the agent through its action.
+  const comment = await services.actions.propose({ ...api.actionBody(caseId, { type: 'ticket.comment' }), agentId: 'planner' } as never);
+  assert.deepEqual(
+    (await pipelineEventOf(context.pool, entry('pull_request.comment', { repo: 'acme/app', author: 'bot', fromTrimtab: true, actionId: comment.id })))
+      ?.attributes,
+    { repo: 'acme/app', author: 'bot', fromTrimtab: true, agent: 'planner' },
+  );
+  assert.equal((await pipelineEventOf(context.pool, entry('pull_request.comment', { repo: 'acme/app', author: 'jane' })))?.attributes.agent, '');
 });

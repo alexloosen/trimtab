@@ -58,6 +58,20 @@ rules:
     run: reviewer
     task: The implementer opened a pull request. Review it against the specification.
 
+  # Trimtab opens pull requests with its token, so on a one-person team nobody can approve them on
+  # GitHub (no one may approve their own). The reviewer agent's comment is the review then, and the
+  # merge waits for a person in Trimtab. If the reviewer asks for changes, release doesn't merge;
+  # a person starts the implementer on the case page. The rule waits until Trimtab has seen the
+  # comment on GitHub, so release can read it.
+  - name: release-after-agent-review
+    stage: Release
+    on: pr.commented
+    when: { fromTrimtab: true, agent: reviewer }
+    run: release
+    task: >
+      The reviewer agent posted its review on the pull request. Read it with case_pull_requests.
+      If it approves, propose the merge; if it asks for changes, don't merge and say so.
+
   - name: rework-requested-changes
     stage: Implementing
     on: pr.reviewed

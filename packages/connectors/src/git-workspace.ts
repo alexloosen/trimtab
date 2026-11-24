@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { mkdir } from 'node:fs/promises';
+import { dirname, resolve } from 'node:path';
 import { promisify } from 'node:util';
 
 const run = promisify(execFile);
@@ -26,9 +27,52 @@ export class GitWorkspace {
   }
 
   workingCopyOf(repo: string): string {
-    const dir = join(this.#settings.workspaceDir, ...repo.split('/'));
+    const dir = this.#dirOf(repo);
     if (!existsSync(dir)) throw new Error(`There is no working copy of ${repo} at ${dir}`);
     return dir;
+  }
+
+  /** Clones the repository into its working copy, unless it is there already. */
+  async clone(repo: string): Promise<'cloned' | 'exists'> {
+    const dir = this.#dirOf(repo);
+    if (existsSync(dir)) return 'exists';
+    await mkdir(dirname(dir), { recursive: true });
+    await this.#git(dirname(dir), ['clone', '--quiet', this.remoteOf(repo), dir]);
+    return 'cloned';
+  }
+
+  /**
+   * Puts the working copy back to the remote's default branch: worktrees and local `agent/*`
+   * branches are removed. Returns the branches it deleted.
+   */
+  async resetToRemote(repo: string): Promise<string[]> {
+    const git = (args: string[]) => this.git(repo, args);
+    const base = await git(['symbolic-ref', '--short', 'HEAD']);
+    await git(['fetch', '--quiet', this.remoteOf(repo), base]);
+    await git(['checkout', '--quiet', '--force', '-B', base, 'FETCH_HEAD']);
+    const own = resolve(this.workingCopyOf(repo));
+    for (const line of (await git(['worktree', 'list', '--porcelain'])).split('\n')) {
+      const path = line.startsWith('worktree ') ? line.slice('worktree '.length) : null;
+      // Left over from runs that didn't end cleanly; the working copy itself stays.
+      if (path && resolve(path) !== own) await git(['worktree', 'remove', '--force', path]).catch(() => undefined);
+    }
+    await git(['worktree', 'prune']);
+    const branches = (await git(['for-each-ref', '--format=%(refname:short)', 'refs/heads/agent/'])).split('\n').filter(Boolean);
+    if (branches.length > 0) await git(['branch', '--quiet', '-D', ...branches]);
+    return branches;
+  }
+
+  /** Force-pushes a tag of the remote onto its default branch: the demo starts from scratch. */
+  async forceDefaultBranchTo(repo: string, tag: string): Promise<void> {
+    const git = (args: string[]) => this.git(repo, args);
+    const base = await git(['symbolic-ref', '--short', 'HEAD']);
+    await git(['fetch', '--quiet', this.remoteOf(repo), `+refs/tags/${tag}:refs/tags/${tag}`]);
+    await git(['push', '--quiet', '--force', this.remoteOf(repo), `refs/tags/${tag}^{commit}:refs/heads/${base}`]);
+  }
+
+  #dirOf(repo: string): string {
+    // Absolute, because git resolves a relative clone target against the directory it runs in.
+    return resolve(this.#settings.workspaceDir, ...repo.split('/'));
   }
 
   remoteOf(repo: string): string {
@@ -52,17 +96,17 @@ export class GitWorkspace {
       () => false,
     );
     if (exists) {
-      await git(['worktree', 'add', dir, branch]);
+      await git(['worktree', 'add', resolve(dir), branch]);
       return;
     }
     const base = await git(['symbolic-ref', '--short', 'HEAD']);
     await git(['fetch', '--quiet', this.remoteOf(repo), base]);
-    await git(['worktree', 'add', '-b', branch, dir, 'FETCH_HEAD']);
+    await git(['worktree', 'add', '-b', branch, resolve(dir), 'FETCH_HEAD']);
   }
 
   /** Removes a run's worktree; its commits stay on its branch. Uncommitted changes are lost. */
   async removeWorktree(repo: string, dir: string): Promise<void> {
-    await this.git(repo, ['worktree', 'remove', '--force', dir]);
+    await this.git(repo, ['worktree', 'remove', '--force', resolve(dir)]);
   }
 
   /** Runs git with the token in a header, passed through the environment: never in arguments, URLs or the clone's config. */

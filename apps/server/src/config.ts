@@ -95,7 +95,7 @@ function smtpFrom(env: NodeJS.ProcessEnv): SmtpSettings | null {
 }
 
 /** `Support <support@example.com>` or `support@example.com`. */
-function parseAddress(value: string | undefined): { address: string; name?: string } | null {
+export function parseAddress(value: string | undefined): { address: string; name?: string } | null {
   if (!value) return null;
   const match = /^\s*(.*?)\s*<([^<>\s]+@[^<>\s]+)>\s*$/.exec(value);
   if (match) return match[1] ? { name: match[1], address: match[2]! } : { address: match[2]! };

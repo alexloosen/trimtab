@@ -43,8 +43,8 @@ function stateEvent(pull: GithubPull): ObservedPullRequestEvent | null {
 
 /**
  * Ingress for pull requests (ADR 0013): polls every open pull request a case opened, and files new
- * comments, reviews and the merge or close into the case. Comments Trimtab posted carry the action
- * marker and are skipped; the `pr.comment` action already records them.
+ * comments, reviews and the merge or close into the case. Comments Trimtab posted (they carry the
+ * action marker) are filed too, marked `fromTrimtab`: other agents read them, e.g. the reviewer's review.
  */
 export class PullRequestWatcher {
   readonly #api: GithubApi;
@@ -81,16 +81,16 @@ export class PullRequestWatcher {
       this.#api.listReviews(pull.repo, pull.number),
     ]);
     const conversation: ObservedPullRequestEvent[] = [
-      ...comments
-        .filter((comment) => !ACTION_MARKER.test(comment.body))
-        .map((comment) => ({
-          externalId: `comment:${comment.id}`,
-          kind: 'comment' as const,
-          author: comment.user?.login ?? 'unknown',
-          body: comment.body,
-          url: comment.html_url,
-          occurredAt: new Date(comment.created_at),
-        })),
+      ...comments.map((comment) => ({
+        externalId: `comment:${comment.id}`,
+        kind: 'comment' as const,
+        author: comment.user?.login ?? 'unknown',
+        body: comment.body.replace(ACTION_MARKER, '').trim(),
+        url: comment.html_url,
+        occurredAt: new Date(comment.created_at),
+        fromTrimtab: ACTION_MARKER.test(comment.body),
+        actionId: ACTION_MARKER.exec(comment.body)?.[1],
+      })),
       ...lineComments.map((comment) => ({
         externalId: `review-comment:${comment.id}`,
         kind: 'comment' as const,

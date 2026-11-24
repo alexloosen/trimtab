@@ -1,6 +1,8 @@
 /** The parts of GitHub's REST API Trimtab uses, typed as far as Trimtab reads them. */
 
 export interface GithubPull {
+  /** GraphQL id, for what the REST API can't do. */
+  node_id: string;
   number: number;
   html_url: string;
   state: 'open' | 'closed';
@@ -79,8 +81,42 @@ export class GithubApi {
     return this.#request('POST', `/repos/${repo}/pulls`, pull);
   }
 
+  /** The REST API can't take a pull request out of draft; GraphQL can. */
+  async markReadyForReview(pull: GithubPull): Promise<void> {
+    const result = await this.#request<{ errors?: { message: string }[] }>(
+      'POST',
+      '/graphql',
+      {
+        query: 'mutation($id: ID!) { markPullRequestReadyForReview(input: { pullRequestId: $id }) { pullRequest { isDraft } } }',
+        variables: { id: pull.node_id },
+      },
+      this.#graphqlUrl(),
+    );
+    if (result.errors?.length) {
+      throw new GithubApiError(200, `GitHub refused to mark #${pull.number} ready: ${result.errors.map((e) => e.message).join('; ')}`);
+    }
+  }
+
   mergePull(repo: string, number: number, method: string): Promise<{ sha: string; merged: boolean }> {
     return this.#request('PUT', `/repos/${repo}/pulls/${number}/merge`, { merge_method: method });
+  }
+
+  listOpenPulls(repo: string): Promise<GithubPull[]> {
+    return this.#pages(`/repos/${repo}/pulls`, 'state=open');
+  }
+
+  async closePull(repo: string, number: number): Promise<void> {
+    await this.#request('PATCH', `/repos/${repo}/pulls/${number}`, { state: 'closed' });
+  }
+
+  /** Branch names starting with the prefix, e.g. `agent/`. */
+  async listBranches(repo: string, prefix: string): Promise<string[]> {
+    const refs = await this.#request<{ ref: string }[]>('GET', `/repos/${repo}/git/matching-refs/heads/${prefix}`);
+    return refs.map((ref) => ref.ref.slice('refs/heads/'.length));
+  }
+
+  async deleteBranch(repo: string, branch: string): Promise<void> {
+    await this.#request('DELETE', `/repos/${repo}/git/refs/heads/${branch}`);
   }
 
   /** The conversation comments of a pull request (GitHub files them under the issue). */
@@ -101,18 +137,24 @@ export class GithubApi {
     return this.#pages(`/repos/${repo}/pulls/${number}/reviews`);
   }
 
-  async #pages<T>(path: string): Promise<T[]> {
+  async #pages<T>(path: string, query = ''): Promise<T[]> {
     const all: T[] = [];
     for (let page = 1; page <= MAX_PAGES; page += 1) {
-      const items = await this.#request<T[]>('GET', `${path}?per_page=${PAGE_SIZE}&page=${page}`);
+      const items = await this.#request<T[]>('GET', `${path}?${query ? `${query}&` : ''}per_page=${PAGE_SIZE}&page=${page}`);
       all.push(...items);
       if (items.length < PAGE_SIZE) break;
     }
     return all;
   }
 
-  async #request<T>(method: string, path: string, body?: unknown): Promise<T> {
-    const response = await fetch(`${this.#settings.baseUrl}${path}`, {
+  /** github.com serves GraphQL next to REST; GitHub Enterprise at /api/graphql instead of /api/v3. */
+  #graphqlUrl(): string {
+    const { baseUrl } = this.#settings;
+    return baseUrl.endsWith('/api/v3') ? baseUrl.slice(0, -'/v3'.length) : baseUrl;
+  }
+
+  async #request<T>(method: string, path: string, body?: unknown, baseUrl = this.#settings.baseUrl): Promise<T> {
+    const response = await fetch(`${baseUrl}${path}`, {
       method,
       headers: {
         accept: 'application/vnd.github+json',

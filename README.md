@@ -6,9 +6,10 @@ Orchestration and governance for AI agents: agents act only through a gateway th
 - [Architecture](docs/architecture.md): building blocks, tech stack, layout
 - [Roadmap](docs/roadmap.md): phases and current status
 - [Decisions](docs/decisions/README.md): architecture decision records
+- [The end-to-end demo](docs/demo.md): one customer request from mail to merged pull request, to reproduce
 - [Contributing](AGENTS.md): code quality, testing and governance rules for humans and AI agents
 
-Status: **phase 1b done**. Registered agents propose actions with their own tokens, over MCP or REST. A YAML policy rates each one, checks what the agent may do and how much, and decides whether it runs on its own, waits for a human or is rejected. People log in with a role (auditor, approver, admin) and work through the queue in a web console. An executor carries out approved actions through connectors; for now one simulated connector records in an outbox what would have happened. Everything lands in a hash-chained audit log that is anchored outside the database.
+Status: **phase 2 done**. A customer mail starts a case; a pipeline decides which agent acts next, and Trimtab starts it (Claude Code, headless) with a token for that run and case only. Agents act only through MCP tools: a YAML policy rates every action, checks what the agent may do and how much, and decides whether it runs on its own, waits for a person or is rejected. People decide in a web console or by replying to a notification mail, and can edit an action before approving it. Connectors carry out approved actions for real (mail over SMTP, git pushes and pull requests on GitHub) or simulate them in an outbox. Everything lands in a hash-chained audit log that is anchored outside the database. [The demo](docs/demo.md) takes a request from the customer's mail to a merged pull request and a reply.
 
 ## Requirements
 

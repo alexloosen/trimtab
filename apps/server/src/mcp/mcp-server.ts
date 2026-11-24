@@ -270,7 +270,7 @@ export function createMcpServer(services: Services, agent: Agent, run: AgentRun 
             .map((pull) =>
               [
                 `--- ${pull.repo}#${pull.number} (${pull.head} → ${pull.base}), ${pull.state}: ${pull.url}`,
-                ...pull.events.map((e) => `${e.occurredAt} ${e.kind} by ${e.author}${e.body ? `: ${e.body}` : ''}`),
+                ...pull.events.map((e) => `${e.occurredAt} ${e.kind} by ${e.author}${e.fromTrimtab ? ' (an agent, through Trimtab)' : ''}${e.body ? `: ${e.body}` : ''}`),
               ].join('\n'),
             )
             .join('\n\n');

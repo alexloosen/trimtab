@@ -1,6 +1,6 @@
 import { mkdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import type { GitWorkspace } from '@trimtab/connectors';
 import { caseReference, ConflictError, ValidationError, type Actor, type AgentRun, type Case, type FinishedRunStatus } from '@trimtab/core';
 import { claimNextQueuedRun, createRun, finishRun, getCase, getRun, interruptRunningRuns, listRunsOfCase, type Pool } from '@trimtab/db';
@@ -197,7 +197,8 @@ export class AgentRunService {
 
   async #execute(launcher: AgentLauncher, run: AgentRun, token: string, controller: AbortController, timeoutMs: number): Promise<void> {
     const timer = setTimeout(() => controller.abort('timeout' satisfies AbortReason), timeoutMs);
-    const workDir = join(this.#options.runsDir, run.id);
+    // Absolute: git creates worktrees relative to the working copy, the agent starts relative to the server.
+    const workDir = resolve(this.#options.runsDir, run.id);
     let launched: LaunchResult | null = null;
     let failure: string | null = null;
     try {

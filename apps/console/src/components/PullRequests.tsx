@@ -35,7 +35,8 @@ export function PullRequests({ pullRequests }: { pullRequests: PullRequestWithEv
               {pull.events.map((event) => (
                 <li key={event.id}>
                   <p className="small">
-                    <span className="badge">{KIND_LABELS[event.kind]}</span> <strong>{event.author}</strong>{' '}
+                    <span className="badge">{KIND_LABELS[event.kind]}</span> <strong>{event.author}</strong>
+                    {event.fromTrimtab && <span className="muted"> (an agent, through Trimtab)</span>}{' '}
                     <span className="muted">
                       <Time iso={event.occurredAt} />
                     </span>
