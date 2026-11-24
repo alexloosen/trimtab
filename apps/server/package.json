@@ -9,6 +9,7 @@
   "dependencies": {
     "@fastify/cookie": "^11.1.5",
     "@fastify/static": "^10.1.12",
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "@trimtab/connectors": "*",
     "@trimtab/core": "*",
     "@trimtab/db": "*",

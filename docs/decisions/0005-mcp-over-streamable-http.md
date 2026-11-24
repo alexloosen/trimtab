@@ -1,6 +1,6 @@
 # 0005. Agents connect through an MCP server over Streamable HTTP
 
-Status: Proposed
+Status: Accepted (implemented in phase 1b, work package 5)
 Date: 2026-11-24
 
 ## Context

@@ -57,7 +57,8 @@ export function useTestApp(): TestContext {
     context.pool = createPool(testDatabaseUrl());
     context.policy = await loadPolicy(loadConfig({}).policyFile);
     context.services = createServices(context.pool, context.policy);
-    context.app = buildApp({ pool: context.pool, policy: context.policy });
+    // No waiting for the executor in MCP calls: tests drain it explicitly.
+    context.app = buildApp({ pool: context.pool, policy: context.policy, mcp: { executionWaitMs: 0 } });
     passwordHash = await hashPassword(TEST_PASSWORD);
   });
 

@@ -70,7 +70,11 @@ Admins register agents in the console under **Agents**, or with the CLI:
 npm run trimtab -- agent add clarifier --description "Asks customers follow-up questions"
 ```
 
-The token is shown once and only its hash is stored. Send it with every proposal:
+The token is shown once and only its hash is stored.
+
+**Over MCP** (Claude Code, the Agent SDK, any MCP client): connect to `http://127.0.0.1:4100/mcp` with the header `Authorization: Bearer <token>`. The agent gets one tool per action type (`mail_send`, `ticket_create`, …) plus `open_case`, `action_status` and `case_actions`; each tool's description says what the policy does with it. Step-by-step setup, including how to keep the agent from bypassing Trimtab: [docs/agents/claude-code.md](docs/agents/claude-code.md).
+
+**Over REST**, for integrations without MCP (e.g. n8n):
 
 ```powershell
 $headers = @{ Authorization = "Bearer tt_…" }
@@ -120,6 +124,8 @@ All routes are under `/api`. Agents authenticate with `Authorization: Bearer <to
 | `GET` | `/catalog` | auditor | The action types that can be executed, with their target and payload schemas |
 | `GET` | `/outbox` | auditor | What the simulated connector has done, newest first |
 | `GET` | `/policy` | auditor | The active policy |
+
+Agents also have the MCP endpoint `POST /mcp` (outside `/api`), authenticated with their token; see [Agents](#agents).
 
 ## Layout
 

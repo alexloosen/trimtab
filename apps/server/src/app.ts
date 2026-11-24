@@ -11,8 +11,10 @@ import { auditRoutes } from './routes/audit-routes.ts';
 import { identifyCaller } from './routes/auth.ts';
 import { authRoutes } from './routes/auth-routes.ts';
 import { caseRoutes } from './routes/case-routes.ts';
+import { DEFAULT_MCP_OPTIONS, type McpOptions } from './mcp/mcp-server.ts';
 import { handleError } from './routes/errors.ts';
 import { executionRoutes } from './routes/execution-routes.ts';
+import { mcpRoutes } from './routes/mcp-routes.ts';
 import { metaRoutes } from './routes/meta-routes.ts';
 import { userRoutes } from './routes/user-routes.ts';
 import { createServices, DEFAULT_AUTH_OPTIONS, DEFAULT_EXECUTION_OPTIONS } from './services/index.ts';
@@ -30,6 +32,8 @@ export interface AppOptions {
   /** Send the session cookie only over HTTPS. */
   secureCookies?: boolean;
   sessionHours?: number;
+  /** Options of the MCP endpoint for agents at /mcp. */
+  mcp?: McpOptions;
   /** Serve the built console from here at /, if the directory exists. */
   consoleDir?: string;
   logger?: boolean;
@@ -65,6 +69,9 @@ export function buildApp(options: AppOptions): FastifyInstance {
     },
     { prefix: '/api' },
   );
+
+  // The agents' gateway (ADR 0005): the same services, offered as MCP tools.
+  app.register(mcpRoutes, { services, mcp: options.mcp ?? DEFAULT_MCP_OPTIONS });
 
   if (consoleDir && existsSync(consoleDir)) {
     app.register(fastifyStatic, { root: consoleDir });

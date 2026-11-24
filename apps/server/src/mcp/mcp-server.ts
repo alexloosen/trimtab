@@ -1,0 +1,223 @@
+import { Server } from '@modelcontextprotocol/sdk/server/index.js';
+import { CallToolRequestSchema, ListToolsRequestSchema, type CallToolResult, type Tool } from '@modelcontextprotocol/sdk/types.js';
+import { NotFoundError, ValidationError, type Action, type Agent, type JsonObject } from '@trimtab/core';
+import type { ActionTypeSpec } from '@trimtab/connectors';
+import { evaluate } from '@trimtab/policy';
+import type { Services } from '../services/index.ts';
+
+export interface McpOptions {
+  /**
+   * After proposing an action the policy approves on its own, wait this long for the executor,
+   * so the agent gets the result in the same call. 0 returns at once.
+   */
+  executionWaitMs: number;
+}
+
+export const DEFAULT_MCP_OPTIONS: McpOptions = { executionWaitMs: 5000 };
+
+const UUID_PATTERN = '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$';
+const POLL_MS = 200;
+
+/** `mail.send` → `mail_send`: tool names may not contain dots in every client. */
+export function toolNameFor(actionType: string): string {
+  return actionType.replaceAll('.', '_');
+}
+
+function actionTool(spec: ActionTypeSpec, services: Services): Tool {
+  const rating = evaluate(services.actions.policy, { type: spec.type });
+  const handling =
+    rating.decision === 'allow'
+      ? 'runs at once'
+      : rating.decision === 'queue'
+        ? 'waits for a human to approve it'
+        : 'is refused by the current policy';
+  return {
+    name: toolNameFor(spec.type),
+    description:
+      `${spec.description} Proposes the action "${spec.type}" to Trimtab. ` +
+      `Policy: ${rating.tier}, ${handling} (${rating.reason}). Every call is recorded in the audit log under your agent id.`,
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['caseId', 'reason', 'target', 'payload'],
+      properties: {
+        caseId: { type: 'string', pattern: UUID_PATTERN, description: 'The case this action belongs to (see open_case).' },
+        reason: { type: 'string', minLength: 1, maxLength: 4000, description: 'Why you want to do this. A human reads it before approving.' },
+        target: spec.target,
+        payload: spec.payload,
+        compensation: { type: 'object', description: 'How to undo the action, if it can be undone.' },
+      },
+    },
+  };
+}
+
+const STATUS_TOOLS: Tool[] = [
+  {
+    name: 'open_case',
+    description: 'Open a case for a new request (e.g. a customer email). Every action belongs to a case.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['title'],
+      properties: {
+        title: { type: 'string', minLength: 1, maxLength: 500 },
+        source: { type: 'string', minLength: 1, maxLength: 200, description: 'Where the request came from, e.g. "mail".' },
+      },
+    },
+  },
+  {
+    name: 'action_status',
+    description: 'Check one of your actions: whether it is waiting for approval, approved, executed (with the result), rejected or failed.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['actionId'],
+      properties: { actionId: { type: 'string', pattern: UUID_PATTERN } },
+    },
+  },
+  {
+    name: 'case_actions',
+    description: 'List all actions of a case, by every agent, with their status. Use it to see what has happened so far.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['caseId'],
+      properties: { caseId: { type: 'string', pattern: UUID_PATTERN } },
+    },
+  },
+];
+
+/** What an agent needs to know about an action, without the bookkeeping fields. */
+function summarize(action: Action): JsonObject {
+  return {
+    id: action.id,
+    type: action.type,
+    agentId: action.agentId,
+    status: action.status,
+    riskTier: action.riskTier,
+    riskReason: action.riskReason,
+    decidedBy: action.decision ? `${action.decision.by.type}:${action.decision.by.id}` : null,
+    decisionComment: action.decision?.comment ?? null,
+    result: action.execution?.result ?? null,
+    error: action.execution?.error ?? null,
+  };
+}
+
+/** One sentence the agent can act on, for each state an action can be in after proposing. */
+function outcome(action: Action): CallToolResult {
+  const summary = summarize(action);
+  const result = (text: string, isError = false): CallToolResult => ({
+    content: [{ type: 'text', text }],
+    structuredContent: summary,
+    isError,
+  });
+  switch (action.status) {
+    case 'executed': {
+      const effect = action.execution?.result?.outbox ?? action.execution?.result?.note ?? 'done';
+      return result(`Executed: ${String(effect)} (action ${action.id}).`);
+    }
+    case 'queued':
+      return result(
+        `Waiting for a human to approve it (${action.riskTier}: ${action.riskReason}). Action ${action.id}. ` +
+          'Do not propose it again; check later with action_status.',
+      );
+    case 'approved':
+    case 'executing':
+      return result(`Approved and being executed. Action ${action.id}; check the result with action_status.`);
+    case 'rejected': {
+      const by = action.decision?.by.type === 'human' ? `by ${action.decision.by.id}` : 'by the policy';
+      const why = action.decision?.comment ?? action.riskReason ?? 'no reason given';
+      return result(`Rejected ${by}: ${why}. Action ${action.id}.`, true);
+    }
+    case 'failed':
+      return result(`Execution failed: ${action.execution?.error ?? 'unknown error'}. Action ${action.id}.`, true);
+    default:
+      return result(`Action ${action.id} is ${action.status}.`);
+  }
+}
+
+function errorResult(error: unknown): CallToolResult {
+  return { content: [{ type: 'text', text: error instanceof Error ? error.message : String(error) }], isError: true };
+}
+
+function requireString(args: Record<string, unknown>, name: string): string {
+  const value = args[name];
+  if (typeof value !== 'string' || value === '') throw new ValidationError(`${name} must be a non-empty string`);
+  return value;
+}
+
+function requireObject(args: Record<string, unknown>, name: string, optional = false): JsonObject | undefined {
+  const value = args[name];
+  if (value === undefined && optional) return undefined;
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new ValidationError(`${name} must be an object`);
+  return value as JsonObject;
+}
+
+/**
+ * The MCP adapter (ADR 0005): one server per request, bound to the authenticated agent. Tools are
+ * generated from the connector catalog; every call goes through the same services as the REST API.
+ */
+export function createMcpServer(services: Services, agent: Agent, options: McpOptions = DEFAULT_MCP_OPTIONS): Server {
+  const server = new Server({ name: 'trimtab', version: '0.1.0' }, { capabilities: { tools: {} } });
+  const specs = new Map(services.actions.catalog.specs().map((spec) => [toolNameFor(spec.type), spec]));
+
+  async function waitForExecution(action: Action): Promise<Action> {
+    let current = action;
+    const deadline = Date.now() + options.executionWaitMs;
+    while ((current.status === 'approved' || current.status === 'executing') && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+      current = await services.actions.get(action.id);
+    }
+    return current;
+  }
+
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({
+    tools: [...STATUS_TOOLS, ...[...specs.values()].map((spec) => actionTool(spec, services))],
+  }));
+
+  server.setRequestHandler(CallToolRequestSchema, async (request): Promise<CallToolResult> => {
+    const args = (request.params.arguments ?? {}) as Record<string, unknown>;
+    try {
+      switch (request.params.name) {
+        case 'open_case': {
+          const opened = await services.cases.open({
+            title: requireString(args, 'title'),
+            source: typeof args.source === 'string' ? args.source : null,
+            openedBy: { type: 'agent', id: agent.id },
+          });
+          return { content: [{ type: 'text', text: `Case ${opened.id} opened: ${opened.title}` }], structuredContent: { caseId: opened.id } };
+        }
+        case 'action_status': {
+          const action = await services.actions.get(requireString(args, 'actionId'));
+          // Agents only see the status of their own actions; others' look the same as missing ones.
+          if (action.agentId !== agent.id) throw new NotFoundError('Action', action.id);
+          return outcome(action);
+        }
+        case 'case_actions': {
+          const actions = await services.cases.actionsOf(requireString(args, 'caseId'));
+          const lines = actions.map((a) => `- ${a.type} by ${a.agentId}: ${a.status}${a.riskTier ? ` (${a.riskTier})` : ''} [${a.id}]`);
+          return {
+            content: [{ type: 'text', text: lines.length > 0 ? lines.join('\n') : 'No actions yet.' }],
+            structuredContent: { actions: actions.map(summarize) },
+          };
+        }
+      }
+      const spec = specs.get(request.params.name);
+      if (!spec) throw new ValidationError(`Unknown tool ${request.params.name}`);
+      const proposed = await services.actions.propose({
+        caseId: requireString(args, 'caseId'),
+        agentId: agent.id,
+        type: spec.type,
+        target: requireObject(args, 'target')!,
+        payload: requireObject(args, 'payload')!,
+        reason: requireString(args, 'reason'),
+        compensation: requireObject(args, 'compensation', true) ?? null,
+      });
+      return outcome(await waitForExecution(proposed));
+    } catch (error) {
+      return errorResult(error);
+    }
+  });
+
+  return server;
+}

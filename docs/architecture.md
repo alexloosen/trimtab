@@ -58,6 +58,7 @@ apps/console     ✅ Web console
 apps/server      ✅ Server process and CLI
   src/services       use cases: actions, cases, agents, users, auth, execution, audit; secrets (tokens, passwords)
   src/routes         REST adapter: one Fastify plugin per area, caller identification and guards, error mapping
+  src/mcp            MCP adapter for agents: tools generated from the catalog, served at /mcp
   src/app.ts         wires services to the adapters
 packages/core    ✅ Domain model: actions, cases, agents, users, roles, audit chain, errors (pure)
 packages/db      ✅ Postgres: migrations and one store per area (all SQL)
@@ -68,7 +69,7 @@ pipelines/          Pipeline definitions (e.g. customer-request.yaml)
 policies/        ✅ Policy files
 ```
 
-A request flows in one direction: route (validates input, determines the actor) → service (checks the catalog, applies the policy, orchestrates) → store (SQL and the audit entry, in one transaction). Approved actions are picked up by the executor, which calls the connector the catalog names and records the result the same way. The MCP server (phase 1b) is another adapter next to the routes, in `apps/server/src/mcp`, calling the same services.
+A request flows in one direction: route (validates input, determines the actor) → service (checks the catalog, applies the policy, orchestrates) → store (SQL and the audit entry, in one transaction). Approved actions are picked up by the executor, which calls the connector the catalog names and records the result the same way. The MCP server is another adapter next to the routes, in `apps/server/src/mcp`, calling the same services.
 
 ## Open design decisions
 
