@@ -65,6 +65,7 @@ function RegisterAgentForm({ onRegistered }: { onRegistered: (secret: Secret) =>
 
 function AgentActions({ agent, onSecret, onError }: { agent: Agent; onSecret: (s: Secret) => void; onError: (e: string) => void }) {
   const { bump } = useRefresh();
+  const { user } = useSession();
   const [busy, setBusy] = useState(false);
 
   async function run(task: () => Promise<unknown>) {
@@ -85,32 +86,39 @@ function AgentActions({ agent, onSecret, onError }: { agent: Agent; onSecret: (s
         type="button"
         className="button small"
         disabled={busy}
-        onClick={() => run(() => (agent.status === 'active' ? api.pauseAgent(agent.id) : api.resumeAgent(agent.id)))}
+        onClick={() => {
+          if (agent.status !== 'active') return void run(() => api.resumeAgent(agent.id));
+          const reason = window.prompt(`Pause ${agent.id}: its tokens are refused, its runs stop and its approved actions wait. Why?`)?.trim();
+          if (reason) void run(() => api.pauseAgent(agent.id, reason));
+        }}
       >
         {agent.status === 'active' ? 'Pause' : 'Resume'}
       </button>
-      <button
-        type="button"
-        className="button small"
-        disabled={busy}
-        onClick={() =>
-          window.confirm(`Issue a new token for ${agent.id}? The current one stops working at once.`) &&
-          run(async () => {
-            const { token } = await api.rotateAgentToken(agent.id);
-            onSecret({ title: `New token for agent ${agent.id}`, value: token });
-          })
-        }
-      >
-        {agent.hasToken ? 'Rotate token' : 'Issue token'}
-      </button>
+      {can(user, 'admin') && (
+        <button
+          type="button"
+          className="button small"
+          disabled={busy}
+          onClick={() =>
+            window.confirm(`Issue a new token for ${agent.id}? The current one stops working at once.`) &&
+            run(async () => {
+              const { token } = await api.rotateAgentToken(agent.id);
+              onSecret({ title: `New token for agent ${agent.id}`, value: token });
+            })
+          }
+        >
+          {agent.hasToken ? 'Rotate token' : 'Issue token'}
+        </button>
+      )}
     </div>
   );
 }
 
-/** Registered agents; admins register, pause and resume them and rotate their tokens. */
+/** Registered agents; approvers pause and resume them; admins register them and rotate their tokens. */
 export function AgentsView() {
   const { user } = useSession();
   const isAdmin = can(user, 'admin');
+  const mayPause = can(user, 'approver');
   const { version, bump } = useRefresh();
   const agents = useResource(`agents:${version}`, api.agents, 10000);
   const [secret, setSecret] = useState<Secret | null>(null);
@@ -119,7 +127,9 @@ export function AgentsView() {
   return (
     <>
       <PageHeader title="Agents">
-        <span className="muted">Every agent proposes actions with its own token; a paused agent's token is refused.</span>
+        <span className="muted">
+          Every agent proposes actions with its own token. A paused agent's tokens are refused, its runs stop and its approved actions wait.
+        </span>
       </PageHeader>
       {secret && <SecretNotice title={secret.title} secret={secret.value} onDone={() => setSecret(null)} />}
       {agents.error && <ErrorNote error={agents.error} />}
@@ -139,7 +149,7 @@ export function AgentsView() {
                 <th>Status</th>
                 <th>Token</th>
                 <th>Registered</th>
-                {isAdmin && <th />}
+                {mayPause && <th />}
               </tr>
             </thead>
             <tbody>
@@ -151,6 +161,7 @@ export function AgentsView() {
                   <td className="wide">{agent.description || <span className="muted">—</span>}</td>
                   <td>
                     <AgentStatusBadge status={agent.status} />
+                    {agent.pausedReason && <p className="muted small">{agent.pausedReason}</p>}
                   </td>
                   <td className="muted nowrap">
                     {agent.hasToken && agent.tokenCreatedAt ? (
@@ -164,7 +175,7 @@ export function AgentsView() {
                   <td className="muted nowrap">
                     <Time iso={agent.createdAt} />
                   </td>
-                  {isAdmin && (
+                  {mayPause && (
                     <td className="nowrap">
                       <AgentActions agent={agent} onSecret={setSecret} onError={setError} />
                     </td>

@@ -6,7 +6,6 @@ import {
   listAgents,
   registerAgent,
   replaceAgentToken,
-  setAgentStatus,
   type Pool,
 } from '@trimtab/db';
 import { hashToken, newToken } from './secrets.ts';
@@ -49,14 +48,6 @@ export class AgentService {
 
   list(): Promise<Agent[]> {
     return listAgents(this.#pool);
-  }
-
-  pause(id: string, by: Actor): Promise<Agent> {
-    return setAgentStatus(this.#pool, id, 'paused', by);
-  }
-
-  resume(id: string, by: Actor): Promise<Agent> {
-    return setAgentStatus(this.#pool, id, 'active', by);
   }
 
   /** Issues a new token; the previous one stops working at once. */

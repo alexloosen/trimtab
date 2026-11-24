@@ -55,7 +55,8 @@ On Windows, if PowerShell refuses to run `npm` ("running scripts is disabled"), 
 | `npm run check` | Lint, typecheck and all tests (the tests need Postgres running) |
 | `npm run demo:seed` | Add the demo cases again (new ones on every run; agents only once) |
 | `npm run trimtab -- agent add <id> --description "…"` | Register an agent and print its token, once |
-| `npm run trimtab -- agent list` · `pause <id>` · `resume <id>` · `rotate <id>` | Manage agents; `rotate` issues a new token and invalidates the old one |
+| `npm run trimtab -- agent list` · `pause <id> --reason "…"` · `resume <id>` · `rotate <id>` | Manage agents; `rotate` issues a new token and invalidates the old one |
+| `npm run trimtab -- halt --reason "…"` · `resume` · `pipeline pause --reason "…"` · `pipeline resume` | The kill switches, also when the console is down |
 | `npm run trimtab -- user add <id> --name "…" --role <role>` | Create an account and print its password, once |
 | `npm run trimtab -- user list` · `role <id> <role>` · `disable <id>` · `enable <id>` · `reset-password <id>` | Manage accounts without the console, e.g. to recover access |
 | `npm run trimtab -- audit verify` | Verify the audit log's hash chain and its anchors, exit code 1 if broken |
@@ -136,6 +137,16 @@ Every proposal is first checked against the connector catalog ([`packages/connec
 
 On GitHub, agents never hold credentials ([ADR 0013](docs/decisions/0013-github-connector-and-pull-request-tracking.md)). They commit in Trimtab's working copy of the repository (`<TRIMTAB_WORKSPACE_DIR>/<owner>/<name>`, a clone you create once) and propose `git.push` with the branch and the exact commit; Trimtab pushes that commit, never forced, with its own token. Pull requests are opened as drafts unless `draft: false`. Trimtab then watches every pull request a case opened: comments, reviews and the merge appear on the case page, and agents read them with `case_pull_requests`.
 
+## Stopping things
+
+Three kill switches stop everything in their scope at once ([ADR 0014](docs/decisions/0014-kill-switches.md)), each with a reason that goes into the audit log:
+
+- **Pause an agent** (approvers, on the **Agents** page): its tokens are refused, its runs stop, and its approved actions wait until it is resumed.
+- **Pause the pipeline** (approvers, in the top bar): no agent runs start; rules that fire meanwhile are recorded as skipped. Single cases can be paused on their page.
+- **Halt everything** (admins, in the top bar): every run stops, nothing starts and nothing executes; agents' proposals are still recorded, and what the policy would allow waits in the inbox instead.
+
+A banner on every page shows what is stopped, by whom and why. Resuming replays nothing: the inbox shows what waits. The CLI flips the same switches when the console is unreachable.
+
 ## People and roles
 
 | Role | May |
@@ -178,7 +189,11 @@ All routes are under `/api`. Agents authenticate with `Authorization: Bearer <to
 | `GET` | `/audit?afterSeq=&limit=&caseId=` · `/audit/verify` | auditor | Read the audit log page by page; verify the hash chain and its anchors |
 | `POST` | `/audit/anchor` | admin | Anchor the newest entry now |
 | `GET` | `/agents` · `/agents/:id` | auditor | Agents and their status (never their tokens) |
-| `POST` | `/agents` · `/agents/:id/pause` · `/resume` · `/rotate` | admin | Register and manage agents; new tokens are returned once |
+| `POST` | `/agents` · `/agents/:id/rotate` | admin | Register agents and issue tokens; new tokens are returned once |
+| `POST` | `/agents/:id/pause` (`reason`) · `/agents/:id/resume` | approver | Kill switch for one agent: tokens refused, runs stopped, approved actions held |
+| `GET` | `/switches` | auditor | Which global kill switches are engaged, by whom and why |
+| `POST` | `/switches/halt` (`reason`) · `/switches/halt/release` | admin | Halt everything; lift the halt |
+| `POST` | `/switches/pipeline` (`reason`) · `/switches/pipeline/release` | approver | Pause and resume the pipeline |
 | `GET` · `POST` | `/users` | admin | List users; create one (`id`, `displayName`, `role`), its password returned once |
 | `PATCH` | `/users/:id` | admin | Change `role` or `status` |
 | `POST` | `/users/:id/reset-password` | admin | New random password, returned once |

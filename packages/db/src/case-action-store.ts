@@ -18,6 +18,7 @@ import {
 } from '@trimtab/core';
 import { toAction, type ActionRow } from './action-row.ts';
 import { appendAudit } from './audit-store.ts';
+import { getSwitches } from './switch-store.ts';
 import { withTransaction, type Pool, type PoolClient } from './pool.ts';
 
 interface CaseRow {
@@ -133,8 +134,8 @@ export interface ActionEvaluation {
   decision: 'allow' | 'queue' | 'deny';
   reason: string;
   rule: string;
-  /** What made the decision stricter than the rule's: a missing capability or an exceeded budget. */
-  limitedBy: 'capability' | 'budget' | null;
+  /** What made the decision stricter than the rule's: a missing capability, an exceeded budget, or a halt. */
+  limitedBy: 'capability' | 'budget' | 'halt' | null;
   policyVersion: string;
 }
 
@@ -143,6 +144,14 @@ const STATUS_FOR_DECISION: Record<ActionEvaluation['decision'], ActionStatus> = 
   queue: 'queued',
   deny: 'rejected',
 };
+
+/** While Trimtab is halted (ADR 0014), what the policy would allow waits for a person instead. */
+async function heldWhileHalted(client: PoolClient, evaluation: ActionEvaluation): Promise<ActionEvaluation> {
+  if (evaluation.decision !== 'allow') return evaluation;
+  const halt = (await getSwitches(client)).halt;
+  if (!halt) return evaluation;
+  return { ...evaluation, decision: 'queue', limitedBy: 'halt', reason: `Trimtab is halted (${halt.reason}); ${evaluation.reason}` };
+}
 
 /** A run token only works for its own case, and only while the run is running. */
 async function assertRunMayPropose(client: PoolClient, runId: string, agentId: string, caseId: string): Promise<void> {
@@ -159,8 +168,9 @@ async function assertRunMayPropose(client: PoolClient, runId: string, agentId: s
 /**
  * Records what an agent wants to do together with the policy's decision on it, in one transaction:
  * `action.proposed` by the agent, then `action.evaluated` by the policy engine. Nothing is executed.
+ * While Trimtab is halted, an action the policy would allow is queued for a person instead.
  */
-export async function proposeAction(pool: Pool, input: ProposeActionInput, evaluation: ActionEvaluation): Promise<Action> {
+export async function proposeAction(pool: Pool, input: ProposeActionInput, rated: ActionEvaluation): Promise<Action> {
   return withTransaction(pool, async (client) => {
     const parent = await client.query('SELECT 1 FROM cases WHERE id = $1 FOR SHARE', [input.caseId]);
     if (parent.rowCount === 0) throw new NotFoundError('Case', input.caseId);
@@ -169,6 +179,7 @@ export async function proposeAction(pool: Pool, input: ProposeActionInput, evalu
     if (!agent.rows[0]) throw new NotFoundError('Agent', input.agentId);
     if (agent.rows[0].status !== 'active') throw new PermissionError(`Agent ${input.agentId} is ${agent.rows[0].status}`);
     if (input.runId) await assertRunMayPropose(client, input.runId, input.agentId, input.caseId);
+    const evaluation = await heldWhileHalted(client, rated);
 
     const status = STATUS_FOR_DECISION[evaluation.decision];
     assertTransition('proposed', status);

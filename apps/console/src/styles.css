@@ -226,7 +226,10 @@ h4 {
 
 .topbar {
   display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   justify-content: flex-end;
+  gap: 8px 16px;
   padding: 10px 28px;
   border-bottom: 1px solid var(--border);
   background: var(--surface);
@@ -1096,4 +1099,52 @@ details[open] > summary {
 
 .check input:disabled + span {
   color: var(--muted);
+}
+
+.switch-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-right: auto;
+}
+
+.button.danger {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 50%, transparent);
+}
+
+.error-text {
+  color: var(--danger);
+}
+
+/* A stopped Trimtab is the first thing on every page (ADR 0014). */
+.switch-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  padding: 10px 28px;
+  border-bottom: 1px solid var(--border);
+}
+
+.switch-banner p {
+  margin: 0;
+  flex: 1 1 320px;
+}
+
+.switch-banner.halted {
+  background: color-mix(in srgb, var(--danger) 14%, var(--surface));
+  border-bottom-color: color-mix(in srgb, var(--danger) 45%, transparent);
+}
+
+.switch-banner.paused {
+  background: color-mix(in srgb, var(--t2) 14%, var(--surface));
+  border-bottom-color: color-mix(in srgb, var(--t2) 45%, transparent);
+}
+
+@media (max-width: 760px) {
+  .switch-banner {
+    padding: 10px 16px;
+  }
 }

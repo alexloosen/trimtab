@@ -2,8 +2,19 @@ import { mkdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { GitWorkspace } from '@trimtab/connectors';
-import { caseReference, ConflictError, ValidationError, type Actor, type AgentRun, type Case, type FinishedRunStatus } from '@trimtab/core';
-import { claimNextQueuedRun, createRun, finishRun, getCase, getRun, interruptRunningRuns, listRunsOfCase, type Pool } from '@trimtab/db';
+import { caseReference, ConflictError, PermissionError, ValidationError, type Actor, type AgentRun, type Case, type FinishedRunStatus } from '@trimtab/core';
+import {
+  claimNextQueuedRun,
+  createRun,
+  finishRun,
+  getCase,
+  getRun,
+  getSwitches,
+  interruptRunningRuns,
+  listActiveRuns,
+  listRunsOfCase,
+  type Pool,
+} from '@trimtab/db';
 import type { AgentLauncher, LaunchResult } from '../runner/agent-launcher.ts';
 import type { RoleDefinition } from '../runner/roles.ts';
 import { RUN_TOKEN_PREFIX } from './agent-service.ts';
@@ -121,6 +132,8 @@ export class AgentRunService {
   /** Queues a run of the agent's role on the case and starts it if a slot is free. */
   async start(command: StartRunCommand): Promise<AgentRun> {
     if (!this.enabled) throw new ValidationError('Agent runs are off: set TRIMTAB_RUNNER=claude-code to let Trimtab start agents');
+    const { halt } = await getSwitches(this.#pool);
+    if (halt) throw new PermissionError(`Trimtab is halted (${halt.reason}): no agent runs start until it is resumed`);
     const role = this.#options.roles.get(command.agentId);
     if (!role) throw new ValidationError(`There is no role ${command.agentId}; roles: ${[...this.#options.roles.keys()].join(', ') || 'none'}`);
     const task = command.task.trim();
@@ -145,6 +158,19 @@ export class AgentRunService {
     if (!cancelled) throw new ConflictError(`Run ${id} has ended already`);
     this.#active.get(id)?.abort('cancelled' satisfies AbortReason);
     return cancelled;
+  }
+
+  /**
+   * Ends the queued and running runs of an agent, or of all agents (kill switches, ADR 0014),
+   * recorded as cancelled by whoever flipped the switch. Returns how many were stopped.
+   */
+  async stopRuns(agentId: string | null, by: Actor, reason: string): Promise<number> {
+    let stopped = 0;
+    for (const run of await listActiveRuns(this.#pool, agentId ?? undefined)) {
+      if (await finishRun(this.#pool, run.id, { status: 'cancelled', error: reason }, by)) stopped += 1;
+      this.#active.get(run.id)?.abort('cancelled' satisfies AbortReason);
+    }
+    return stopped;
   }
 
   /** At startup: runs whose process died with the previous server are interrupted; queued ones start. */
@@ -179,6 +205,8 @@ export class AgentRunService {
   async #pump(): Promise<void> {
     const { launcher, timeoutMinutes, concurrency } = this.#options;
     while (launcher && !this.#stopping && this.#active.size < concurrency) {
+      // Nothing starts while Trimtab is halted (a halt also cancels what was queued).
+      if ((await getSwitches(this.#pool)).halt) return;
       const token = newToken(RUN_TOKEN_PREFIX);
       const timeoutMs = timeoutMinutes * 60_000;
       // A minute's grace, so the agent can still check its last action when the run is about to time out.
@@ -224,6 +252,8 @@ export class AgentRunService {
 
     const aborted = controller.signal.aborted ? (controller.signal.reason as AbortReason) : null;
     const status: FinishedRunStatus = aborted ? STATUS_FOR_ABORT[aborted] : launched?.ok ? 'succeeded' : 'failed';
+    // Cleaned up first, so a run recorded as ended has left nothing behind.
+    await this.#cleanUp(run, workDir).catch(this.#options.onError);
     try {
       // Null if a person cancelled it first; that outcome stands.
       await finishRun(this.#pool, run.id, {
@@ -237,7 +267,6 @@ export class AgentRunService {
     } catch (error) {
       this.#options.onError(error);
     }
-    await this.#cleanUp(run, workDir).catch(this.#options.onError);
   }
 
   async #prepare(run: AgentRun, workDir: string): Promise<void> {

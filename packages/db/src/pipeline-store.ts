@@ -10,6 +10,7 @@ import {
   type TriggerStatus,
 } from '@trimtab/core';
 import { appendAudit, getAuditHead, readAudit } from './audit-store.ts';
+import { getSwitches } from './switch-store.ts';
 import { withTransaction, type Pool, type PoolClient } from './pool.ts';
 
 interface TriggerRow {
@@ -61,6 +62,8 @@ export interface FiredRule {
 }
 
 const PAUSED = "The case's pipeline is paused";
+export const HALTED = 'Trimtab is halted';
+export const PIPELINE_PAUSED = 'The pipeline is paused';
 const ALREADY_WAITING = 'The same rule is already waiting to start a run on this case';
 
 async function audit(client: PoolClient, eventType: string, trigger: PipelineTrigger, by: Actor = PIPELINE): Promise<void> {
@@ -87,7 +90,8 @@ async function insertTrigger(client: PoolClient, fired: FiredRule): Promise<void
     [fired.caseId, fired.rule],
   );
   const { paused, waiting } = state.rows[0] ?? { paused: false, waiting: false };
-  const reason = paused ? PAUSED : waiting ? ALREADY_WAITING : null;
+  const switches = await getSwitches(client);
+  const reason = switches.halt ? HALTED : switches.pipeline ? PIPELINE_PAUSED : paused ? PAUSED : waiting ? ALREADY_WAITING : null;
   const inserted = await client.query<TriggerRow>(
     `INSERT INTO pipeline_triggers (id, case_id, pipeline_version, rule, stage, agent_id, task, event, event_seq, status, reason)
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)

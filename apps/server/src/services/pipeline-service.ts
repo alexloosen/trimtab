@@ -3,6 +3,9 @@ import {
   advancePipeline,
   countRunsOfCase,
   getCasePipeline,
+  getSwitches,
+  HALTED,
+  PIPELINE_PAUSED,
   listPendingTriggers,
   markTriggerStarted,
   setCasePipelinePaused,
@@ -126,7 +129,14 @@ export class PipelineService {
   async #dispatch(pipeline: Pipeline): Promise<void> {
     // A case whose earlier trigger is still waiting keeps its later ones waiting too, in order.
     const waiting = new Set<string>();
+    const switches = await getSwitches(this.#pool);
+    // Kill switches (ADR 0014): what waits is dropped, not replayed after resuming.
+    const stopped = switches.halt ? HALTED : switches.pipeline ? PIPELINE_PAUSED : null;
     for (const trigger of await listPendingTriggers(this.#pool)) {
+      if (stopped) {
+        await skipTrigger(this.#pool, trigger.id, stopped);
+        continue;
+      }
       if (waiting.has(trigger.caseId)) continue;
       const runs = await countRunsOfCase(this.#pool, trigger.caseId);
       if (runs >= pipeline.maxRunsPerCase) {

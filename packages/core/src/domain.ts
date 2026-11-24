@@ -19,13 +19,32 @@ export type AgentStatus = (typeof AGENT_STATUSES)[number];
 export interface Agent {
   id: string;
   description: string;
-  /** A paused agent's token is refused and it cannot propose actions. */
+  /**
+   * A paused agent's tokens are refused, its runs are stopped and its approved actions wait
+   * (ADR 0014).
+   */
   status: AgentStatus;
+  /** Why it was paused; null while it is active. */
+  pausedReason: string | null;
   hasToken: boolean;
   tokenCreatedAt: string | null;
   createdAt: string;
   updatedAt: string;
 }
+
+export const SWITCH_NAMES = ['halt', 'pipeline'] as const;
+/** `halt` stops everything; `pipeline` stops the pipeline from starting runs (ADR 0014). */
+export type SwitchName = (typeof SWITCH_NAMES)[number];
+
+/** An engaged kill switch: who engaged it, when and why. */
+export interface EngagedSwitch {
+  by: Actor;
+  at: string;
+  reason: string;
+}
+
+/** The global kill switches; null where a switch is not engaged. */
+export type Switches = Record<SwitchName, EngagedSwitch | null>;
 
 /** Ordered from least to most privileged: each role can do everything the ones before it can. */
 export const ROLES = ['auditor', 'approver', 'admin'] as const;

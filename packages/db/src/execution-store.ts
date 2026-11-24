@@ -11,9 +11,12 @@ import { withTransaction, type Pool, type PoolClient } from './pool.ts';
 export async function claimNextAction(pool: Pool, staleAfterSeconds: number): Promise<Action | null> {
   return withTransaction(pool, async (client) => {
     const candidate = await client.query<ActionRow>(
+      // Kill switches (ADR 0014): nothing runs while Trimtab is halted, and a paused agent's actions wait.
       `SELECT * FROM actions
-       WHERE status = 'approved'
-          OR (status = 'executing' AND execution_started_at < now() - make_interval(secs => $1))
+       WHERE (status = 'approved'
+              OR (status = 'executing' AND execution_started_at < now() - make_interval(secs => $1)))
+         AND agent_id IN (SELECT id FROM agents WHERE status = 'active')
+         AND NOT EXISTS (SELECT 1 FROM switches WHERE name = 'halt' AND engaged)
        ORDER BY updated_at, id
        LIMIT 1
        FOR UPDATE SKIP LOCKED`,

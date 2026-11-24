@@ -14,6 +14,7 @@ import type {
   PullRequestWithEvents,
   OutboxEntry,
   Role,
+  Switches,
   User,
   UserStatus,
 } from '@trimtab/core';
@@ -87,7 +88,7 @@ export const api = {
 
   agents: () => request<Agent[]>('GET', '/agents'),
   registerAgent: (id: string, description: string) => request<{ agent: Agent; token: string }>('POST', '/agents', { id, description }),
-  pauseAgent: (id: string) => request<Agent>('POST', `/agents/${id}/pause`),
+  pauseAgent: (id: string, reason: string) => request<Agent>('POST', `/agents/${id}/pause`, { reason }),
   resumeAgent: (id: string) => request<Agent>('POST', `/agents/${id}/resume`),
   rotateAgentToken: (id: string) => request<{ agent: Agent; token: string }>('POST', `/agents/${id}/rotate`),
 
@@ -102,8 +103,13 @@ export const api = {
   cancelRun: (id: string) => request<AgentRun>('POST', `/runs/${id}/cancel`),
   runner: () => request<RunnerInfo>('GET', '/runner'),
   casePipeline: (id: string) => request<CasePipeline>('GET', `/cases/${id}/pipeline`),
-  pausePipeline: (caseId: string) => request<CasePipeline>('POST', `/cases/${caseId}/pipeline/pause`),
-  resumePipeline: (caseId: string) => request<CasePipeline>('POST', `/cases/${caseId}/pipeline/resume`),
+  pauseCasePipeline: (caseId: string) => request<CasePipeline>('POST', `/cases/${caseId}/pipeline/pause`),
+  resumeCasePipeline: (caseId: string) => request<CasePipeline>('POST', `/cases/${caseId}/pipeline/resume`),
+  switches: () => request<Switches>('GET', '/switches'),
+  halt: (reason: string) => request<Switches>('POST', '/switches/halt', { reason }),
+  releaseHalt: () => request<Switches>('POST', '/switches/halt/release'),
+  pausePipeline: (reason: string) => request<Switches>('POST', '/switches/pipeline', { reason }),
+  resumePipeline: () => request<Switches>('POST', '/switches/pipeline/release'),
   pipeline: () => request<{ enabled: boolean; pipeline: Pipeline | null }>('GET', '/pipeline'),
   casePullRequests: (id: string) => request<PullRequestWithEvents[]>('GET', `/cases/${id}/pull-requests`),
   actions: (status?: ActionStatus) => request<Action[]>('GET', status ? `/actions?status=${status}` : '/actions'),

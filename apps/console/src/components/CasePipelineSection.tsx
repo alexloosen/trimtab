@@ -14,7 +14,7 @@ export function CasePipelineSection({ caseId, state, mayDecide }: { caseId: stri
 
   async function toggle() {
     try {
-      await (state.paused ? api.resumePipeline(caseId) : api.pausePipeline(caseId));
+      await (state.paused ? api.resumeCasePipeline(caseId) : api.pauseCasePipeline(caseId));
       bump();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));

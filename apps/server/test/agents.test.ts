@@ -60,14 +60,14 @@ test('proposals without a valid token are refused before the body is looked at',
 test('a paused agent is refused until it is resumed', async () => {
   const token = await api.registerAgent('clarifier');
   const opened = await api.openCase();
-  await context.services.agents.pause('clarifier', TEST_SETUP);
+  await context.services.switches.pauseAgent('clarifier', 'Test.', TEST_SETUP);
 
   const refused = await api.proposeRaw(token, api.actionBody(opened.id));
   assert.equal(refused.statusCode, 403);
   assert.match(refused.json<{ error: string }>().error, /paused/);
-  await assert.rejects(context.services.agents.pause('clarifier', TEST_SETUP), { name: 'ConflictError' });
+  await assert.rejects(context.services.switches.pauseAgent('clarifier', 'Test.', TEST_SETUP), { name: 'ConflictError' });
 
-  await context.services.agents.resume('clarifier', TEST_SETUP);
+  await context.services.switches.resumeAgent('clarifier', TEST_SETUP);
   await api.propose(token, opened.id);
 
   const events = (await api.auditEntries()).filter((e) => e.subject.type === 'agent').map((e) => e.eventType);
@@ -77,7 +77,7 @@ test('a paused agent is refused until it is resumed', async () => {
 test('a paused agent cannot propose through the service either', async () => {
   await api.registerAgent('intake');
   const opened = await api.openCase();
-  await context.services.agents.pause('intake', TEST_SETUP);
+  await context.services.switches.pauseAgent('intake', 'Test.', TEST_SETUP);
   await assert.rejects(
     context.services.actions.propose({ ...api.actionBody(opened.id), agentId: 'intake' }),
     { name: 'PermissionError' },
@@ -109,7 +109,9 @@ test('admins manage agents through the API; the actor is the logged-in admin', a
   const opened = await api.openCase();
   await api.propose(token, opened.id, { type: 'mail.read' });
 
-  assert.equal((await api.inject({ method: 'POST', url: '/api/agents/intake/pause' })).json<Agent>().status, 'paused');
+  assert.equal((await api.inject({ method: 'POST', url: '/api/agents/intake/pause', payload: {} })).statusCode, 400, 'a pause needs a reason');
+  const paused = (await api.inject({ method: 'POST', url: '/api/agents/intake/pause', payload: { reason: 'Reads the wrong mailbox.' } })).json<Agent>();
+  assert.deepEqual([paused.status, paused.pausedReason], ['paused', 'Reads the wrong mailbox.']);
   assert.equal((await api.proposeRaw(token, api.actionBody(opened.id))).statusCode, 403);
   assert.equal((await api.inject({ method: 'POST', url: '/api/agents/intake/resume' })).json<Agent>().status, 'active');
 
@@ -130,11 +132,13 @@ test('admins manage agents through the API; the actor is the logged-in admin', a
   );
 });
 
-test('only admins manage agents; everyone logged in can list them', async () => {
+test('admins manage agents, approvers may pause them, everyone logged in can list them', async () => {
   await api.registerAgent('intake');
+  const pause = (who: 'approver' | 'auditor') => api.inject({ method: 'POST', url: '/api/agents/intake/pause', payload: { reason: 'Looping.' } }, who);
+  assert.equal((await pause('auditor')).statusCode, 403);
+  assert.equal((await pause('approver')).statusCode, 200);
   for (const who of ['approver', 'auditor'] as const) {
     assert.equal((await api.inject({ method: 'POST', url: '/api/agents', payload: { id: 'x' } }, who)).statusCode, 403);
-    assert.equal((await api.inject({ method: 'POST', url: '/api/agents/intake/pause' }, who)).statusCode, 403);
     assert.equal((await api.inject({ method: 'POST', url: '/api/agents/intake/rotate' }, who)).statusCode, 403);
     assert.equal((await api.inject({ method: 'GET', url: '/api/agents' }, who)).statusCode, 200);
   }

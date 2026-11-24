@@ -240,3 +240,12 @@ export async function countRunsOfCase(pool: Pool, caseId: string): Promise<numbe
   const result = await pool.query<{ count: string }>('SELECT count(*) AS count FROM agent_runs WHERE case_id = $1', [caseId]);
   return Number(result.rows[0]?.count ?? 0);
 }
+
+/** Queued and running runs, of one agent or of all; for stopping them (ADR 0014). */
+export async function listActiveRuns(pool: Pool, agentId?: string): Promise<AgentRun[]> {
+  const result = await pool.query<RunRow>(
+    `SELECT * FROM agent_runs WHERE status IN ('queued', 'running') AND ($1::text IS NULL OR agent_id = $1) ORDER BY created_at, id`,
+    [agentId ?? null],
+  );
+  return result.rows.map(toRun);
+}

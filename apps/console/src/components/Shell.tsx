@@ -3,6 +3,7 @@ import { api } from '../api.ts';
 import { useResource } from '../lib/resource.ts';
 import type { Route } from '../lib/router.ts';
 import { can, useSession } from '../lib/session.ts';
+import { KillSwitchBanner, KillSwitchButtons } from './KillSwitches.tsx';
 import { Hash } from './values.tsx';
 
 function ChainBadge({ version }: { version: number }) {
@@ -44,6 +45,7 @@ export interface ShellProps {
 /** The frame around every page: sidebar navigation, the logged-in user, chain status, content. */
 export function Shell({ route, version, queuedCount, children }: ShellProps) {
   const { user, logout } = useSession();
+  const switches = useResource(`switches:${version}`, api.switches, 5000);
 
   return (
     <div className="shell">
@@ -73,8 +75,10 @@ export function Shell({ route, version, queuedCount, children }: ShellProps) {
       </aside>
       <div className="main">
         <div className="topbar">
+          <KillSwitchButtons switches={switches} />
           <ChainBadge version={version} />
         </div>
+        <KillSwitchBanner switches={switches} />
         <main className="content">{children}</main>
       </div>
     </div>

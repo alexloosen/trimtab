@@ -151,9 +151,9 @@ test('without a valid token there is no MCP at all; a paused agent is cut off at
   await assert.rejects(connect('tt_not-a-real-token'), /401|Unauthorized|Invalid agent token/);
 
   const client = await connect();
-  await context.services.agents.pause('clarifier', TEST_SETUP);
+  await context.services.switches.pauseAgent('clarifier', 'Test.', TEST_SETUP);
   await assert.rejects(client.listTools(), /403|paused/);
-  await context.services.agents.resume('clarifier', TEST_SETUP);
+  await context.services.switches.resumeAgent('clarifier', TEST_SETUP);
   assert.ok((await client.listTools()).tools.length > 0);
   await client.close();
 

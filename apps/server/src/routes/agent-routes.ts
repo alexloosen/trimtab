@@ -2,6 +2,7 @@ import { actorOf, ACTOR_ID_PATTERN_SOURCE } from '@trimtab/core';
 import type { FastifyPluginAsync } from 'fastify';
 import type { Services } from '../services/index.ts';
 import { humanOf, requireRole } from './auth.ts';
+import { REASON_BODY, type ReasonBody } from './schemas.ts';
 
 const AGENT_PARAMS = {
   type: 'object',
@@ -24,7 +25,7 @@ const REGISTER_AGENT_BODY = {
   },
 } as const;
 
-/** Everyone logged in can see agents; only admins register them, pause them and rotate their tokens. */
+/** Everyone logged in can see agents; approvers pause and resume them; admins register them and rotate their tokens. */
 export const agentRoutes: FastifyPluginAsync<{ services: Services }> = async (api, { services }) => {
   const admin = requireRole('admin');
 
@@ -41,12 +42,17 @@ export const agentRoutes: FastifyPluginAsync<{ services: Services }> = async (ap
 
   const params = { onRequest: admin, schema: { params: AGENT_PARAMS } };
 
-  api.post<{ Params: { id: string } }>('/agents/:id/pause', params, async (request) =>
-    services.agents.pause(request.params.id, actorOf(humanOf(request).user)),
+  // A kill switch (ADR 0014): approvers can pull it, since they are the ones watching the queue.
+  const approver = requireRole('approver');
+
+  api.post<{ Params: { id: string }; Body: ReasonBody }>(
+    '/agents/:id/pause',
+    { onRequest: approver, schema: { params: AGENT_PARAMS, body: REASON_BODY } },
+    async (request) => services.switches.pauseAgent(request.params.id, request.body.reason, actorOf(humanOf(request).user)),
   );
 
-  api.post<{ Params: { id: string } }>('/agents/:id/resume', params, async (request) =>
-    services.agents.resume(request.params.id, actorOf(humanOf(request).user)),
+  api.post<{ Params: { id: string } }>('/agents/:id/resume', { onRequest: approver, schema: { params: AGENT_PARAMS } }, async (request) =>
+    services.switches.resumeAgent(request.params.id, actorOf(humanOf(request).user)),
   );
 
   api.post<{ Params: { id: string } }>('/agents/:id/rotate', params, async (request) =>

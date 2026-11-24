@@ -6,6 +6,7 @@ interface AgentRow {
   id: string;
   description: string;
   status: AgentStatus;
+  paused_reason: string | null;
   token_hash: string | null;
   token_created_at: Date | null;
   created_at: Date;
@@ -17,6 +18,7 @@ function toAgent(row: AgentRow): Agent {
     id: row.id,
     description: row.description,
     status: row.status,
+    pausedReason: row.paused_reason,
     hasToken: row.token_hash !== null,
     tokenCreatedAt: row.token_created_at?.toISOString() ?? null,
     createdAt: row.created_at.toISOString(),
@@ -85,19 +87,21 @@ async function lockAgent(client: PoolClient, id: string): Promise<AgentRow> {
 }
 
 /** Pauses or resumes an agent. Throws ConflictError if it already has that status. */
-export async function setAgentStatus(pool: Pool, id: string, status: AgentStatus, by: Actor): Promise<Agent> {
+/** Pauses (with a reason) or resumes an agent, audited as `agent.paused` / `agent.resumed`. */
+export async function setAgentStatus(pool: Pool, id: string, status: AgentStatus, by: Actor, reason: string | null = null): Promise<Agent> {
   return withTransaction(pool, async (client) => {
     const current = await lockAgent(client, id);
     if (current.status === status) throw new ConflictError(`Agent ${id} is already ${status}`);
+    const pausedReason = status === 'paused' ? reason : null;
     const updated = await client.query<AgentRow>(
-      'UPDATE agents SET status = $2, updated_at = now() WHERE id = $1 RETURNING *',
-      [id, status],
+      'UPDATE agents SET status = $2, paused_reason = $3, updated_at = now() WHERE id = $1 RETURNING *',
+      [id, status, pausedReason],
     );
     await appendAudit(client, {
       actor: by,
       eventType: status === 'paused' ? 'agent.paused' : 'agent.resumed',
       subject: { type: 'agent', id },
-      payload: {},
+      payload: pausedReason ? { reason: pausedReason } : {},
     });
     return toAgent(updated.rows[0]!);
   });

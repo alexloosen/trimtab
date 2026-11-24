@@ -193,7 +193,7 @@ test('runs left running by a stopped server are interrupted when it starts again
 test('runs need a known role, an active agent and a runner', async () => {
   const unknown = await startRun(caseId, { agentId: 'poet' });
   assert.deepEqual([unknown.statusCode, unknown.json().error], [400, 'There is no role poet; roles: clarifier']);
-  await context.services.agents.pause('clarifier', TEST_SETUP);
+  await context.services.switches.pauseAgent('clarifier', 'Test.', TEST_SETUP);
   assert.equal((await startRun()).statusCode, 403);
   const off = createServices(context.pool, context.policy);
   await assert.rejects(off.runs.start({ caseId, agentId: 'clarifier', task: 'x', by: TEST_SETUP }), /Agent runs are off/);

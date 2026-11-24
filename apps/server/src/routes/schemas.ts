@@ -14,3 +14,15 @@ export const ID_PARAMS = {
 export interface IdParams {
   id: string;
 }
+
+/** Kill switches need a reason (ADR 0014). */
+export interface ReasonBody {
+  reason: string;
+}
+
+export const REASON_BODY = {
+  type: 'object',
+  required: ['reason'],
+  additionalProperties: false,
+  properties: { reason: { type: 'string', minLength: 1, maxLength: 500 } },
+} as const;

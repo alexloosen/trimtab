@@ -28,8 +28,12 @@ Commands:
   demo inbox <address>                    Show the newest mails a GreenMail mailbox received, e.g. the customer's
   agent add <id> [--description <text>]   Register an agent and print its token (shown once)
   agent list                              List agents and their status
-  agent pause <id>                        Refuse the agent's token until it is resumed
-  agent resume <id>                       Accept the agent's token again
+  agent pause <id> --reason <text>        Refuse its tokens, stop its runs, hold its approved actions
+  halt --reason <text>                    Stop everything: runs end, nothing starts or executes (kill switch)
+  resume                                  Lift a halt; nothing is replayed
+  pipeline pause --reason <text>          Stop the pipeline from starting runs
+  pipeline resume                         Let the pipeline start runs again
+  agent resume <id>                       Accept its tokens again and execute its held actions
   agent rotate <id>                       Issue a new token; the old one stops working
   user add <id> --name <name> --role <r>  Create a person's account (auditor, approver or admin); prints a password once
   user list                               List accounts
@@ -51,7 +55,7 @@ interface Context {
   pool: Pool;
   /** Positional arguments after the command words. */
   args: string[];
-  options: { description?: string; name?: string; role?: string };
+  options: { description?: string; name?: string; role?: string; reason?: string };
 }
 
 type Command = (context: Context) => Promise<number>;
@@ -133,14 +137,39 @@ const COMMANDS: Record<string, Command> = {
     for (const agent of agents) console.log(formatAgent(agent));
     return 0;
   },
-  'agent pause': async ({ services, args }) => {
-    const agent = await services.agents.pause(requireId(args, 'trimtab agent pause <id>'), CLI);
-    console.log(`Agent ${agent.id} paused: its token is refused until it is resumed.`);
+  'agent pause': async ({ services, args, options }) => {
+    const id = requireId(args, 'trimtab agent pause <id> --reason <text>');
+    if (!options.reason) throw new UsageError('trimtab agent pause <id> --reason <text>');
+    const agent = await services.switches.pauseAgent(id, options.reason, CLI);
+    console.log(`Agent ${agent.id} paused: its tokens are refused, its runs stopped and its approved actions held until it is resumed.`);
     return 0;
   },
   'agent resume': async ({ services, args }) => {
-    const agent = await services.agents.resume(requireId(args, 'trimtab agent resume <id>'), CLI);
+    const agent = await services.switches.resumeAgent(requireId(args, 'trimtab agent resume <id>'), CLI);
     console.log(`Agent ${agent.id} resumed.`);
+    return 0;
+  },
+  halt: async ({ services, options }) => {
+    if (!options.reason) throw new UsageError('trimtab halt --reason <text>');
+    await services.switches.halt(options.reason, CLI);
+    console.log('Trimtab is halted: runs stopped, nothing starts or executes, and what the policy would allow waits for a person.');
+    console.log('Lift it with: trimtab resume');
+    return 0;
+  },
+  resume: async ({ services }) => {
+    await services.switches.resume(CLI);
+    console.log('Trimtab runs again. Nothing was replayed: the inbox shows what waits.');
+    return 0;
+  },
+  'pipeline pause': async ({ services, options }) => {
+    if (!options.reason) throw new UsageError('trimtab pipeline pause --reason <text>');
+    await services.switches.pausePipeline(options.reason, CLI);
+    console.log('The pipeline is paused: it starts no runs, and rules that fire meanwhile are recorded as skipped.');
+    return 0;
+  },
+  'pipeline resume': async ({ services }) => {
+    await services.switches.resumePipeline(CLI);
+    console.log('The pipeline starts runs again.');
     return 0;
   },
   'agent rotate': async ({ services, args }) => {
@@ -199,6 +228,7 @@ async function run(argv: string[]): Promise<number> {
       name: { type: 'string', short: 'n' },
       role: { type: 'string', short: 'r' },
       from: { type: 'string' },
+      reason: { type: 'string' },
       subject: { type: 'string' },
       case: { type: 'string' },
       yes: { type: 'boolean' },
@@ -310,7 +340,7 @@ ${mail.text.trim()}
   const pool = createPool(config.databaseUrl);
   try {
     const services = createServices(pool, await loadPolicy(config.policyFile), { anchors: new FileAnchorSink(config.anchorFile) });
-    const options = { description: values.description, name: values.name, role: values.role };
+    const options = { description: values.description, name: values.name, role: values.role, reason: values.reason };
     return await command({ services, pool, args: positionals.slice(2), options });
   } finally {
     await pool.end();
