@@ -57,6 +57,22 @@ Trimtab only governs what goes through it. An agent that can also run shell comm
 
 Roles that write code (e.g. `implementer`) need `Edit` and `Write` in their own isolated worktree, but still no network and no credentials; their pushes and pull requests go through Trimtab's `git_push` and `pr_open` tools.
 
+Claude Code only applies a project's `.claude/settings.json` once the folder is trusted (run `claude` there interactively once and accept the trust dialog). Until then it warns "Ignoring … permissions.allow entry" and you need the same rules on the command line, which is also the safer choice for unattended runs (next section).
+
+## Running the agent unattended
+
+For a scheduled or scripted agent, run Claude Code headless with the configuration and the permissions on the command line:
+
+```powershell
+Get-Content prompt.txt -Raw | claude -p --mcp-config .mcp.json --strict-mcp-config --output-format json `
+  --allowedTools "mcp__trimtab__*" `
+  --disallowedTools Bash PowerShell WebFetch WebSearch Edit Write NotebookEdit
+```
+
+- `--strict-mcp-config` ignores every other MCP server the account has configured, so the agent sees only Trimtab.
+- Pipe the prompt in through standard input: Windows PowerShell 5.1 mangles command-line arguments that contain double quotes (a prompt with a quoted customer message arrives cut off).
+- The JSON output contains `session_id`; `claude -p --resume <session_id>` continues the same conversation later, e.g. to let the agent check on actions that waited for approval.
+
 ## 4. Give it work
 
 A prompt for the clarifier role, for example:
