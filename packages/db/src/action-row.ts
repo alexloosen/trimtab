@@ -23,6 +23,12 @@ export interface ActionRow {
   execution_attempts: number;
   execution_result: JsonObject | null;
   execution_error: string | null;
+  original_target: JsonObject | null;
+  original_payload: JsonObject | null;
+  amended_by_type: ActorType | null;
+  amended_by_id: string | null;
+  amended_at: Date | null;
+  amendment_comment: string | null;
   created_at: Date;
   updated_at: Date;
 }
@@ -58,6 +64,15 @@ export function toAction(row: ActionRow): Action {
           error: row.execution_error,
         }
       : null,
+    amendment:
+      row.amended_at && row.amended_by_type && row.amended_by_id && row.original_target && row.original_payload
+        ? {
+            by: { type: row.amended_by_type, id: row.amended_by_id },
+            at: row.amended_at.toISOString(),
+            comment: row.amendment_comment,
+            original: { target: row.original_target, payload: row.original_payload },
+          }
+        : null,
     createdAt: row.created_at.toISOString(),
     updatedAt: row.updated_at.toISOString(),
   };

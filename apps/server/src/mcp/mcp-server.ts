@@ -120,16 +120,32 @@ function summarize(action: Action): JsonObject {
     riskReason: action.riskReason,
     decidedBy: action.decision ? `${action.decision.by.type}:${action.decision.by.id}` : null,
     decisionComment: action.decision?.comment ?? null,
+    // A person's amendment: what the agent proposed and what is now carried out instead.
+    amendment: action.amendment
+      ? {
+          by: `${action.amendment.by.type}:${action.amendment.by.id}`,
+          comment: action.amendment.comment,
+          proposed: action.amendment.original,
+          amended: { target: action.target, payload: action.payload },
+        }
+      : null,
     result: action.execution?.result ?? null,
     error: action.execution?.error ?? null,
   };
+}
+
+/** " A person (approver) changed it before deciding: …" when the action was amended. */
+function amendmentNote(action: Action): string {
+  if (!action.amendment) return '';
+  const comment = action.amendment.comment ? ` (“${action.amendment.comment}”)` : '';
+  return ` ${action.amendment.by.id} changed it before deciding${comment}; what counts is the amended version in structuredContent.amendment.amended.`;
 }
 
 /** One sentence the agent can act on, for each state an action can be in after proposing. */
 function outcome(action: Action): CallToolResult {
   const summary = summarize(action);
   const result = (text: string, isError = false): CallToolResult => ({
-    content: [{ type: 'text', text }],
+    content: [{ type: 'text', text: text + amendmentNote(action) }],
     structuredContent: summary,
     isError,
   });

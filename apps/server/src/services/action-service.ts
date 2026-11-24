@@ -1,6 +1,7 @@
-import type { Action, Actor } from '@trimtab/core';
+import { canonicalize, PermissionError, ValidationError, type Action, type Actor, type JsonObject } from '@trimtab/core';
 import type { ConnectorCatalog } from '@trimtab/connectors';
 import {
+  amendAction,
   countRecentProposals,
   decideAction,
   getAction,
@@ -13,6 +14,15 @@ import {
 import { evaluate, type Policy } from '@trimtab/policy';
 
 export type ProposeActionCommand = ProposeActionInput;
+
+export interface AmendActionCommand {
+  /** The new target; unchanged if omitted. */
+  target?: JsonObject;
+  /** The new payload; unchanged if omitted. */
+  payload?: JsonObject;
+  by: Actor;
+  comment?: string | null;
+}
 
 export interface DecideActionCommand {
   approve: boolean;
@@ -59,6 +69,26 @@ export class ActionService {
     const action = await proposeAction(this.#pool, command, evaluate(this.#policy, command, usage));
     if (action.status === 'approved') this.#onApproved();
     return action;
+  }
+
+  /**
+   * A person changes a queued action before deciding it (ADR 0011). The amended version must fit the
+   * catalog, and the policy rates it again: if it would refuse it (e.g. a target outside the agent's
+   * capabilities), the amendment is refused; otherwise the stricter of old and new tier applies.
+   * The action stays queued.
+   */
+  async amend(id: string, command: AmendActionCommand): Promise<Action> {
+    const action = await getAction(this.#pool, id);
+    const target = command.target ?? action.target;
+    const payload = command.payload ?? action.payload;
+    if (canonicalize(target) === canonicalize(action.target) && canonicalize(payload) === canonicalize(action.payload)) {
+      throw new ValidationError('The amendment changes nothing');
+    }
+    this.#catalog.validate({ type: action.type, target, payload });
+    const evaluation = evaluate(this.#policy, { type: action.type, agentId: action.agentId, target });
+    if (evaluation.decision === 'deny') throw new PermissionError(`The policy would refuse the amended action: ${evaluation.reason}`);
+    const comment = command.comment?.trim() || null;
+    return amendAction(this.#pool, id, { target, payload, evaluation, by: command.by, comment });
   }
 
   /** A human approves or rejects a queued action. Throws ConflictError if it isn't queued. */

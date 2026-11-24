@@ -5,6 +5,7 @@ import {
   NotFoundError,
   PermissionError,
   POLICY_ENGINE,
+  stricterTier,
   type Action,
   type ActionStatus,
   type Actor,
@@ -201,6 +202,67 @@ export async function proposeAction(pool: Pool, input: ProposeActionInput, evalu
         reason: evaluation.reason,
         rule: evaluation.rule,
         limitedBy: evaluation.limitedBy,
+      },
+    });
+    return action;
+  });
+}
+
+export interface AmendActionInput {
+  target: JsonObject;
+  payload: JsonObject;
+  /** The policy's rating of the amended version; the stricter of old and new tier is kept. */
+  evaluation: ActionEvaluation;
+  by: Actor;
+  comment: string | null;
+}
+
+/**
+ * Replaces a queued action's target and payload with a person's amended version (ADR 0011). The
+ * version the agent proposed is kept on the first amendment; `action.amended` records before and
+ * after. The action stays queued: amending is not approving.
+ */
+export async function amendAction(pool: Pool, id: string, input: AmendActionInput): Promise<Action> {
+  return withTransaction(pool, async (client) => {
+    const current = await client.query<ActionRow>('SELECT * FROM actions WHERE id = $1 FOR UPDATE', [id]);
+    const row = current.rows[0];
+    if (!row) throw new NotFoundError('Action', id);
+    if (row.status !== 'queued') throw new ConflictError(`Action ${id} is ${row.status}; only queued actions can be amended`);
+
+    const before = toAction(row);
+    const tier = before.riskTier ? stricterTier(before.riskTier, input.evaluation.tier) : input.evaluation.tier;
+    const reason = tier === input.evaluation.tier ? input.evaluation.reason : before.riskReason;
+    const updated = await client.query<ActionRow>(
+      `UPDATE actions
+       SET original_target = COALESCE(original_target, target),
+           original_payload = COALESCE(original_payload, payload),
+           target = $2, payload = $3, risk_tier = $4, risk_reason = $5, policy_version = $6,
+           amended_by_type = $7, amended_by_id = $8, amended_at = now(), amendment_comment = $9, updated_at = now()
+       WHERE id = $1 RETURNING *`,
+      [
+        id,
+        JSON.stringify(input.target),
+        JSON.stringify(input.payload),
+        tier,
+        reason,
+        input.evaluation.policyVersion,
+        input.by.type,
+        input.by.id,
+        input.comment,
+      ],
+    );
+    const action = toAction(updated.rows[0]!);
+    await appendAudit(client, {
+      actor: input.by,
+      eventType: 'action.amended',
+      subject: { type: 'action', id },
+      caseId: action.caseId,
+      policyVersion: input.evaluation.policyVersion,
+      payload: {
+        before: { target: before.target, payload: before.payload },
+        after: { target: action.target, payload: action.payload },
+        tier: action.riskTier,
+        comment: input.comment,
       },
     });
     return action;

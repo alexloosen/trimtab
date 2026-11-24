@@ -1,6 +1,6 @@
 # 0011. Editing before approving, and approving by email reply
 
-Status: Proposed
+Status: Accepted (amending implemented in phase 2, work package 3; approval by email reply follows in work package 4)
 Date: 2026-11-24
 
 ## Context

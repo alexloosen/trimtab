@@ -557,6 +557,48 @@ h4 {
   color: var(--t2);
 }
 
+.amend-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border: 1px dashed var(--border);
+  border-radius: 6px;
+}
+
+.amend-form textarea,
+.field textarea {
+  width: 100%;
+  resize: vertical;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-weight: 400;
+}
+
+.amend-form textarea.code {
+  font-family: var(--mono);
+  font-size: 12.5px;
+}
+
+.amendment-note {
+  padding: 8px 12px;
+  border-radius: 6px;
+  border-left: 3px solid var(--t2);
+  background: color-mix(in srgb, var(--t2) 8%, transparent);
+}
+
+.amendment-note p {
+  margin: 0 0 4px;
+}
+
+.event-action-amended .timeline-dot {
+  background: var(--t2);
+}
+
 .decision {
   display: flex;
   flex-direction: column;

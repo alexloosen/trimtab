@@ -16,6 +16,8 @@ export function describeEntry(entry: AuditEntry, actions: Map<string, Action>): 
       return `proposed ${type}`;
     case 'action.evaluated':
       return `rated ${type} ${String(entry.payload.tier)} → ${String(entry.payload.decision)}`;
+    case 'action.amended':
+      return `changed ${type} before deciding`;
     case 'action.approved':
       return `approved ${type}`;
     case 'action.rejected':

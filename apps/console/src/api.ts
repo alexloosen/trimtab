@@ -7,6 +7,7 @@ import type {
   Case,
   CaseSummary,
   ChainStatus,
+  JsonObject,
   Message,
   OutboxEntry,
   Role,
@@ -87,6 +88,8 @@ export const api = {
   actions: (status?: ActionStatus) => request<Action[]>('GET', status ? `/actions?status=${status}` : '/actions'),
   approve: (id: string, comment: string) => request<Action>('POST', `/actions/${id}/approve`, comment ? { comment } : {}),
   reject: (id: string, comment: string) => request<Action>('POST', `/actions/${id}/reject`, comment ? { comment } : {}),
+  amend: (id: string, change: { target?: JsonObject; payload?: JsonObject; comment?: string }) =>
+    request<Action>('POST', `/actions/${id}/amend`, change),
   audit: (query: { afterSeq?: number; limit?: number; caseId?: string } = {}) => {
     const params = new URLSearchParams();
     for (const [key, value] of Object.entries(query)) if (value !== undefined) params.set(key, String(value));

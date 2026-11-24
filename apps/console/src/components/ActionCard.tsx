@@ -2,6 +2,7 @@ import type { Action, JsonObject } from '@trimtab/core';
 import { useState } from 'react';
 import { api } from '../api.ts';
 import { useRefresh } from '../lib/refresh.ts';
+import { AmendForm } from './AmendForm.tsx';
 import { can, useSession } from '../lib/session.ts';
 import { StatusBadge, TierBadge } from './badges.tsx';
 import { ActorName, Json, Time } from './values.tsx';
@@ -55,7 +56,7 @@ function Reversibility({ compensation }: { compensation: JsonObject | null }) {
   );
 }
 
-function DecisionForm({ action }: { action: Action }) {
+function DecisionForm({ action, onEdit }: { action: Action; onEdit: () => void }) {
   const { user } = useSession();
   const { bump } = useRefresh();
   const [comment, setComment] = useState('');
@@ -98,6 +99,9 @@ function DecisionForm({ action }: { action: Action }) {
         <button type="button" className="button danger" onClick={() => decide(false)} disabled={busy !== null}>
           {busy === 'reject' ? 'Rejecting…' : 'Reject'}
         </button>
+        <button type="button" className="button" onClick={onEdit} disabled={busy !== null}>
+          Edit first
+        </button>
         <span className="muted small">
           as <ActorName actor={{ type: 'human', id: user.id }} />
         </span>
@@ -111,7 +115,36 @@ function DecisionForm({ action }: { action: Action }) {
   );
 }
 
+/** Shown when a person changed the action: who, why, and what the agent had proposed. */
+function AmendmentNote({ action }: { action: Action }) {
+  if (!action.amendment) return null;
+  const { by, at, comment, original } = action.amendment;
+  return (
+    <div className="amendment-note">
+      <p className="small">
+        <strong>Changed before deciding</strong> by <ActorName actor={by} /> <Time iso={at} />
+        {comment && <> — “{comment}”</>}
+      </p>
+      <details>
+        <summary className="muted small">What the agent proposed</summary>
+        <div className="action-data">
+          <div>
+            <h4>Target</h4>
+            <Json value={original.target} />
+          </div>
+          <div>
+            <h4>Payload</h4>
+            <Json value={original.payload} />
+          </div>
+        </div>
+      </details>
+    </div>
+  );
+}
+
 export function ActionCard({ action, caseTitle }: { action: Action; caseTitle?: string }) {
+  const [editing, setEditing] = useState(false);
+  const isEditing = editing && action.status === 'queued';
   return (
     <article className={`card action-card tier-edge-${(action.riskTier ?? 't3').toLowerCase()}`}>
       <header className="action-head">
@@ -138,7 +171,8 @@ export function ActionCard({ action, caseTitle }: { action: Action; caseTitle?: 
         {action.reason}
       </blockquote>
 
-      <ActionContent action={action} />
+      {isEditing ? <AmendForm action={action} onDone={() => setEditing(false)} /> : <ActionContent action={action} />}
+      <AmendmentNote action={action} />
 
       <div className="policy-note">
         <span className="label">Policy</span>
@@ -148,7 +182,7 @@ export function ActionCard({ action, caseTitle }: { action: Action; caseTitle?: 
       <Reversibility compensation={action.compensation} />
 
       {action.status === 'queued' ? (
-        <DecisionForm action={action} />
+        !isEditing && <DecisionForm action={action} onEdit={() => setEditing(true)} />
       ) : (
         action.decision && (
           <p className="decided muted small">

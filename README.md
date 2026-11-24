@@ -151,6 +151,7 @@ All routes are under `/api`. Agents authenticate with `Authorization: Bearer <to
 | `POST` | `/actions` | agent | Propose an action as the agent of the token (`caseId`, `type`, `target`, `payload`, `reason`, optional `compensation`); the policy decides at once |
 | `GET` | `/actions?status=&caseId=` · `/actions/:id` | auditor | Actions, oldest first |
 | `POST` | `/actions/:id/approve` · `/actions/:id/reject` | approver | Decide a queued action (optional `comment`) |
+| `POST` | `/actions/:id/amend` | approver | Change a queued action's `target` and/or `payload` before deciding (optional `comment`); re-checked by catalog and policy, both versions audited |
 | `GET` | `/audit?afterSeq=&limit=&caseId=` · `/audit/verify` | auditor | Read the audit log page by page; verify the hash chain and its anchors |
 | `POST` | `/audit/anchor` | admin | Anchor the newest entry now |
 | `GET` | `/agents` · `/agents/:id` | auditor | Agents and their status (never their tokens) |

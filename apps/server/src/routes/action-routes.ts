@@ -57,7 +57,24 @@ const DECISION_SCHEMA = {
   },
 } as const;
 
-/** Agents propose; approvers decide; everyone logged in can read. */
+interface AmendBody {
+  target?: JsonObject;
+  payload?: JsonObject;
+  comment?: string;
+}
+
+const AMEND_BODY = {
+  type: 'object',
+  additionalProperties: false,
+  minProperties: 1,
+  properties: {
+    target: { type: 'object' },
+    payload: { type: 'object' },
+    comment: { type: 'string', maxLength: 4000 },
+  },
+} as const;
+
+/** Agents propose; approvers amend and decide; everyone logged in can read. */
 export const actionRoutes: FastifyPluginAsync<{ services: Services }> = async (api, { services }) => {
   const read = { onRequest: requireRole('auditor') };
 
@@ -96,4 +113,10 @@ export const actionRoutes: FastifyPluginAsync<{ services: Services }> = async (a
       services.actions.decide(request.params.id, { approve, by: actorOf(humanOf(request).user), comment: request.body.comment }),
     );
   }
+
+  api.post<{ Params: IdParams; Body: AmendBody }>(
+    '/actions/:id/amend',
+    { onRequest: requireRole('approver'), schema: { params: ID_PARAMS, body: AMEND_BODY } },
+    async (request) => services.actions.amend(request.params.id, { ...request.body, by: actorOf(humanOf(request).user) }),
+  );
 };

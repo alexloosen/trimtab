@@ -134,8 +134,24 @@ export interface Action {
   decision: ActionDecision | null;
   /** Set once the executor has picked it up. */
   execution: ActionExecution | null;
+  /** Set if a person changed the action before deciding it; `target`/`payload` are then the amended version. */
+  amendment: ActionAmendment | null;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface ActionAmendment {
+  /** Who amended it last. */
+  by: Actor;
+  at: string;
+  comment: string | null;
+  /** What the agent originally proposed. */
+  original: { target: JsonObject; payload: JsonObject };
+}
+
+/** T0 < T1 < T2 < T3. */
+export function stricterTier(a: RiskTier, b: RiskTier): RiskTier {
+  return RISK_TIERS.indexOf(a) >= RISK_TIERS.indexOf(b) ? a : b;
 }
 
 export interface ActionExecution {
