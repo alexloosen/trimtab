@@ -324,17 +324,19 @@ async function run(argv: string[]): Promise<number> {
   if (name === 'demo reset') {
     if (!values.yes) throw new UsageError('trimtab demo reset --yes [--main]   (deletes all data in the _demo database)');
     const config = loadConfig();
-    const { adminPassword } = await resetDemo({
+    const { passwords } = await resetDemo({
       config,
       by: CLI,
       resetMain: values.main === true,
       log: (line) => console.log(line),
     });
-    console.log(`
-Password for admin (shown only once):
+    for (const [id, password] of Object.entries(passwords)) {
+      console.log(`
+Password for ${id} (shown only once):
 
-  ${adminPassword}
-`);
+  ${password}`);
+    }
+    console.log('');
     return 0;
   }
 

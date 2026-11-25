@@ -19,19 +19,25 @@ export interface DemoResetOptions {
   log: (line: string) => void;
 }
 
+/** The demo's people: two admins, since a policy change needs a second person (ADR 0019). */
+export const DEMO_ADMINS = [
+  { id: 'admin', name: 'Demo admin' },
+  { id: 'admin2', name: 'Second demo admin' },
+] as const;
+
 /**
  * Puts the end-to-end demo back to its start (docs/demo.md): an empty demo database with the
- * pipeline's agents and one admin, and a demo repository without agent branches or their pull
- * requests. Only works on a database whose name ends in `_demo`. Returns the admin's password.
+ * pipeline's agents and two admins, and a demo repository without agent branches or their pull
+ * requests. Only works on a database whose name ends in `_demo`. Returns the admins' passwords.
  */
-export async function resetDemo({ config, by, resetMain, log }: DemoResetOptions): Promise<{ adminPassword: string }> {
+export async function resetDemo({ config, by, resetMain, log }: DemoResetOptions): Promise<{ passwords: Record<string, string> }> {
   if (!new URL(config.databaseUrl).pathname.endsWith('_demo')) {
     throw new Error('The demo reset only works on a database whose name ends in _demo; set DATABASE_URL accordingly (see docs/demo.md)');
   }
   if ((await ensureDatabase(config.databaseUrl)) === 'created') log(`Created the database ${new URL(config.databaseUrl).pathname.slice(1)}.`);
 
   const pool = createPool(config.databaseUrl);
-  let adminPassword: string;
+  const passwords: Record<string, string> = {};
   try {
     await wipeDatabase(pool, '_demo');
     await migrate(pool);
@@ -41,11 +47,15 @@ export async function resetDemo({ config, by, resetMain, log }: DemoResetOptions
     for (const [id, description] of Object.entries(DEMO_AGENTS)) await services.agents.register(id, description, by);
     // Agents started by Trimtab work with per-run tokens; the registered tokens are not needed.
     log(`Database reset; registered the agents ${Object.keys(DEMO_AGENTS).join(', ')}.`);
-    ({ password: adminPassword } = await services.users.create('admin', 'Demo admin', 'admin', by));
-    if (config.mailFrom) {
-      const email = `admin@${config.mailFrom.address.split('@')[1]}`;
-      await services.users.setContact('admin', { email, notifyByEmail: true }, by);
-      log(`Created the user admin, notified by mail at ${email}.`);
+    for (const admin of DEMO_ADMINS) {
+      passwords[admin.id] = (await services.users.create(admin.id, admin.name, 'admin', by)).password;
+      if (config.mailFrom) {
+        const email = `${admin.id}@${config.mailFrom.address.split('@')[1]}`;
+        await services.users.setContact(admin.id, { email, notifyByEmail: true }, by);
+        log(`Created the user ${admin.id}, notified by mail at ${email}.`);
+      } else {
+        log(`Created the user ${admin.id}.`);
+      }
     }
   } finally {
     await pool.end();
@@ -60,7 +70,7 @@ export async function resetDemo({ config, by, resetMain, log }: DemoResetOptions
 
   if (!config.github) {
     log('GitHub is not configured: the demo repository was left alone.');
-    return { adminPassword };
+    return { passwords };
   }
   const workspace = new GitWorkspace(config.github);
   const api = new GithubApi({ token: config.github.token, baseUrl: config.github.apiUrl });
@@ -82,5 +92,5 @@ export async function resetDemo({ config, by, resetMain, log }: DemoResetOptions
     const local = await workspace.resetToRemote(repo);
     log(`The working copy of ${repo} is at the remote's default branch${local.length > 0 ? `; removed ${local.join(', ')}` : ''}.`);
   }
-  return { adminPassword };
+  return { passwords };
 }

@@ -181,10 +181,27 @@ Work packages, in this order (each ends with green CI and updated docs):
      - Audit log: `incident.reviewed` keeps the hash, and a reviewed incident no longer counts as unresolved.
      - Policy changes: admins propose them on the incident page at any stage, with the same editor as the Policy page. Each goes on a case of its own, linked to the incident (`incident.linked`), and another person approves it as usual.
      - Export: `GET /incidents/:id/postmortem.md`.
-6. **End to end.**
+6. ✅ **End to end.**
    - Demo setup: the trust ramp in the demo policy and a second admin.
    - Recorded run: a run meeting the done criterion.
    - Guide: a part of the guide on the ramp and the postmortem.
+   - As built:
+     - Admins: the demo reset creates `admin` and `admin2`.
+     - No separate demo policy: the demo's first step lowers the ramp from ten to three approvals through a policy change in the console, which also shows four eyes at work.
+     - Guide: [docs/demo.md](demo.md#learning-from-it-the-trust-ramp-and-a-postmortem).
+     - Also fixed: the drill's command line in the guide had lost its backslashes.
+
+**Phase 4 done ✅ (2026-11-25).** All six work packages are done and tested. The done criterion was met in a recorded run against the demo setup (Claude Code 2.1.314, GreenMail, the real demo repository):
+
+1. **Lowering the bar for the demo.** `admin` proposed, on the Policy page, to let three clean approvals earn trust instead of ten. The console disabled Approve for them, and the API refused their approval ("needs a second person"). `admin2` approved it, and version 2 applied without a restart.
+2. **Earning trust.** Three vague customer mails led to three intake runs and three clarifier follow-ups. `admin` approved the follow-ups unchanged.
+3. **The proposal.** With the third approval, the trust ramp proposed a change. Its diff showed only the new rule for clarifier's `mail.send`, with the three approvals as evidence. `admin2` approved it as version 3.
+4. **Trust in action.** A fourth request's follow-up was sent at once under version 3 (`mail.send (agent clarifier)`), and it reached the customer's mailbox.
+5. **The drill.** The server was restarted for the drill; the policy stayed at version 3. The looping agent was stopped by `same-action-again` at the third draft: the draft was held, the agent paused, the run cancelled, and INC-1 opened.
+6. **The postmortem.** `admin` resolved INC-1 without resuming the agent and wrote the postmortem from the draft; the incident became reviewed. From the incident page, `admin` proposed tripping the breaker at the second repeat. The change was linked to INC-1, and `admin2` approved it as version 4.
+7. **Clean-up.** The rollback's two undo actions were rated under version 4, and the held draft was rejected.
+
+Audit log: `trimtab audit verify` reported 154 entries intact and matching all three anchors. The evaluations name the four versions in turn: 1 for the first change, 2 for the approvals, 3 for the trusted mail and the drill, 4 for the rollback. Nine agent runs cost 0.53 USD.
 
 ## Phase 5 – Evidence and multi-tenancy
 - Reports: agent inventory, policies, approvals, incidents and audit log integrity, as PDF or HTML.

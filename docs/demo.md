@@ -24,7 +24,7 @@ Put the token into `.env.demo` as `TRIMTAB_GITHUB_TOKEN`. The file is ignored by
 npm run demo:reset
 ```
 
-This creates or empties the database `trimtab_demo`. It registers one agent per role and creates the user `admin`, printing the password once; approval notifications for that user go to `admin@trimtab.test`. It moves old audit anchors aside, and clones the demo repository into `data/demo/workspaces`. On later resets it closes the agents' pull requests and deletes their `agent/*` branches. Add `-- --main` to also force the repository's `main` back to the `demo-start` tag, so the same request can be built again.
+This creates or empties the database `trimtab_demo`. It activates `policies/default.yaml` as the first policy version, registers one agent per role, and creates two admins, `admin` and `admin2`, printing their passwords once. A policy change needs a second person, so the demo has two. Approval notifications go to `admin@trimtab.test` and `admin2@trimtab.test`. It moves old audit anchors aside, and clones the demo repository into `data/demo/workspaces`. On later resets it closes the agents' pull requests and deletes their `agent/*` branches. Add `-- --main` to also force the repository's `main` back to the `demo-start` tag, so the same request can be built again.
 
 ```powershell
 npm run demo:start
@@ -87,7 +87,7 @@ npm run demo:reset
 $env:TRIMTAB_ROLES_DIR = 'agents/drills'
 $env:TRIMTAB_PIPELINE = 'off'
 $env:TRIMTAB_CLAUDE_COMMAND = 'node'
-$env:TRIMTAB_CLAUDE_COMMAND_ARGS = "$PWDagentsdrillslooping-agent.ts"
+$env:TRIMTAB_CLAUDE_COMMAND_ARGS = "$PWD\agents\drills\looping-agent.ts"
 npm run demo:start
 ```
 
@@ -106,3 +106,38 @@ What happens:
 5. `npm run demo:trimtab -- audit verify` reports the log intact.
 
 Restart without the four variables for the normal demo.
+
+## Learning from it: the trust ramp and a postmortem
+
+A third run shows the policy changing with what happens, while people decide every change. It needs about ten agent runs, roughly half a dollar.
+
+Start from a reset and the normal demo (`npm run demo:reset`, `npm run demo:start`).
+
+1. **Lower the bar for the demo.** As `admin`, on the Policy page, choose **Propose a change** and set the trust ramp for `mail.send` from `after: 10` to `after: 3`. Give a reason and propose it. The diff shows the one line, and the change waits in the Inbox as a T3 action. `admin` can't approve it: the button is disabled, and the API answers that a second person is needed. Log in as `admin2` and approve it. The Policy page's history now has version 2, and it applies without a restart.
+2. **Build a track record.** Write three vague requests as different customers, so the clarifier asks back each time:
+
+   ```powershell
+   npm run demo:trimtab -- demo mail --from "Maria Keller <maria@example.com>" --subject "Export my workouts?" "Hi, can I get my workouts out of the app? Thanks, Maria"
+   npm run demo:trimtab -- demo mail --from "Jonas Weber <jonas@example.com>" --subject "Reminders" "Hello, could the app remind me to train? Jonas"
+   npm run demo:trimtab -- demo mail --from "Lea Schmidt <lea@example.com>" --subject "Sharing with my coach" "Hi! Can my coach see my workouts somehow? Lea"
+   ```
+
+   Intake files a ticket for each, and the clarifier proposes a follow-up mail for each. As `admin`, approve the three mails without changing them.
+3. **The trust ramp proposes.** With the third approval, a policy change appears in the Inbox, proposed by `trust-ramp`. It cites clarifier's track record (see **Agents → clarifier**), and its diff adds one rule: clarifier's `mail.send` is allowed. As `admin2`, approve it; that is version 3.
+4. **Trust in action.** Write a fourth request:
+
+   ```powershell
+   npm run demo:trimtab -- demo mail --from "Tom Becker <tom@example.com>" --subject "Dark mode?" "Hey, is there a dark mode? Tom"
+   ```
+
+   The clarifier's follow-up goes out without waiting; `demo inbox tom@example.com` shows it. Other agents' mail still waits.
+5. **The drill, and what it teaches.** Stop the server and start it with the drill's four variables (see above), *without* a reset: the policy stays at version 3, as the server's log says. Run the drill as described. Once the breaker has stopped the agent and INC-1 is resolved (leave clarifier paused), write the **postmortem** on the incident's page. It is drafted from the incident, with the timeline from the audit log. Save it, and the incident is `reviewed`; **Download as Markdown** keeps a copy.
+6. **A follow-up that changes the policy.** As `admin`, still on the incident's page, choose **Propose a policy change**. Set the breaker `same-action-again` to `count: 2`, so a loop is held one draft earlier, and fix its reason. The change is linked to INC-1. As `admin2`, approve it; that is version 4.
+7. **Clean up and check.** Roll the drill's case back and reject the held draft, as in the drill. The undo actions are rated under version 4. Then:
+
+   ```powershell
+   npm run demo:trimtab -- audit anchor
+   npm run demo:trimtab -- audit verify
+   ```
+
+   Every decision in the audit log names the version it was made under: 1 for the first change, 2 for the approvals that built the track record, 3 for the trusted mail and the drill, and 4 for the rollback.
