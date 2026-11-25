@@ -556,6 +556,19 @@ h4 {
   margin-left: 8px;
 }
 
+.policy-change-form {
+  display: grid;
+  /* minmax(0, …): long YAML lines scroll inside the diff instead of widening the page. */
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+
+.policy-change-form textarea.code {
+  font-family: var(--mono);
+  font-size: 13px;
+  font-weight: 400;
+}
+
 .version-changes {
   margin-top: 6px;
 }

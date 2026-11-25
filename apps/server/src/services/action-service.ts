@@ -105,6 +105,9 @@ export class ActionService {
    */
   async amend(id: string, command: AmendActionCommand): Promise<Action> {
     const action = await getAction(this.#pool, id);
+    if (action.requestedBy) {
+      throw new ValidationError(`Trimtab proposed this ${action.type} for ${action.requestedBy.id}; reject it and ask for another instead of changing it`);
+    }
     const target = command.target ?? action.target;
     const payload = command.payload ?? action.payload;
     if (canonicalize(target) === canonicalize(action.target) && canonicalize(payload) === canonicalize(action.payload)) {

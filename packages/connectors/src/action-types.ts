@@ -107,6 +107,22 @@ export const ACTION_TYPES: readonly ActionTypeSpec[] = [
   },
 ];
 
+/**
+ * Replacing the active policy (ADR 0019). Not one of the reference pipeline's types: Trimtab carries
+ * it out itself, never simulated, so it is offered by Trimtab's own connector, not the outbox.
+ */
+export const POLICY_CHANGE: ActionTypeSpec = {
+  type: 'policy.change',
+  description: 'Replace the active policy with a new version.',
+  target: object({ policy: text(100) }),
+  payload: object({
+    source: text(200_000),
+    /** The version it replaces; if another was activated meanwhile, the change fails instead. */
+    replaces: { type: 'integer', minimum: 1 },
+    summary: text(2000),
+  }),
+};
+
 /** The type that undoes `type` (ADR 0017): it names the action to undo, nothing else. */
 export function undoSpec(type: string): ActionTypeSpec {
   return {

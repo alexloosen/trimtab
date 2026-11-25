@@ -1,4 +1,4 @@
-import { ConflictError, NotFoundError, TRIMTAB_AGENT_ID, undoneTypeOf, undoTypeOf, ValidationError, type Action, type Actor } from '@trimtab/core';
+import { ConflictError, TRIMTAB_AGENT_ID, undoneTypeOf, undoTypeOf, ValidationError, type Action, type Actor } from '@trimtab/core';
 import { getAction, listActionsForCase, setCasePipelinePaused, type Pool } from '@trimtab/db';
 import type { ActionService } from './action-service.ts';
 import type { AgentService } from './agent-service.ts';
@@ -48,7 +48,7 @@ export class UndoService {
     const { state, reason: refusal } = this.#state(original, undos);
     if (state === 'not possible') throw new ValidationError(refusal ?? 'This action cannot be undone');
     if (state !== 'possible') throw new ConflictError(`This ${original.type} is ${state} already`);
-    await this.#ensureTrimtabAgent();
+    await this.#agents.ensureTrimtab();
     return this.#actions.propose({
       caseId: original.caseId,
       agentId: TRIMTAB_AGENT_ID,
@@ -86,20 +86,5 @@ export class UndoService {
     }
     // A rejected or failed undo can be tried again.
     return { state: 'possible', reason: latest ? `An earlier undo was ${latest.status}` : null, undoActionId: null };
-  }
-
-  /** Trimtab's own agent is registered the first time it is needed, with an audit entry like any agent. */
-  async #ensureTrimtabAgent(): Promise<void> {
-    try {
-      await this.#agents.get(TRIMTAB_AGENT_ID);
-    } catch (error) {
-      if (!(error instanceof NotFoundError)) throw error;
-      // Its token is never shown: nobody authenticates as Trimtab.
-      await this.#agents
-        .register(TRIMTAB_AGENT_ID, 'Trimtab itself: undoes actions when a person asks for it.', { type: 'system', id: 'trimtab' })
-        .catch((race: unknown) => {
-          if (!(race instanceof ConflictError)) throw race;
-        });
-    }
   }
 }

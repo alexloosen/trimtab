@@ -131,12 +131,19 @@ Work packages, in this order (each ends with green CI and updated docs):
      - Consistency: proposals read the active version inside their transaction under a shared advisory lock, and activation takes it exclusively. Activation names the version it replaces and fails with a conflict if that's no longer the active one.
      - Deviation: no `LISTEN`/`NOTIFY`. Every process reads the active version's number per use (one indexed query), which is simpler and just as current.
      - Console: the line diff is a small function in `@trimtab/core/domain`, which package 2 reuses for proposals.
-2. **Policy changes as T3 actions.**
+2. ✅ **Policy changes as T3 actions.**
    - The action: `policy.change`, with the new source, the version it replaces and a summary. People propose it from the Policy page through Trimtab's own agent, with the requester recorded, as with undo.
    - Execution: a policy connector validates the new source and activates it. If the active version has changed since the proposal, the change fails rather than overwriting someone else's.
    - Four-eyes: whoever requested a T3 action can't approve it. This holds in the console and by mail, where T3 already needs the console.
    - Guard: a policy that would let `policy.change` through below T3, or approve it without a person, is refused. The policy can't lower the bar for changing itself.
    - Reverting: a policy change isn't undoable; reverting means proposing the previous version again.
+   - As built ([ADR 0019](decisions/0019-policy-changes-as-actions.md)):
+     - Cases: each change opens a case of its own (source `policy`), since every action belongs to a case.
+     - Who proposes: admins, on the Policy page (an editor with a live diff) or with `trimtab policy propose --reason`.
+     - Four eyes: they apply to every T3 action. Besides the requester, whoever amended the action can't approve it. Actions Trimtab proposes for a person can't be amended.
+     - Execution: versions record the action that activated them (migration 019), so the history shows who proposed and who approved, and a retried execution doesn't activate twice.
+     - The guard: `assertGuardsItsOwnChange` in `packages/policy` also runs on `policy check` and `policy activate`.
+     - Action cards: they show a change as a diff against the version it replaces.
 3. **Rules for one agent or target.**
    - Matching: a rule can name an `agent` and target patterns besides the action type, so "the clarifier's mail to a case's customer" can be rated differently from mail in general. First match still wins.
    - Validation: `trimtab policy check` warns about rules hidden behind earlier ones.

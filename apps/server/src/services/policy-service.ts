@@ -1,7 +1,7 @@
 import { basename } from 'node:path';
 import { ConflictError, ValidationError, type Actor, type PolicyVersion, type PolicyVersionWithSource } from '@trimtab/core';
 import { activatePolicy, activePolicyVersion, getPolicyVersion, listPolicyVersions, type Pool } from '@trimtab/db';
-import { parsePolicy, PolicyError, type Policy } from '@trimtab/policy';
+import { assertGuardsItsOwnChange, parsePolicy, PolicyError, type Policy } from '@trimtab/policy';
 
 /** How a policy file compares with the active policy when the server or the CLI starts. */
 export type PolicyFileStatus =
@@ -41,13 +41,22 @@ export class PolicyService {
   /**
    * Validates a policy source and makes it the active policy. `replaces` is the version the
    * change was based on (null for the first); if another was activated since, it's a ConflictError.
-   * An invalid source is a ValidationError naming the problem.
+   * An invalid source, or one that would lower the bar for changing the policy, is a
+   * ValidationError naming the problem. `actionId`: the approved policy.change carried out (ADR 0019).
    */
-  async activate(input: { source: string; reason: string; by: Actor; replaces: number | null }): Promise<PolicyVersionWithSource> {
+  async activate(input: { source: string; reason: string; by: Actor; replaces: number | null; actionId?: string }): Promise<PolicyVersionWithSource> {
     const reason = input.reason.trim();
     if (!reason) throw new ValidationError('Say why the policy changes');
-    const policy = parse(input.source);
-    return activatePolicy(this.#pool, { policyId: policy.id, version: policy.version, source: input.source, reason, by: input.by, replaces: input.replaces });
+    const policy = checkedPolicy(input.source);
+    return activatePolicy(this.#pool, {
+      policyId: policy.id,
+      version: policy.version,
+      source: input.source,
+      reason,
+      by: input.by,
+      replaces: input.replaces,
+      actionId: input.actionId ?? null,
+    });
   }
 
   /**
@@ -57,7 +66,7 @@ export class PolicyService {
    * the file, says which policy applies.
    */
   async fromFile(source: string, file: string, by: Actor): Promise<PolicyFileStatus> {
-    const fileVersion = parse(source).version;
+    const fileVersion = checkedPolicy(source).version;
     const active = await this.active();
     if (active) return active.version === fileVersion ? { kind: 'current', version: active } : { kind: 'differs', version: active, fileVersion };
     try {
@@ -70,9 +79,12 @@ export class PolicyService {
   }
 }
 
-function parse(source: string): Policy {
+/** Parses a policy source and checks that it guards its own change; ValidationError if not. */
+export function checkedPolicy(source: string): Policy {
   try {
-    return parsePolicy(source);
+    const policy = parsePolicy(source);
+    assertGuardsItsOwnChange(policy);
+    return policy;
   } catch (error) {
     if (error instanceof PolicyError) throw new ValidationError(`The policy is invalid: ${error.message}`);
     throw error;

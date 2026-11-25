@@ -11,7 +11,7 @@ import { SmtpMailer } from './mail/mailer.ts';
 import { parseMail } from './mail/parse-mail.ts';
 import { loadRoles } from './runner/roles.ts';
 import { seedDemo } from './demo.ts';
-import { createServices, FileAnchorSink, StoredPolicy, type AgentWithToken, type Services, type UserWithPassword } from './services/index.ts';
+import { checkedPolicy, createServices, FileAnchorSink, StoredPolicy, type AgentWithToken, type Services, type UserWithPassword } from './services/index.ts';
 
 const USAGE = `Usage: trimtab <command>
 
@@ -23,7 +23,8 @@ Commands:
   policy status                           Compare the active policy with the policy file
   policy history                          List the policy's versions, the active one first
   policy export [<file>]                  Write the active policy's source to a file, or print it
-  policy activate --reason <text>         Make the policy file the active policy (setup and recovery)
+  policy propose --reason <text>          Propose the policy file as a change; a person approves it in the console
+  policy activate --reason <text>         Make the policy file the active policy at once (setup and recovery)
   pipeline check                          Validate the pipeline file against the known events and roles
   demo seed                               Add demo agents and cases from the reference pipeline
   demo reset --yes [--main]               Reset the end-to-end demo (a database ending in _demo, see docs/demo.md);
@@ -172,6 +173,13 @@ const COMMANDS: Record<string, Command> = {
     }
     await writeFile(file, active.source, 'utf8');
     console.log(`Wrote ${active.version} (version ${active.seq}) to ${file}.`);
+    return 0;
+  },
+  'policy propose': async ({ services, options }) => {
+    if (!options.reason) throw new UsageError('trimtab policy propose --reason <text>   (proposes the policy file as a change)');
+    const config = loadConfig();
+    const action = await services.policyChanges.propose({ source: await readFile(config.policyFile, 'utf8'), summary: options.reason, by: CLI });
+    console.log(`Proposed ${config.policyFile} as a policy change (${action.riskTier}, ${action.status}); it waits in the console's inbox.`);
     return 0;
   },
   'policy activate': async ({ services, options }) => {
@@ -384,7 +392,7 @@ ${mail.text.trim()}
 
   if (name === 'policy check') {
     const config = loadConfig();
-    const policy = await loadPolicy(config.policyFile);
+    const policy = checkedPolicy(await readFile(config.policyFile, 'utf8'));
     const agents = policy.agents ? `${Object.keys(policy.agents).length} agents with capabilities` : 'no capabilities (every agent may propose everything)';
     console.log(
       `${config.policyFile} is valid: ${policy.version}, ${policy.rules.length} rules, ${agents}, ${policy.budgets.length + policy.costBudgets.length} budgets, ${policy.breakers.length} breakers`,

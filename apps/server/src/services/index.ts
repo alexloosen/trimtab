@@ -13,6 +13,8 @@ import { DEFAULT_EXECUTION_OPTIONS, ExecutionService, type ExecutionOptions } fr
 import { MessageService } from './message-service.ts';
 import { DEFAULT_PIPELINE_OPTIONS, PipelineService, type PipelineOptions } from './pipeline-service.ts';
 import { IncidentService } from './incident-service.ts';
+import { PolicyChangeService } from './policy-change-service.ts';
+import { PolicyConnector } from './policy-connector.ts';
 import { PolicyService } from './policy-service.ts';
 import type { PolicySource } from './policy-source.ts';
 import { PullRequestService } from './pull-request-service.ts';
@@ -35,6 +37,8 @@ export * from './message-service.ts';
 export * from './pipeline-service.ts';
 export * from './pipeline-events.ts';
 export * from './incident-service.ts';
+export * from './policy-change-service.ts';
+export * from './policy-connector.ts';
 export * from './policy-service.ts';
 export * from './policy-source.ts';
 export * from './pull-request-service.ts';
@@ -62,6 +66,8 @@ export interface Services {
   policy: PolicySource;
   /** The policy's versions: history and activation. */
   policyVersions: PolicyService;
+  /** Proposing policy changes, which a second person approves (ADR 0019). */
+  policyChanges: PolicyChangeService;
   approvals: ApprovalMailService;
   execution: ExecutionService;
   audit: AuditService;
@@ -96,7 +102,9 @@ export const DEFAULT_AUTH_OPTIONS: AuthOptions = { sessionHours: 12 };
 
 /** `policy` is where every service reads the policy: in production the one stored in the database (StoredPolicy). */
 export function createServices(pool: Pool, policy: PolicySource, options: Partial<ServiceOptions> = {}): Services {
-  const catalog = options.catalog ?? defaultCatalog();
+  const policyVersions = new PolicyService(pool);
+  // Policy changes are carried out by Trimtab itself, whatever the other connectors are.
+  const catalog = (options.catalog ?? defaultCatalog()).with(new PolicyConnector(policyVersions));
   const execution = new ExecutionService(pool, catalog, options.execution ?? DEFAULT_EXECUTION_OPTIONS);
   const { mailer, ...notificationOptions } = options.notifications ?? DEFAULT_NOTIFICATION_OPTIONS;
   // Actions and approvals depend on each other (notifications and replies), as do actions and
@@ -111,6 +119,7 @@ export function createServices(pool: Pool, policy: PolicySource, options: Partia
   const runs = new AgentRunService(pool, options.runner ?? DEFAULT_RUNNER_OPTIONS, async () => (await policy.current()).costBudgets);
   const switches = new SwitchService(pool, runs);
   const agents = new AgentService(pool);
+  const cases = new CaseService(pool);
   const breakers = new BreakerService(pool, policy, switches, options.breakers ?? DEFAULT_BREAKER_OPTIONS);
   return {
     agents,
@@ -122,12 +131,13 @@ export function createServices(pool: Pool, policy: PolicySource, options: Partia
     undo: new UndoService(pool, actions, agents),
     users: new UserService(pool),
     auth: new AuthService(pool, options.auth ?? DEFAULT_AUTH_OPTIONS),
-    cases: new CaseService(pool),
+    cases,
     messages: new MessageService(pool),
     pullRequests: new PullRequestService(pool),
     actions,
     policy,
-    policyVersions: new PolicyService(pool),
+    policyVersions,
+    policyChanges: new PolicyChangeService(actions, agents, cases, policyVersions),
     approvals,
     execution,
     audit: new AuditService(pool, options.anchors ?? new MemoryAnchorSink(), options.anchoring ?? DEFAULT_ANCHORING_OPTIONS),

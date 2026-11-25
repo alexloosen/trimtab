@@ -6,14 +6,21 @@ import { useResource } from '../lib/resource.ts';
 import { AmendForm } from './AmendForm.tsx';
 import { can, useSession } from '../lib/session.ts';
 import { StatusBadge, TierBadge } from './badges.tsx';
+import { PolicyChangeDiff } from './PolicyDiff.tsx';
 import { ActorName, Json, Time } from './values.tsx';
 
 function text(value: unknown): string | null {
   return typeof value === 'string' && value !== '' ? value : null;
 }
 
-/** Mails are shown the way the customer would get them; everything else as target and payload. */
+/**
+ * Mails are shown the way the customer would get them, policy changes as what they change;
+ * everything else as target and payload.
+ */
 function ActionContent({ action }: { action: Action }) {
+  if (action.type === 'policy.change' && typeof action.payload.source === 'string' && typeof action.payload.replaces === 'number') {
+    return <PolicyChangeDiff source={action.payload.source} replaces={action.payload.replaces} />;
+  }
   if (action.type === 'mail.send' || action.type === 'mail.draft') {
     const to = text(action.target.to);
     const subject = text(action.payload.subject);
@@ -91,6 +98,10 @@ function DecisionForm({ action, onEdit }: { action: Action; onEdit: () => void }
   if (!can(user, 'approver')) {
     return <p className="hint">Waiting for an approver. As an {user.role}, you can follow it but not decide.</p>;
   }
+  // Four eyes (ADR 0019): the server refuses it too, and also for anyone who changed it earlier.
+  const own = action.riskTier === 'T3' && [action.requestedBy, action.amendment?.by].some((actor) => actor?.type === 'human' && actor.id === user.id);
+  // What Trimtab proposes for a person is rejected and asked for again, not changed.
+  const amendable = action.requestedBy === null;
 
   return (
     <div className="decision">
@@ -106,19 +117,22 @@ function DecisionForm({ action, onEdit }: { action: Action; onEdit: () => void }
         disabled={busy !== null}
       />
       <div className="decision-buttons">
-        <button type="button" className="button primary" onClick={() => decide(true)} disabled={busy !== null}>
+        <button type="button" className="button primary" onClick={() => decide(true)} disabled={busy !== null || own}>
           {busy === 'approve' ? 'Approving…' : 'Approve'}
         </button>
         <button type="button" className="button danger" onClick={() => decide(false)} disabled={busy !== null}>
           {busy === 'reject' ? 'Rejecting…' : 'Reject'}
         </button>
-        <button type="button" className="button" onClick={onEdit} disabled={busy !== null}>
-          Edit first
-        </button>
+        {amendable && (
+          <button type="button" className="button" onClick={onEdit} disabled={busy !== null}>
+            Edit first
+          </button>
+        )}
         <span className="muted small">
           as <ActorName actor={{ type: 'human', id: user.id }} />
         </span>
       </div>
+      {own && <p className="hint">You asked for or changed this critical action, so another person must approve it. You can still reject it.</p>}
       {error && (
         <p className="error-note" role="alert">
           {error}
@@ -165,6 +179,12 @@ export function ActionCard({ action, caseTitle }: { action: Action; caseTitle?: 
         <code className="action-type">{action.type}</code>
         <span className="muted">
           by <ActorName actor={{ type: 'agent', id: action.agentId }} />
+          {action.requestedBy && (
+            <>
+              {' '}
+              for <ActorName actor={action.requestedBy} />
+            </>
+          )}
         </span>
         <span className="spacer" />
         {action.status !== 'queued' && <StatusBadge status={action.status} />}
@@ -180,7 +200,8 @@ export function ActionCard({ action, caseTitle }: { action: Action; caseTitle?: 
       )}
 
       <blockquote className="agent-reason">
-        <span className="label">Agent's reason</span>
+        {/* What Trimtab proposes for a person carries that person's reason, not an agent's. */}
+        <span className="label">{action.requestedBy ? 'Reason' : "Agent's reason"}</span>
         {action.reason}
       </blockquote>
 

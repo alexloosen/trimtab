@@ -1,11 +1,13 @@
-import { diffLines, RISK_TIERS, type DiffLine, type PolicyVersion } from '@trimtab/core/domain';
+import { RISK_TIERS, type PolicyVersion } from '@trimtab/core/domain';
 import type { Breaker, Capability, Policy } from '@trimtab/policy';
 import { useState } from 'react';
 import { api } from '../api.ts';
 import { TierBadge } from '../components/badges.tsx';
 import { ErrorNote, PageHeader } from '../components/page.tsx';
+import { PolicyDiff } from '../components/PolicyDiff.tsx';
 import { ActorName, Time } from '../components/values.tsx';
 import { useResource } from '../lib/resource.ts';
+import { can, useSession } from '../lib/session.ts';
 
 const DECISION_LABELS = { allow: 'runs automatically', queue: 'waits for a human', deny: 'is rejected' } as const;
 
@@ -78,6 +80,7 @@ export function PolicyView() {
       <AgentsSection policy={data} />
       <BudgetsSection policy={data} />
       <BreakersSection policy={data} />
+      <ProposeChange />
       <HistorySection />
     </>
   );
@@ -281,7 +284,7 @@ function HistorySection() {
                   <Time iso={version.activatedAt} />
                 </td>
                 <td>
-                  <ActorName actor={version.activatedBy} />
+                  {version.change ? <ChangeAuthors change={version.change} /> : <ActorName actor={version.activatedBy} />}
                 </td>
                 <td>{version.reason}</td>
               </tr>
@@ -294,50 +297,121 @@ function HistorySection() {
   );
 }
 
-/** Lines kept around each change, so it can be read in place. */
-const CONTEXT_LINES = 2;
-
-/** The changed lines with a little context; long unchanged stretches are folded. */
-function visibleLines(lines: DiffLine[]): (DiffLine | { kind: 'folded'; count: number })[] {
-  const near = lines.map((_, i) => lines.slice(Math.max(0, i - CONTEXT_LINES), i + CONTEXT_LINES + 1).some((line) => line.kind !== 'same'));
-  const result: (DiffLine | { kind: 'folded'; count: number })[] = [];
-  lines.forEach((line, i) => {
-    if (near[i]) return void result.push(line);
-    const last = result.at(-1);
-    if (last?.kind === 'folded') last.count++;
-    else result.push({ kind: 'folded', count: 1 });
-  });
-  return result;
+/** Who asked for a change and who approved it, with a link to its case. */
+function ChangeAuthors({ change }: { change: NonNullable<PolicyVersion['change']> }) {
+  return (
+    <span className="change-authors">
+      {change.requestedBy && (
+        <>
+          proposed by <ActorName actor={change.requestedBy} />
+        </>
+      )}
+      {change.approvedBy && (
+        <>
+          , approved by <ActorName actor={change.approvedBy} />
+        </>
+      )}{' '}
+      <a href={`#/cases/${change.caseId}`}>case</a>
+    </span>
+  );
 }
-
-const MARKS = { same: ' ', added: '+', removed: '-' } as const;
 
 function VersionChanges({ seq, previous }: { seq: number; previous: number }) {
   const sources = useResource(`policy-diff-${previous}-${seq}`, () => Promise.all([api.policyVersion(previous), api.policyVersion(seq)]));
   if (sources.error) return <ErrorNote error={sources.error} />;
   if (!sources.data) return <p className="muted">Loading…</p>;
   const [before, after] = sources.data;
-  const lines = diffLines(before.source, after.source);
+  return <PolicyDiff before={before.source} after={after.source} label={`Version ${after.seq} compared with version ${before.seq}`} />;
+}
+
+/**
+ * Admins propose a new version (ADR 0019): the whole YAML, edited here, with what changes shown as it
+ * is typed. It becomes a T3 action that someone else approves in the inbox.
+ */
+function ProposeChange() {
+  const { user } = useSession();
+  const [open, setOpen] = useState(false);
+  if (!can(user, 'admin')) return null;
+  return (
+    <section className="section">
+      <h2>Change the policy</h2>
+      {open ? (
+        <ProposeChangeForm onCancel={() => setOpen(false)} />
+      ) : (
+        <>
+          <p className="muted small">A change is a critical (T3) action: it waits in the inbox until another person approves it, then applies at once.</p>
+          <button type="button" className="button" onClick={() => setOpen(true)}>
+            Propose a change
+          </button>
+        </>
+      )}
+    </section>
+  );
+}
+
+function ProposeChangeForm({ onCancel }: { onCancel: () => void }) {
+  const active = useResource('policy-active-source', async () => {
+    const [newest] = await api.policyVersions();
+    return newest ? api.policyVersion(newest.seq) : null;
+  });
+  const [source, setSource] = useState<string | null>(null);
+  const [summary, setSummary] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  if (active.error) return <ErrorNote error={active.error} />;
+  if (active.data === undefined) return <p className="muted">Loading…</p>;
+  if (active.data === null) return <p className="hint">No policy is active yet.</p>;
+  const base = active.data;
+  const text = source ?? base.source;
+
+  async function submit(event: React.FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      const action = await api.proposePolicyChange(text, summary.trim());
+      window.location.hash = `#/cases/${action.caseId}`;
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+      setBusy(false);
+    }
+  }
 
   return (
-    <div className="policy-diff">
-      <p className="muted small">
-        Version {after.seq} compared with version {before.seq}:{' '}
-        {lines.some((line) => line.kind !== 'same') ? 'removed lines in red, added lines in green.' : 'the same text.'}
-      </p>
-      <pre className="diff" aria-label={`Changes from version ${before.seq} to version ${after.seq}`}>
-        {visibleLines(lines).map((line, i) =>
-          line.kind === 'folded' ? (
-            <span key={i} className="diff-folded">
-              {`… ${line.count} unchanged line${line.count === 1 ? '' : 's'}`}
-            </span>
-          ) : (
-            <span key={i} className={`diff-${line.kind}`}>
-              {`${MARKS[line.kind]} ${line.text}`}
-            </span>
-          ),
-        )}
-      </pre>
-    </div>
+    <form className="policy-change-form" onSubmit={submit}>
+      <label className="field">
+        What changes and why
+        <input id="policy-summary" value={summary} onChange={(event) => setSummary(event.target.value)} required maxLength={2000} disabled={busy} />
+      </label>
+      <label className="field">
+        <span>
+          New policy, based on version {base.seq} <code className="policy-version">{base.version}</code>
+        </span>
+        <textarea
+          id="policy-source"
+          className="code"
+          rows={18}
+          wrap="off"
+          spellCheck={false}
+          value={text}
+          onChange={(event) => setSource(event.target.value)}
+          disabled={busy}
+        />
+      </label>
+      <PolicyDiff before={base.source} after={text} label={`Compared with version ${base.seq}`} />
+      <div className="decision-buttons">
+        <button type="submit" className="button primary" disabled={busy || text === base.source || summary.trim() === ''}>
+          {busy ? 'Proposing…' : 'Propose'}
+        </button>
+        <button type="button" className="button" onClick={onCancel} disabled={busy}>
+          Cancel
+        </button>
+      </div>
+      {error && (
+        <p className="error-note" role="alert">
+          {error}
+        </p>
+      )}
+    </form>
   );
 }

@@ -77,9 +77,10 @@ rules:
 # A capability is an action type pattern, optionally mapped to target fields
 # and patterns their values must match ("*" matches any characters).
 agents:
-  # Trimtab's own agent proposes undo actions when a person asks for them (ADR 0017).
+  # Trimtab's own agent proposes undo actions and policy changes when a person
+  # asks for them (ADRs 0017, 0019).
   trimtab:
-    may: ["**.undo"]
+    may: ["**.undo", policy.change]
   intake:
     may:
       - mail.read

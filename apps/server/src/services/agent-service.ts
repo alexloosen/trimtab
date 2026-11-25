@@ -1,4 +1,15 @@
-﻿import { AuthenticationError, isActorId, PermissionError, ValidationError, type Actor, type Agent, type AgentRun } from '@trimtab/core';
+﻿import {
+  AuthenticationError,
+  ConflictError,
+  isActorId,
+  NotFoundError,
+  PermissionError,
+  TRIMTAB_AGENT_ID,
+  ValidationError,
+  type Actor,
+  type Agent,
+  type AgentRun,
+} from '@trimtab/core';
 import {
   findAgentByTokenHash,
   findRunByTokenHash,
@@ -33,6 +44,25 @@ export class AgentService {
 
   constructor(pool: Pool) {
     this.#pool = pool;
+  }
+
+  /**
+   * Registers Trimtab's own agent the first time it is needed (ADR 0017), with an audit entry like
+   * any agent. It proposes undo actions and policy changes for people; its token is never shown,
+   * since nobody authenticates as Trimtab.
+   */
+  async ensureTrimtab(): Promise<void> {
+    try {
+      await getAgent(this.#pool, TRIMTAB_AGENT_ID);
+    } catch (error) {
+      if (!(error instanceof NotFoundError)) throw error;
+      await this.register(TRIMTAB_AGENT_ID, 'Trimtab itself: proposes undoing actions and changing the policy when a person asks for it.', {
+        type: 'system',
+        id: 'trimtab',
+      }).catch((race: unknown) => {
+        if (!(race instanceof ConflictError)) throw race;
+      });
+    }
   }
 
   async register(id: string, description: string, by: Actor): Promise<AgentWithToken> {

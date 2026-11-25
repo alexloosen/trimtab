@@ -30,8 +30,10 @@ function describeErrors(part: 'target' | 'payload', errors: ErrorObject[] | null
  */
 export class ConnectorCatalog {
   readonly #entries = new Map<string, Entry>();
+  readonly #connectors: readonly Connector[];
 
   constructor(connectors: readonly Connector[]) {
+    this.#connectors = connectors;
     const ajv = new Ajv({ allErrors: true, strict: true });
     for (const connector of connectors) {
       const undoable = (connector.undoableTypes ?? []).filter((type) => connector.actionTypes.some((spec) => spec.type === type));
@@ -46,6 +48,11 @@ export class ConnectorCatalog {
         });
       }
     }
+  }
+
+  /** This catalog with more connectors, e.g. Trimtab's own for policy changes. */
+  with(...connectors: Connector[]): ConnectorCatalog {
+    return new ConnectorCatalog([...this.#connectors, ...connectors]);
   }
 
   /** All action types, sorted by name. */

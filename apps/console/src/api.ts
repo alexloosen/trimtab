@@ -112,6 +112,7 @@ export const api = {
   policy: () => request<Policy>('GET', '/policy'),
   policyVersions: () => request<PolicyVersion[]>('GET', '/policy/versions'),
   policyVersion: (seq: number) => request<PolicyVersionWithSource>('GET', `/policy/versions/${seq}`),
+  proposePolicyChange: (source: string, summary: string) => request<Action>('POST', '/policy/changes', { source, summary }),
   outbox: () => request<OutboxEntry[]>('GET', '/outbox'),
   cases: () => request<CaseSummary[]>('GET', '/cases'),
   case: (id: string) => request<Case>('GET', `/cases/${id}`),

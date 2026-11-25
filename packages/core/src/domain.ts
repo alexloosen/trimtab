@@ -436,6 +436,8 @@ export interface PolicyVersion {
   reason: string;
   activatedBy: Actor;
   activatedAt: string;
+  /** The approved policy.change that activated it (ADR 0019); null if the server or the CLI did. */
+  change: { actionId: string; caseId: string; requestedBy: Actor | null; approvedBy: Actor | null } | null;
 }
 
 export interface PolicyVersionWithSource extends PolicyVersion {

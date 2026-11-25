@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
-import { evaluate, matchesActionType, parsePolicy, PolicyError } from '../src/index.ts';
+import { assertGuardsItsOwnChange, evaluate, matchesActionType, parsePolicy, PolicyError } from '../src/index.ts';
 
 const MINIMAL = `
 id: test
@@ -143,4 +143,20 @@ test('an action Trimtab cannot undo is never T1, since T1 promises reversibility
   assert.deepEqual([irreversible.tier, irreversible.decision], ['T2', 'queue']);
   assert.equal(irreversible.reason, "Internal. Trimtab can't undo it, though, so it counts as T2.");
   assert.equal(evaluate(policy, { type: 'mail.send', reversible: false }).tier, 'T2', 'other tiers are left alone');
+});
+
+test('a policy may not let its own change through below T3 or without a person', () => {
+  assert.doesNotThrow(() => assertGuardsItsOwnChange(parsePolicy(MINIMAL)));
+  const lowered = parsePolicy(`${MINIMAL}  - { match: policy.change, tier: T2, reason: Routine. }\n`);
+  assert.throws(() => assertGuardsItsOwnChange(lowered), /policy.change must stay T3, but this policy rates it T2/);
+  const automatic = parsePolicy(MINIMAL.replace('T3: queue', 'T3: allow'));
+  assert.throws(() => assertGuardsItsOwnChange(automatic), /must wait for a person/);
+  // Refusing policy changes raises the bar; that is allowed.
+  const refused = parsePolicy(MINIMAL.replace('rules:', 'rules:\n  - { match: policy.change, tier: T3, decision: deny, reason: Only by CLI. }'));
+  assert.doesNotThrow(() => assertGuardsItsOwnChange(refused));
+});
+
+test('the shipped default policy guards its own change', async () => {
+  const shipped = parsePolicy(await readFile(new URL('../../../policies/default.yaml', import.meta.url), 'utf8'));
+  assert.doesNotThrow(() => assertGuardsItsOwnChange(shipped));
 });

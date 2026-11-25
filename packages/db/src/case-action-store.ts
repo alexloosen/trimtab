@@ -385,6 +385,22 @@ export interface DecideActionInput {
 }
 
 /** A human approves or rejects a queued action. Throws ConflictError if it is no longer queued. */
+/**
+ * Four eyes on critical actions (ADR 0019): whoever proposed a T3 action, or asked Trimtab to
+ * propose it, or changed it before the decision, can't approve it. The audit log says who did; a
+ * rejection stays open to them, so they can withdraw it.
+ */
+async function assertFourEyes(client: PoolClient, actionId: string, by: Actor): Promise<void> {
+  const authors = await client.query<{ actor_type: string; actor_id: string }>(
+    `SELECT DISTINCT actor_type, actor_id FROM audit_entries
+     WHERE subject_type = 'action' AND subject_id = $1 AND event_type IN ('action.proposed', 'action.amended')`,
+    [actionId],
+  );
+  if (authors.rows.some((author) => author.actor_type === by.type && author.actor_id === by.id)) {
+    throw new PermissionError('A critical (T3) action needs a second person: you proposed or changed it, so someone else must approve it');
+  }
+}
+
 export async function decideAction(pool: Pool, id: string, input: DecideActionInput): Promise<Action> {
   return withTransaction(pool, async (client) => {
     const current = await client.query<ActionRow>('SELECT * FROM actions WHERE id = $1 FOR UPDATE', [id]);
@@ -393,6 +409,7 @@ export async function decideAction(pool: Pool, id: string, input: DecideActionIn
     const to: ActionStatus = input.approve ? 'approved' : 'rejected';
     if (row.status !== 'queued') throw new ConflictError(`Action ${id} is ${row.status}, not queued`);
     assertTransition(row.status, to);
+    if (input.approve && row.risk_tier === 'T3') await assertFourEyes(client, id, input.by);
 
     const updated = await client.query<ActionRow>(
       `UPDATE actions
