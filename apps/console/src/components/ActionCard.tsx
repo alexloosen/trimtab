@@ -68,7 +68,15 @@ function Fields({ value }: { value: JsonObject }) {
       {fieldsOf(value).map((field) => (
         <div key={field.name} className={field.block ? 'data-field block' : 'data-field'}>
           <dt>{field.name}</dt>
-          <dd>{field.text}</dd>
+          <dd>
+            {!field.block && /^https?:\/\/\S+$/.test(field.text) ? (
+              <a href={field.text} target="_blank" rel="noreferrer">
+                {field.text}
+              </a>
+            ) : (
+              field.text
+            )}
+          </dd>
         </div>
       ))}
     </dl>
