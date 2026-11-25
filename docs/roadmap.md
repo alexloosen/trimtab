@@ -277,11 +277,27 @@ Work packages, in this order (each ends with green CI and updated docs):
      - Traceability: figures carry their audit sequence numbers, and the printed report traces them in a last section.
      - Formats: `GET /api/reports?from&to&format=json|html|pdf`; the PDF comes from pdfkit 0.20.2, a new dependency.
      - The console's Reports page fetches the files itself, so the tenant header goes along, and shows the HTML in a sandboxed frame.
-6. **End to end.**
+6. ✅ **End to end.**
    - Setup: the existing pipeline becomes the second tenant. Its workflows propose through Trimtab instead of writing to the ticket system and GitHub themselves. These changes are made in that pipeline's own repository.
    - Recorded run: one real ticket goes through the pipeline under Trimtab's governance while the demo tenant keeps running.
    - Checks: reports for both tenants, and the isolation check.
    - Guide: setting up a second tenant and attaching an n8n pipeline.
+   - As built:
+     - Scope, decided with the maintainer: the pipeline's feature request triage, on a test list. The team's live workflows were left alone; a copy proposes through Trimtab.
+     - Moves: the copy moves nothing, since accepted tickets in the live lists would be picked up for implementation.
+     - Effects: comment, tag and assignment form one action type, `clickup.triage`, because a person decides a triage result as a whole. The lock tag stays the workflow's own bookkeeping.
+     - Webhook token: the n8n connector got an optional `token` (`x-trimtab-token`) for n8n's built-in webhook authentication, which can't check signatures.
+     - Found and fixed: the CLI built a tenant's services without their tenant, so its tokens lacked the tenant's name (`servicesForTenant`).
+     - Guide: [docs/pipeline.md](pipeline.md).
+
+**Phase 5 done ✅ (2026-11-25).** All six work packages are done and tested. The done criterion was met in a recorded run on the demo installation, with the default tenant (the demo, from phase 4) and the tenant `pipeline`:
+
+1. **The second tenant:** an existing agent pipeline on n8n, built without Trimtab, with its own policy file, n8n file and agent `triage`.
+2. **A ticket through the pipeline:** a test ticket in a test list started the copied triage workflow. The pipeline's bridge ran the real agent review against the game's repository, and the workflow proposed the result to Trimtab as `clickup.triage` (T2) and waited.
+3. **The decision:** the pipeline tenant's admin approved it in the console. Trimtab called the executor workflow, which wrote comment, tag and assignment on the ticket with the pipeline's own ClickUp credentials. Trimtab then called the waiting workflow back, which removed its lock tag and ended successfully.
+4. **Isolation:** each tenant's auditor saw only that tenant's cases (the demo's eight, the pipeline's one); the isolation test covers every route.
+5. **Reports:** both tenants' reports were made as HTML and PDF. The pipeline's counted the triage as proposed (#7), waited (#8) and approved unchanged (#10), decided in 0.7 minutes.
+6. **Integrity:** `audit verify` reported both logs intact, the default tenant's with 164 entries and 4 anchors, the pipeline's with 21 entries and 2 anchors.
 
 ## Phase 6 – On-premises kit
 - Jira and GitLab connectors, installation guide for on-premises operation.
