@@ -300,5 +300,18 @@ Work packages, in this order (each ends with green CI and updated docs):
 6. **Integrity:** `audit verify` reported both logs intact, the default tenant's with 164 entries and 4 anchors, the pipeline's with 21 entries and 2 anchors.
 
 ## Phase 6 – On-premises kit
-- Jira and GitLab connectors, installation guide for on-premises operation.
-- Policy templates for common requirements (GDPR, works council co-determination).
+
+**Goal:** a team installs Trimtab on its own server and runs its existing pipeline under it in daily work, not as a test copy.
+
+Work packages:
+
+1. ✅ **What a first real installation needs** (2026-11-25). Going through a whole existing n8n pipeline (triage, implementation, revisions), not just its triage, found three gaps:
+   - **One ticket, one case** ([ADR 0026](decisions/0026-cases-for-things-in-other-systems.md)): cases take an external reference and a link; opening with a known reference returns that case. A ticket's triage, pull request and revisions now share a case, and the case links to the ticket.
+   - **A mailbox for approvals only:** `TRIMTAB_MAIL_CASES=off` takes only replies to notifications and leaves other mail unread, so a team's bot mailbox can serve approvals by mail.
+   - **Readable actions:** an action type a tenant declares itself is shown field by field in notification mails and the console, with text as written, not as JSON with escaped line breaks.
+   - Guide: [docs/installation.md](installation.md) for the server, [docs/pipeline.md](pipeline.md) for the pipeline.
+2. **A recorded installation.** The existing pipeline runs under an installation set up by the guide, on its real board and repository, with the maintainer's go-ahead. Lessons go back into the guides.
+3. Jira and GitLab connectors.
+4. Policy templates for common requirements (GDPR, works council co-determination).
+
+Known limit: model cost of a pipeline's own agent runs (outside Trimtab's runner) is not counted against cost budgets yet; a pipeline can only report it in an action's reason.

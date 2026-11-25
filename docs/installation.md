@@ -1,0 +1,155 @@
+# Installing Trimtab on a server
+
+How to run Trimtab for a team, on a server of its own or next to the pipeline it governs. The [README](../README.md) covers development; this guide covers an installation people rely on. Attaching an n8n pipeline is described in [pipeline.md](pipeline.md).
+
+## What runs where
+
+```
+Server (Windows or Linux)
+ ├─ Postgres 17 (Docker)          one database; one schema per tenant (ADR 0021)
+ ├─ Trimtab (Node.js 24, service) API, MCP, console, background jobs, on 127.0.0.1:4100
+ ├─ optional: n8n (Docker)        pipelines that propose to Trimtab (ADR 0024)
+ └─ optional: reverse proxy       HTTPS for people on other machines
+Elsewhere
+ └─ the anchor file's disk/share  what exposes a rewritten audit log (ADR 0008)
+```
+
+Trimtab is one process. It serves the console itself once built, so there is no separate web server, and its background jobs (executor, watchers, breakers, callbacks, anchoring) run in the same process.
+
+## 1. Prerequisites
+
+- Node.js 24 or later, git, Docker (for Postgres; any Postgres 17 works too).
+- An account for the service. On Windows this is usually the account that runs the pipeline, so that `claude`, `gh` and Docker are available to both.
+- A place for audit anchors that is not the database's disk, e.g. a network share or a second disk.
+
+## 2. Code and database
+
+```powershell
+git clone <trimtab repository> C:\Trimtab
+cd C:\Trimtab
+npm ci
+npm run build
+docker compose up -d --wait postgres
+```
+
+The compose file binds Postgres to `127.0.0.1` and creates the user `trimtab` with the password `trimtab`. Change it before anything real is stored:
+
+```powershell
+docker compose exec postgres psql -U trimtab -c "ALTER USER trimtab PASSWORD '<new password>'"
+```
+
+and put the new password into `DATABASE_URL` below. The `trimtab_test` database it also creates is for the test suite and stays empty.
+
+## 3. Configuration
+
+Copy [.env.example](../.env.example) to `.env` (it is ignored by git) and set at least:
+
+| Setting | Value |
+|---|---|
+| `DATABASE_URL` | `postgres://trimtab:<password>@localhost:5432/trimtab` |
+| `TRIMTAB_POLICY_FILE` | The policy the installation starts with. After the first start the database holds the policy; the file only seeds it ([ADR 0018](decisions/0018-policy-versions-in-the-database.md)). |
+| `TRIMTAB_ANCHOR_FILE` | A path on the other disk or share, e.g. `\\backup\trimtab\audit-anchors.jsonl`. |
+| `TRIMTAB_PUBLIC_URL` | How people reach the console, for links in notification mails. |
+| `TRIMTAB_SECURE_COOKIES` | `true` as soon as anyone reaches the console from another machine (always over HTTPS). |
+
+Then what the installation does:
+
+- **Approvals by mail:** a mailbox Trimtab reads over IMAP and sends from over SMTP (`TRIMTAB_IMAP_*`, `TRIMTAB_SMTP_*`, `TRIMTAB_MAIL_FROM`). If requests don't arrive by mail, set `TRIMTAB_MAIL_CASES=off`: Trimtab then only takes the replies to its notifications.
+- **An n8n pipeline:** `TRIMTAB_N8N_FILE` and the secrets it references ([pipeline.md](pipeline.md)).
+- **Agents Trimtab starts itself:** `TRIMTAB_RUNNER`, GitHub and the pipeline file ([README](../README.md#agent-runs)).
+
+Secrets go into `.env` or the service's environment, never into a file in a repository.
+
+## 4. First start
+
+```powershell
+npm run trimtab -- db migrate
+npm run trimtab -- policy check
+npm run trimtab -- user add <id> --name "<name>" --role admin    # prints a password once
+npm run trimtab -- agent add <id> --description "<what it does>"  # prints a token once, per agent
+npm start
+```
+
+The log lists what runs for real and what is simulated, e.g. `n8n: clickup.triage.reply, … through http://localhost:5678` and `Inbound mail: …, approval replies only`. Read it once after every configuration change: anything you expected to be real but find simulated is a missing setting. Stop with Ctrl+C, then install the service.
+
+## 5. Run it as a service
+
+**Windows** with [NSSM](https://nssm.cc) (the service runs as the account from step 1, so it finds Docker and the pipeline's tools):
+
+```powershell
+nssm install trimtab "C:\Program Files\nodejs\node.exe" "--env-file=.env apps/server/src/main.ts"
+nssm set trimtab AppDirectory C:\Trimtab
+nssm set trimtab AppStdout C:\Trimtab\data\trimtab.log
+nssm set trimtab AppStderr C:\Trimtab\data\trimtab.log
+nssm set trimtab AppRotateFiles 1
+nssm set trimtab ObjectName .\<account> <password>
+nssm set trimtab DependOnService com.docker.service
+nssm start trimtab
+```
+
+**Linux** with systemd:
+
+```ini
+# /etc/systemd/system/trimtab.service
+[Unit]
+Description=Trimtab
+After=docker.service
+Requires=docker.service
+
+[Service]
+User=trimtab
+WorkingDirectory=/opt/trimtab
+ExecStart=/usr/bin/node --env-file=.env apps/server/src/main.ts
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
+```
+
+On shutdown the server anchors the audit log once more, so stop it as a service, not by killing the process.
+
+## 6. Reaching the console
+
+Trimtab listens on `127.0.0.1` only. People on the server use `http://127.0.0.1:4100`. Everyone else needs HTTPS, for example [Caddy](https://caddyserver.com) on the same host:
+
+```
+trimtab.example.internal {
+  reverse_proxy 127.0.0.1:4100
+}
+```
+
+Then set `TRIMTAB_SECURE_COOKIES=true` and `TRIMTAB_PUBLIC_URL=https://trimtab.example.internal`. Keep the console off the open internet; for approvers on the road, a VPN (WireGuard, Tailscale) or deciding by mail reply is enough.
+
+## 7. Backups and checks
+
+- **Database:** a nightly `pg_dump`, kept elsewhere:
+  ```powershell
+  docker compose exec -T postgres pg_dump -U trimtab -Fc trimtab > D:\backup\trimtab-$(Get-Date -Format yyyyMMdd).dump
+  ```
+- **Anchors:** the anchor file already lives elsewhere; back it up with the dump, not on the same disk.
+- **Integrity:** `npm run trimtab -- audit verify` (and `--tenant <id>` per tenant) exits with 1 if a chain is broken or no longer reaches its anchors. Run it on a schedule and alert on failure. The Reports page shows the same check for a period.
+
+A restore is checked the same way: restore the dump into an empty database, point `DATABASE_URL` at it, and run `audit verify` against the kept anchor file.
+
+## 8. Updates
+
+```powershell
+nssm stop trimtab
+git pull
+npm ci
+npm run build
+npm run trimtab -- db migrate
+nssm start trimtab
+```
+
+Migrations only add; they never change an audit entry. Read the log's summary lines after the start, and the roadmap for what changed.
+
+## 9. Kill switches when the console is down
+
+The CLI flips the same switches as the console and works with the server stopped, since it talks to the database directly (recorded as `system:cli`):
+
+```powershell
+npm run trimtab -- halt --reason "<why>"        # nothing executes, no runs start
+npm run trimtab -- agent pause <id> --reason "<why>"
+npm run trimtab -- resume
+```
