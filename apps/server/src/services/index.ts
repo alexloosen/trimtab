@@ -134,7 +134,7 @@ export function createServices(pool: Pool, policy: PolicySource, options: Partia
     runs,
     pipeline: new PipelineService(pool, runs, switches, options.pipeline ?? DEFAULT_PIPELINE_OPTIONS),
     switches,
-    incidents: new IncidentService(pool, switches),
+    incidents: new IncidentService(pool, switches, policyChanges),
     breakers,
     undo: new UndoService(pool, actions, agents),
     users: new UserService(pool),

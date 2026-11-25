@@ -25,7 +25,8 @@ export interface AuditInput {
   payload: JsonObject;
 }
 
-interface AuditRow {
+/** A row of audit_entries; with toAuditEntry for stores that read entries with their own query. */
+export interface AuditRow {
   seq: string;
   id: string;
   occurred_at: Date;
@@ -41,7 +42,7 @@ interface AuditRow {
   hash: string;
 }
 
-function toEntry(row: AuditRow): AuditEntry {
+export function toAuditEntry(row: AuditRow): AuditEntry {
   return {
     seq: Number(row.seq),
     id: row.id,
@@ -120,7 +121,7 @@ export async function readAudit(pool: Pool | PoolClient, query: AuditQuery = {})
      LIMIT $3`,
     [query.afterSeq ?? 0, query.caseId ?? null, query.limit ?? 100],
   );
-  return result.rows.map(toEntry);
+  return result.rows.map(toAuditEntry);
 }
 
 /**

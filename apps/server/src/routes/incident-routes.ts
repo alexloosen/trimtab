@@ -1,4 +1,4 @@
-import { actorOf, hasRole, PermissionError } from '@trimtab/core';
+import { actorOf, hasRole, PermissionError, POSTMORTEM_SECTIONS, type PostmortemText } from '@trimtab/core';
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
 import type { Services } from '../services/index.ts';
 import { humanOf, requireRole } from './auth.ts';
@@ -45,9 +45,29 @@ const RESOLVE_BODY = {
   properties: { resolution: { type: 'string', minLength: 1, maxLength: 10000 }, release: { type: 'boolean' } },
 } as const;
 
+const POSTMORTEM_BODY = {
+  type: 'object',
+  required: POSTMORTEM_SECTIONS.map(({ key }) => key),
+  additionalProperties: false,
+  properties: Object.fromEntries(POSTMORTEM_SECTIONS.map(({ key }) => [key, { type: 'string', maxLength: 10000 }])),
+} as const;
+
+const POLICY_CHANGE_BODY = {
+  type: 'object',
+  required: ['source', 'summary'],
+  additionalProperties: false,
+  properties: {
+    source: { type: 'string', minLength: 1, maxLength: 200_000 },
+    summary: { type: 'string', minLength: 1, maxLength: 2000 },
+  },
+} as const;
+
 const LIST_QUERY = { type: 'object', additionalProperties: false, properties: { unresolved: { type: 'boolean' } } } as const;
 
-/** Incidents (ADR 0015): everyone logged in reads them; approvers open, note, contain and resolve them. */
+/**
+ * Incidents (ADR 0015): everyone logged in reads them; approvers open, note, contain and resolve
+ * them, and write their postmortems; admins propose policy changes from them (ADR 0019).
+ */
 export const incidentRoutes: FastifyPluginAsync<{ services: Services }> = async (api, { services }) => {
   const read = { onRequest: requireRole('auditor') };
   const approver = { onRequest: requireRole('approver') };
@@ -88,5 +108,29 @@ export const incidentRoutes: FastifyPluginAsync<{ services: Services }> = async 
       }
       return services.incidents.resolve(request.params.id, request.body.resolution, release, by(request));
     },
+  );
+
+  api.get<{ Params: IdParams }>('/incidents/:id/postmortem/draft', { ...approver, schema: { params: ID_PARAMS } }, async (request) =>
+    services.incidents.postmortemDraft(request.params.id),
+  );
+
+  api.post<{ Params: IdParams; Body: PostmortemText }>(
+    '/incidents/:id/postmortem',
+    { ...approver, schema: { params: ID_PARAMS, body: POSTMORTEM_BODY } },
+    async (request) => services.incidents.writePostmortem(request.params.id, request.body, by(request)),
+  );
+
+  api.get<{ Params: IdParams }>('/incidents/:id/postmortem.md', { ...read, schema: { params: ID_PARAMS } }, async (request, reply) => {
+    const { reference, markdown } = await services.incidents.postmortemMarkdown(request.params.id);
+    return reply
+      .type('text/markdown; charset=utf-8')
+      .header('content-disposition', `attachment; filename="postmortem-${reference}.md"`)
+      .send(markdown);
+  });
+
+  api.post<{ Params: IdParams; Body: { source: string; summary: string } }>(
+    '/incidents/:id/policy-changes',
+    { onRequest: requireRole('admin'), schema: { params: ID_PARAMS, body: POLICY_CHANGE_BODY } },
+    async (request, reply) => reply.code(201).send(await services.incidents.proposePolicyChange(request.params.id, request.body, by(request))),
   );
 };

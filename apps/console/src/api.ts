@@ -15,6 +15,7 @@ import type {
   Message,
   PolicyVersion,
   PolicyVersionWithSource,
+  PostmortemText,
   PullRequestWithEvents,
   OutboxEntry,
   Role,
@@ -141,6 +142,10 @@ export const api = {
   containIncident: (id: string) => request<IncidentDetail>('POST', `/incidents/${id}/contain`),
   resolveIncident: (id: string, resolution: string, release: boolean) =>
     request<IncidentDetail>('POST', `/incidents/${id}/resolve`, { resolution, release }),
+  postmortemDraft: (id: string) => request<PostmortemText>('GET', `/incidents/${id}/postmortem/draft`),
+  writePostmortem: (id: string, text: PostmortemText) => request<IncidentDetail>('POST', `/incidents/${id}/postmortem`, text),
+  proposeIncidentPolicyChange: (id: string, source: string, summary: string) =>
+    request<Action>('POST', `/incidents/${id}/policy-changes`, { source, summary }),
   halt: (reason: string) => request<Switches>('POST', '/switches/halt', { reason }),
   releaseHalt: () => request<Switches>('POST', '/switches/halt/release'),
   pausePipeline: (reason: string) => request<Switches>('POST', '/switches/pipeline', { reason }),

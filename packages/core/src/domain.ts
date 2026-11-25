@@ -1,7 +1,9 @@
 import type { JsonObject } from './canonical-json.ts';
+import type { Postmortem } from './postmortem.ts';
 
 export * from './line-diff.ts';
 export * from './track-record.ts';
+export * from './postmortem.ts';
 
 /** T0 read · T1 internal and reversible · T2 visible outside or hard to undo · T3 critical. See docs/concepts.md. */
 export const RISK_TIERS = ['T0', 'T1', 'T2', 'T3'] as const;
@@ -49,8 +51,11 @@ export interface EngagedSwitch {
 /** The global kill switches; null where a switch is not engaged. */
 export type Switches = Record<SwitchName, EngagedSwitch | null>;
 
-export const INCIDENT_STATUSES = ['open', 'contained', 'resolved'] as const;
-/** `open`: something is wrong; `contained`: the damage is stopped; `resolved`: dealt with, with a note why. */
+export const INCIDENT_STATUSES = ['open', 'contained', 'resolved', 'reviewed'] as const;
+/**
+ * `open`: something is wrong; `contained`: the damage is stopped; `resolved`: dealt with, with a note why;
+ * `reviewed`: its postmortem is written.
+ */
 export type IncidentStatus = (typeof INCIDENT_STATUSES)[number];
 
 /** The kill switch an incident flipped (ADR 0014), so resolving it can release that switch. */
@@ -98,6 +103,8 @@ export interface IncidentDetail extends Incident {
   links: IncidentLink[];
   /** Oldest first. */
   notes: IncidentNote[];
+  /** Written once it is resolved; then the incident is reviewed. */
+  postmortem: Postmortem | null;
 }
 
 /** Ordered from least to most privileged: each role can do everything the ones before it can. */

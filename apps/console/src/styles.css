@@ -563,10 +563,21 @@ h4 {
   gap: 12px;
 }
 
-.policy-change-form textarea.code {
+.policy-change-form textarea.code,
+.form-card textarea.code {
   font-family: var(--mono);
   font-size: 13px;
   font-weight: 400;
+}
+
+.postmortem h3 {
+  margin: 14px 0 4px;
+  font-size: 14px;
+}
+
+.code-text {
+  font-family: var(--mono);
+  font-size: 13px;
 }
 
 .ramp-evidence {

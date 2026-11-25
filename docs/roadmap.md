@@ -168,12 +168,19 @@ Work packages, in this order (each ends with green CI and updated docs):
      - The proposal: `system:trust-ramp` proposes it through the policy change service. The new rule is inserted as text above the rule it overrides, so the diff shows only that rule; the line diff now keeps an inserted block together.
      - Not built: the ramp scopes the rule to the agent, not to targets, and it doesn't withdraw trust on its own. Taking trust back is a policy change.
      - Default policy: customer mail earns trust after ten clean approvals.
-5. **Postmortems.**
+5. ✅ **Postmortems.**
    - Status: incidents go on from `resolved` to `reviewed` once their postmortem is written.
    - Template: summary, impact, timeline, cause, what helped, what didn't, and follow-ups. The timeline is drafted from the audit entries of the incident's cases, actions and runs.
    - Policy changes: a follow-up can be a policy change, drafted on the incident page and linked to the incident.
    - Hashing: the postmortem's text is hashed into the audit log like notes.
    - Export: the postmortem exports as Markdown.
+   - As built:
+     - Storage: migration 020 holds the postmortem (written once, by approvers).
+     - The draft: the incident's summary, its notes as the cause, its resolution as the first follow-up, and a timeline of every audit entry on its cases, actions and runs and the incident itself, with action types and decisions.
+     - Required: summary and cause.
+     - Audit log: `incident.reviewed` keeps the hash, and a reviewed incident no longer counts as unresolved.
+     - Policy changes: admins propose them on the incident page at any stage, with the same editor as the Policy page. Each goes on a case of its own, linked to the incident (`incident.linked`), and another person approves it as usual.
+     - Export: `GET /incidents/:id/postmortem.md`.
 6. **End to end.**
    - Demo setup: the trust ramp in the demo policy and a second admin.
    - Recorded run: a run meeting the done criterion.

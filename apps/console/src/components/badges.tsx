@@ -28,6 +28,7 @@ const INCIDENT_CLASSES: Record<IncidentStatus, string> = {
   open: 'status-failed',
   contained: 'status-queued',
   resolved: 'status-executed',
+  reviewed: 'status-approved',
 };
 
 export function IncidentStatusBadge({ status }: { status: IncidentStatus }) {

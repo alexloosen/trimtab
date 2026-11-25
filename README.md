@@ -194,6 +194,8 @@ Reversible actions can be undone ([ADR 0017](docs/decisions/0017-compensations-a
 
 When something went wrong, an approver opens an **incident** (Incidents page): what is wrong, which agent, optionally pausing it at once. Notes record what was found; resolving it says what was done and can resume what the incident paused. Notes and resolutions stay out of the audit log, which keeps their hashes. Circuit breakers (see [Policy](#policy)) open incidents on their own.
 
+Once an incident is resolved, an approver writes its **postmortem** on the incident page. It has a summary, the impact, a timeline, the cause, what helped, what didn't, and follow-ups. Trimtab drafts it from the incident: the timeline from the audit log of its cases, actions and runs, the cause from its notes, the first follow-up from the resolution. Saving it makes the incident `reviewed`. The postmortem downloads as Markdown. A follow-up can be a policy change: admins propose it on the incident page with the same editor as on the Policy page, it is linked to the incident, and another person approves it.
+
 ## People and roles
 
 | Role | May |
@@ -243,6 +245,10 @@ All routes are under `/api`. Agents authenticate with `Authorization: Bearer <to
 | `POST` | `/actions/:id/undo` (`reason`) | approver | Undo one executed action |
 | `GET` | `/incidents?unresolved=` · `/incidents/:id` | auditor | Incidents, newest first; one with what it is about and its notes |
 | `POST` | `/incidents` · `/incidents/:id/notes` · `/contain` · `/resolve` | approver | Open (`title`, optional `summary`, `agentId`, `pauseAgent`, `caseIds`, `actionIds`, `runIds`), note (`text`), contain, resolve (`resolution`, `release`; lifting a halt needs an admin) |
+| `GET` | `/incidents/:id/postmortem/draft` | approver | A postmortem drafted from the incident and the audit log |
+| `POST` | `/incidents/:id/postmortem` | approver | Write the postmortem of a resolved incident (`summary`, `impact`, `timeline`, `cause`, `helped`, `hurt`, `followUps`); it becomes `reviewed` |
+| `GET` | `/incidents/:id/postmortem.md` | auditor | The postmortem as Markdown |
+| `POST` | `/incidents/:id/policy-changes` | admin | Propose a policy change as a follow-up of the incident (`source`, `summary`) |
 | `POST` | `/switches/halt` (`reason`) · `/switches/halt/release` | admin | Halt everything; lift the halt |
 | `POST` | `/switches/pipeline` (`reason`) · `/switches/pipeline/release` | approver | Pause and resume the pipeline |
 | `GET` · `POST` | `/users` | admin | List users; create one (`id`, `displayName`, `role`), its password returned once |

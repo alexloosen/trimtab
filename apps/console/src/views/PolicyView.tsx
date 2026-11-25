@@ -5,6 +5,7 @@ import { api } from '../api.ts';
 import { TierBadge } from '../components/badges.tsx';
 import { ErrorNote, PageHeader } from '../components/page.tsx';
 import { PolicyDiff } from '../components/PolicyDiff.tsx';
+import { ProposeChangeForm } from '../components/ProposeChangeForm.tsx';
 import { ActorName, Time } from '../components/values.tsx';
 import { useResource } from '../lib/resource.ts';
 import { can, useSession } from '../lib/session.ts';
@@ -387,7 +388,7 @@ function ProposeChange() {
     <section className="section">
       <h2>Change the policy</h2>
       {open ? (
-        <ProposeChangeForm onCancel={() => setOpen(false)} />
+        <ProposeChangeForm onCancel={() => setOpen(false)} propose={api.proposePolicyChange} />
       ) : (
         <>
           <p className="muted small">A change is a critical (T3) action: it waits in the inbox until another person approves it, then applies at once.</p>
@@ -397,72 +398,5 @@ function ProposeChange() {
         </>
       )}
     </section>
-  );
-}
-
-function ProposeChangeForm({ onCancel }: { onCancel: () => void }) {
-  const active = useResource('policy-active-source', async () => {
-    const [newest] = await api.policyVersions();
-    return newest ? api.policyVersion(newest.seq) : null;
-  });
-  const [source, setSource] = useState<string | null>(null);
-  const [summary, setSummary] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  if (active.error) return <ErrorNote error={active.error} />;
-  if (active.data === undefined) return <p className="muted">Loading…</p>;
-  if (active.data === null) return <p className="hint">No policy is active yet.</p>;
-  const base = active.data;
-  const text = source ?? base.source;
-
-  async function submit(event: React.FormEvent) {
-    event.preventDefault();
-    setBusy(true);
-    setError(null);
-    try {
-      const action = await api.proposePolicyChange(text, summary.trim());
-      window.location.hash = `#/cases/${action.caseId}`;
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-      setBusy(false);
-    }
-  }
-
-  return (
-    <form className="policy-change-form" onSubmit={submit}>
-      <label className="field">
-        What changes and why
-        <input id="policy-summary" value={summary} onChange={(event) => setSummary(event.target.value)} required maxLength={2000} disabled={busy} />
-      </label>
-      <label className="field">
-        <span>
-          New policy, based on version {base.seq} <code className="policy-version">{base.version}</code>
-        </span>
-        <textarea
-          id="policy-source"
-          className="code"
-          rows={18}
-          wrap="off"
-          spellCheck={false}
-          value={text}
-          onChange={(event) => setSource(event.target.value)}
-          disabled={busy}
-        />
-      </label>
-      <PolicyDiff before={base.source} after={text} label={`Compared with version ${base.seq}`} />
-      <div className="decision-buttons">
-        <button type="submit" className="button primary" disabled={busy || text === base.source || summary.trim() === ''}>
-          {busy ? 'Proposing…' : 'Propose'}
-        </button>
-        <button type="button" className="button" onClick={onCancel} disabled={busy}>
-          Cancel
-        </button>
-      </div>
-      {error && (
-        <p className="error-note" role="alert">
-          {error}
-        </p>
-      )}
-    </form>
   );
 }

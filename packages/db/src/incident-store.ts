@@ -12,7 +12,11 @@ import {
   type IncidentNote,
   type IncidentStatus,
   type IncidentSwitch,
+  type AuditEntry,
+  type Postmortem,
+  type PostmortemText,
 } from '@trimtab/core';
+import { toAuditEntry, type AuditRow } from './audit-store.ts';
 import { appendAudit } from './audit-store.ts';
 import { withTransaction, type Pool, type PoolClient } from './pool.ts';
 
@@ -146,7 +150,7 @@ export async function openIncident(pool: Pool, input: OpenIncidentInput): Promis
 /** Newest first; unresolved ones only if asked. */
 export async function listIncidents(pool: Pool, query: { unresolved?: boolean } = {}): Promise<Incident[]> {
   const result = await pool.query<IncidentRow>(
-    `SELECT * FROM incidents WHERE ($1::boolean IS NOT TRUE OR status <> 'resolved') ORDER BY created_at DESC, number DESC LIMIT 200`,
+    `SELECT * FROM incidents WHERE ($1::boolean IS NOT TRUE OR status IN ('open', 'contained')) ORDER BY created_at DESC, number DESC LIMIT 200`,
     [query.unresolved ?? false],
   );
   return result.rows.map(toIncident);
@@ -175,6 +179,7 @@ export async function getIncident(pool: Pool, id: string): Promise<IncidentDetai
     'SELECT * FROM incident_notes WHERE incident_id = $1 ORDER BY created_at, id',
     [id],
   );
+  const postmortem = await pool.query<PostmortemRow>('SELECT * FROM incident_postmortems WHERE incident_id = $1', [id]);
   return {
     ...toIncident(row),
     links: links.rows.map((link) => ({
@@ -189,7 +194,93 @@ export async function getIncident(pool: Pool, id: string): Promise<IncidentDetai
       text: note.text,
       createdAt: note.created_at.toISOString(),
     })),
+    postmortem: postmortem.rows[0] ? toPostmortem(postmortem.rows[0]) : null,
   };
+}
+
+interface PostmortemRow {
+  summary: string;
+  impact: string;
+  timeline: string;
+  cause: string;
+  helped: string;
+  hurt: string;
+  follow_ups: string;
+  written_by_type: ActorType;
+  written_by_id: string;
+  written_at: Date;
+}
+
+function toPostmortem(row: PostmortemRow): Postmortem {
+  return {
+    summary: row.summary,
+    impact: row.impact,
+    timeline: row.timeline,
+    cause: row.cause,
+    helped: row.helped,
+    hurt: row.hurt,
+    followUps: row.follow_ups,
+    writtenBy: { type: row.written_by_type, id: row.written_by_id },
+    writtenAt: row.written_at.toISOString(),
+  };
+}
+
+/**
+ * Records the postmortem of a resolved incident, which makes it reviewed: audited as
+ * `incident.reviewed` with a hash of the text, which stays here. Written once.
+ */
+export async function writePostmortem(pool: Pool, id: string, text: PostmortemText, by: Actor): Promise<void> {
+  await withTransaction(pool, async (client) => {
+    const row = await lockIncident(client, id);
+    const reference = incidentReference(Number(row.number));
+    if (row.status === 'reviewed') throw new ConflictError(`${reference} has its postmortem already`);
+    if (row.status !== 'resolved') throw new ConflictError(`${reference} is ${row.status}; resolve it before writing its postmortem`);
+    await client.query(
+      `INSERT INTO incident_postmortems (incident_id, summary, impact, timeline, cause, helped, hurt, follow_ups, written_by_type, written_by_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+      [id, text.summary, text.impact, text.timeline, text.cause, text.helped, text.hurt, text.followUps, by.type, by.id],
+    );
+    await client.query(`UPDATE incidents SET status = 'reviewed', updated_at = now() WHERE id = $1`, [id]);
+    await appendAudit(client, {
+      actor: by,
+      eventType: 'incident.reviewed',
+      subject: { type: 'incident', id },
+      payload: { postmortemSha256: sha256(JSON.stringify(text)) },
+    });
+  });
+}
+
+/** Adds what an incident is about after it was opened, e.g. a policy change it led to; audited as `incident.linked`. */
+export async function linkToIncident(pool: Pool, id: string, link: { type: IncidentLink['type']; id: string }, by: Actor): Promise<void> {
+  await withTransaction(pool, async (client) => {
+    await lockIncident(client, id);
+    const inserted = await client.query(
+      'INSERT INTO incident_links (incident_id, subject_type, subject_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING',
+      [id, link.type, link.id],
+    );
+    if (inserted.rowCount === 0) return;
+    await client.query('UPDATE incidents SET updated_at = now() WHERE id = $1', [id]);
+    await appendAudit(client, { actor: by, eventType: 'incident.linked', subject: { type: 'incident', id }, payload: { type: link.type, id: link.id } });
+  });
+}
+
+/**
+ * The audit log as it concerns an incident, oldest first: entries about the incident itself, its
+ * actions and runs, and everything on its cases. At most `limit` entries.
+ */
+export async function incidentAuditTrail(pool: Pool, id: string, limit = 200): Promise<AuditEntry[]> {
+  const result = await pool.query<AuditRow>(
+    `SELECT e.* FROM audit_entries e
+     WHERE (e.subject_type = 'incident' AND e.subject_id = $1::uuid::text)
+        OR EXISTS (SELECT 1 FROM incident_links l
+                   WHERE l.incident_id = $1::uuid
+                     AND ((l.subject_type = 'case' AND e.case_id = l.subject_id)
+                       OR (l.subject_type IN ('action', 'run') AND e.subject_type = l.subject_type AND e.subject_id = l.subject_id::text)))
+     ORDER BY e.seq
+     LIMIT $2`,
+    [id, limit],
+  );
+  return result.rows.map(toAuditEntry);
 }
 
 /** Adds a note, audited as `incident.noted` with a hash of its text. */

@@ -3,6 +3,7 @@ import { incidentReference } from '@trimtab/core/domain';
 import { useState, type FormEvent } from 'react';
 import { api } from '../api.ts';
 import { IncidentStatusBadge } from '../components/badges.tsx';
+import { PostmortemSection } from '../components/PostmortemSection.tsx';
 import { ErrorNote, PageHeader } from '../components/page.tsx';
 import { ActorName, Time } from '../components/values.tsx';
 import { useRefresh } from '../lib/refresh.ts';
@@ -84,7 +85,7 @@ function IncidentActions({ incident }: { incident: IncidentDetail }) {
           )}
         </div>
       </form>
-      {incident.status !== 'resolved' && (
+      {(incident.status === 'open' || incident.status === 'contained') && (
         <form
           className="card form-card"
           onSubmit={(event: FormEvent) => {
@@ -205,6 +206,8 @@ export function IncidentView({ id }: { id: string }) {
           <IncidentActions incident={data} />
         </section>
       )}
+
+      <PostmortemSection incident={data} />
     </>
   );
 }
