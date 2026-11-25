@@ -14,6 +14,7 @@ import { loadRoles } from './runner/roles.ts';
 import { seedDemo } from './demo.ts';
 import { checkedPolicy, createServices, FileAnchorSink, StoredPolicy, type AgentWithToken, type Services, type UserWithPassword } from './services/index.ts';
 import { configForTenant } from './tenant-config.ts';
+import { servicesForTenant } from './tenant-services.ts';
 
 const USAGE = `Usage: trimtab <command>
 
@@ -465,7 +466,7 @@ ${mail.text.trim()}
     // Before the first migration there is no tenant list to check against; the default tenant always exists.
     if (tenantId !== DEFAULT_TENANT_ID) await installation.tenant(tenantId);
     const pool = installation.pool(tenantId);
-    const services = createServices(pool, new StoredPolicy(pool), { anchors: new FileAnchorSink(anchorFileFor(config.anchorFile, tenantId)) });
+    const services = servicesForTenant(installation, tenantId, { anchors: new FileAnchorSink(anchorFileFor(config.anchorFile, tenantId)) });
     const options = { description: values.description, name: values.name, role: values.role, reason: values.reason };
     const tenantConfig = await configForTenant(tenantId, process.env);
     return await command({ services, pool, installation, config: tenantConfig, args: positionals.slice(2), options });

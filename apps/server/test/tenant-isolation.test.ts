@@ -10,6 +10,7 @@ import { loadConfig } from '../src/config.ts';
 import { CSRF_HEADER, sessionCookieOf, TENANT_HEADER } from '../src/routes/auth.ts';
 import { hashPassword, hashToken, newToken } from '../src/services/secrets.ts';
 import { createServices, StoredPolicy, type Services } from '../src/services/index.ts';
+import { servicesForTenant } from '../src/tenant-services.ts';
 import { TEST_PASSWORD, TEST_SETUP } from './helpers.ts';
 
 process.env.TRIMTAB_PASSWORD_HASH_COST = '14';
@@ -215,4 +216,13 @@ test('each tenant has its own audit chain, and both verify', async () => {
     assert.equal(res.statusCode, 200, res.body);
     assert.equal(res.json<{ ok: boolean }>().ok, true, id);
   }
+});
+
+test('services built for a tenant outside the server, as the CLI does, issue tokens that name it', async () => {
+  const { token } = await servicesForTenant(installation, 'acme').agents.register('cli-made', 'Registered like the CLI does', TEST_SETUP);
+  assert.match(token, /^tt_acme\./);
+  const res = await app.inject({ method: 'POST', url: '/api/cases', headers: { authorization: `Bearer ${token}` }, payload: { title: 'From the CLI agent', source: 'mail' } });
+  assert.equal(res.statusCode, 201, res.body);
+  const found = await installation.pool('acme').query("SELECT 1 FROM cases WHERE title = 'From the CLI agent'");
+  assert.equal(found.rowCount, 1, 'the case is in acme');
 });

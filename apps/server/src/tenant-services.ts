@@ -1,6 +1,6 @@
 import { DEFAULT_TENANT_ID, NotFoundError } from '@trimtab/core';
 import type { Installation, Pool } from '@trimtab/db';
-import type { Services } from './services/index.ts';
+import { createServices, StoredPolicy, type ServiceOptions, type Services } from './services/index.ts';
 
 /** Builds a tenant's services from its pool. */
 export type ServicesFactory = (tenantId: string, pool: Pool) => Services;
@@ -61,4 +61,13 @@ export class TenantServices {
   all(): Services[] {
     return [this.#default, ...this.#built.values()];
   }
+}
+
+/**
+ * A tenant's services outside the server, e.g. for the CLI: on the tenant's pool and policy, and
+ * knowing their tenant, so the tokens they issue name it (ADR 0022).
+ */
+export function servicesForTenant(installation: Installation, tenantId: string, options: Partial<ServiceOptions> = {}): Services {
+  const pool = installation.pool(tenantId);
+  return createServices(pool, new StoredPolicy(pool), { ...options, tenantId });
 }
