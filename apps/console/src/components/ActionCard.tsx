@@ -145,8 +145,8 @@ function DecisionForm({ action, onEdit }: { action: Action; onEdit: () => void }
       </label>
       <textarea
         id={`comment-${action.id}`}
-        placeholder="Comment for the audit log (optional)"
-        rows={2}
+        placeholder="Comment or answers to the agent's questions (optional). Recorded with your decision; a workflow that carries the action out receives it too."
+        rows={3}
         value={comment}
         onChange={(event) => setComment(event.target.value)}
         disabled={busy !== null}

@@ -68,7 +68,17 @@ export class N8nConnector implements Connector {
 
   async execute(action: Action, context: ExecutionContext): Promise<ConnectorResult> {
     const spec = this.#spec(action.type);
-    return this.#call(spec.webhook, { event: 'execute', actionId: action.id, type: action.type, target: action.target, payload: action.payload, case: this.#case(context) });
+    return this.#call(spec.webhook, {
+      event: 'execute',
+      actionId: action.id,
+      type: action.type,
+      target: action.target,
+      payload: action.payload,
+      // Who let it through and what they said: an approver's comment can answer what the agent
+      // asked, and the workflow can carry that answer along with the action.
+      decision: action.decision ? { by: `${action.decision.by.type}:${action.decision.by.id}`, comment: action.decision.comment } : null,
+      case: this.#case(context),
+    });
   }
 
   async compensate(original: Action, context: ExecutionContext): Promise<ConnectorResult> {

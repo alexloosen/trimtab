@@ -110,6 +110,14 @@ test('an approved action calls its workflow, signed and with the action id; the 
     [calls[0]?.body.event, calls[0]?.body.actionId, calls[0]?.body.target, calls[0]?.body.payload],
     ['execute', action.id, { ticket: 'CU-42' }, { list: 'Done' }],
   );
+  assert.deepEqual(calls[0]?.body.decision, { by: `${approver.type}:${approver.id}`, comment: null });
+});
+
+test("the approver's comment goes to the workflow, e.g. answers to the agent's open questions", async () => {
+  const action = await move();
+  await services.actions.decide(action.id, { approve: true, by: approver, comment: 'Yes, only for Servants.\nKeep the old speed.' });
+  await services.execution.drain();
+  assert.deepEqual(calls[0]?.body.decision, { by: `${approver.type}:${approver.id}`, comment: 'Yes, only for Servants.\nKeep the old speed.' });
 });
 
 test('when the workflow fails, the action fails with its answer', async () => {
