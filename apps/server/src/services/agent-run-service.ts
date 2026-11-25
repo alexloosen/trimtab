@@ -119,9 +119,10 @@ export class AgentRunService {
   readonly #inFlight = new Set<Promise<void>>();
   #stopping = false;
 
-  readonly #costBudgets: readonly CostBudget[];
+  readonly #costBudgets: () => Promise<readonly CostBudget[]>;
 
-  constructor(pool: Pool, options: RunnerOptions = DEFAULT_RUNNER_OPTIONS, costBudgets: readonly CostBudget[] = []) {
+  /** `costBudgets` reads the active policy's cost budgets, which can change while the server runs. */
+  constructor(pool: Pool, options: RunnerOptions = DEFAULT_RUNNER_OPTIONS, costBudgets: () => Promise<readonly CostBudget[]> = async () => []) {
     this.#pool = pool;
     this.#options = options;
     this.#costBudgets = costBudgets;
@@ -133,7 +134,7 @@ export class AgentRunService {
    */
   async #allowance(agentId: string): Promise<{ usd: number; limit: string; reason: string } | null> {
     let tightest: { usd: number; limit: string; reason: string } | null = null;
-    for (const budget of this.#costBudgets) {
+    for (const budget of await this.#costBudgets()) {
       const spent = budget.per === 'run' ? 0 : (await recentRunCost(this.#pool, agentId, PERIOD_MINUTES[budget.per])).usd;
       // In cents: what is left is money, not a floating-point remainder.
       const usd = Math.round((budget.usd - spent) * 100) / 100;

@@ -2,7 +2,7 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { CallToolRequestSchema, ListToolsRequestSchema, type CallToolResult, type Tool } from '@modelcontextprotocol/sdk/types.js';
 import { NotFoundError, ValidationError, type Action, type Agent, type AgentRun, type JsonObject } from '@trimtab/core';
 import type { ActionTypeSpec } from '@trimtab/connectors';
-import { evaluate, isGranted, matchesActionType } from '@trimtab/policy';
+import { evaluate, isGranted, matchesActionType, type Policy } from '@trimtab/policy';
 import { assertMayOpenCase, assertRunScope, type Services } from '../services/index.ts';
 
 export interface McpOptions {
@@ -24,16 +24,16 @@ export function toolNameFor(actionType: string): string {
 }
 
 /** " Only for branch agent/*." when the agent's capabilities restrict the target, else "". */
-function targetLimits(services: Services, agent: Agent, type: string): string {
-  const grants = services.actions.policy.agents?.[agent.id]?.may.filter((c) => matchesActionType(c.match, type)) ?? [];
+function targetLimits(policy: Policy, agent: Agent, type: string): string {
+  const grants = policy.agents?.[agent.id]?.may.filter((c) => matchesActionType(c.match, type)) ?? [];
   if (grants.length === 0 || grants.some((c) => Object.keys(c.target).length === 0)) return '';
   const options = grants.map((c) => Object.entries(c.target).map(([field, pattern]) => `${field} ${pattern}`).join(', '));
   return ` You may use it only for ${options.join(' or ')}.`;
 }
 
-function actionTool(spec: ActionTypeSpec, services: Services, agent: Agent): Tool {
+function actionTool(spec: ActionTypeSpec, services: Services, policy: Policy, agent: Agent): Tool {
   // Rated without the agent: capabilities are applied by offering only granted tools (see below).
-  const rating = evaluate(services.actions.policy, { type: spec.type, reversible: services.actions.reversible(spec.type) });
+  const rating = evaluate(policy, { type: spec.type, reversible: services.actions.reversible(spec.type) });
   const handling =
     rating.decision === 'allow'
       ? 'runs at once'
@@ -44,7 +44,7 @@ function actionTool(spec: ActionTypeSpec, services: Services, agent: Agent): Too
     name: toolNameFor(spec.type),
     description:
       `${spec.description} Proposes the action "${spec.type}" to Trimtab. ` +
-      `Policy: ${rating.tier}, ${handling} (${rating.reason}).${targetLimits(services, agent, spec.type)} ` +
+      `Policy: ${rating.tier}, ${handling} (${rating.reason}).${targetLimits(policy, agent, spec.type)} ` +
       'Every call is recorded in the audit log under your agent id.',
     inputSchema: {
       type: 'object',
@@ -206,12 +206,13 @@ function requireObject(args: Record<string, unknown>, name: string, optional = f
 
 /**
  * The MCP adapter (ADR 0005): one server per request, bound to the authenticated agent. Tools are
- * generated from the connector catalog; every call goes through the same services as the REST API.
+ * generated from the connector catalog and described under `policy`, the active policy when the
+ * request came in; every call goes through the same services as the REST API, which rate it again.
  */
-export function createMcpServer(services: Services, agent: Agent, run: AgentRun | null, options: McpOptions = DEFAULT_MCP_OPTIONS): Server {
+export function createMcpServer(services: Services, policy: Policy, agent: Agent, run: AgentRun | null, options: McpOptions = DEFAULT_MCP_OPTIONS): Server {
   const server = new Server({ name: 'trimtab', version: '0.1.0' }, { capabilities: { tools: {} } });
   // Only the action types the policy grants this agent become tools; the rest it never sees.
-  const granted = services.actions.catalog.specs().filter((spec) => isGranted(services.actions.policy, agent.id, spec.type));
+  const granted = services.actions.catalog.specs().filter((spec) => isGranted(policy, agent.id, spec.type));
   const specs = new Map(granted.map((spec) => [toolNameFor(spec.type), spec]));
 
   /** The case a tool call names, which a run token limits to the run's case. */
@@ -232,7 +233,7 @@ export function createMcpServer(services: Services, agent: Agent, run: AgentRun 
   }
 
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
-    tools: [...STATUS_TOOLS, ...[...specs.values()].map((spec) => actionTool(spec, services, agent))],
+    tools: [...STATUS_TOOLS, ...[...specs.values()].map((spec) => actionTool(spec, services, policy, agent))],
   }));
 
   server.setRequestHandler(CallToolRequestSchema, async (request): Promise<CallToolResult> => {

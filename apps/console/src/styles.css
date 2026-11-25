@@ -552,6 +552,48 @@ h4 {
   color: var(--muted);
 }
 
+.active-badge {
+  margin-left: 8px;
+}
+
+.version-changes {
+  margin-top: 6px;
+}
+
+.policy-diff {
+  margin-top: 12px;
+}
+
+.diff {
+  margin: 0;
+  padding: 8px 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  overflow-x: auto;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.diff span {
+  display: block;
+  padding: 0 12px;
+  white-space: pre;
+}
+
+.diff .diff-added {
+  background: color-mix(in srgb, var(--ok) 14%, transparent);
+}
+
+.diff .diff-removed {
+  background: color-mix(in srgb, var(--danger) 14%, transparent);
+}
+
+.diff .diff-folded {
+  color: var(--muted);
+  font-style: italic;
+}
+
 .reversibility {
   margin: -6px 0 0;
   font-size: 13px;

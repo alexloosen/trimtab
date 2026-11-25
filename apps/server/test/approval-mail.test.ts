@@ -7,7 +7,7 @@ import { ImapFlow } from 'imapflow';
 import { ImapMailWatcher } from '../src/mail/imap-watcher.ts';
 import { SmtpMailer, type Mailer, type SystemMail } from '../src/mail/mailer.ts';
 import { createServices, DEFAULT_NOTIFICATION_OPTIONS, ownWords, readDecision, type Services } from '../src/services/index.ts';
-import { apiClient, TEST_SETUP, useTestApp } from './helpers.ts';
+import { apiClient, TEST_SETUP, useTestApp, fixedPolicy } from './helpers.ts';
 
 const context = useTestApp();
 const api = apiClient(context);
@@ -37,7 +37,7 @@ let caseId: string;
 
 beforeEach(async () => {
   mailer = new CapturingMailer();
-  services = createServices(context.pool, context.policy, {
+  services = createServices(context.pool, fixedPolicy(context.policy), {
     notifications: { ...DEFAULT_NOTIFICATION_OPTIONS, mailer, onError: (e) => assert.fail(String(e)) },
   });
   await services.users.setContact('approver', { email: APPROVER_MAIL, notifyByEmail: true }, TEST_SETUP);
@@ -209,7 +209,7 @@ test('end to end over GreenMail: the notification is sent over SMTP, the reply a
   const smtp = new SmtpMailer({ host: '127.0.0.1', port: 3025, secure: false }, { address: TRIMTAB, name: 'Trimtab' });
   after(() => smtp.close());
   const sending = new CapturingMailer(smtp);
-  const live = createServices(context.pool, context.policy, {
+  const live = createServices(context.pool, fixedPolicy(context.policy), {
     notifications: { ...DEFAULT_NOTIFICATION_OPTIONS, mailer: sending, onError: (e) => assert.fail(String(e)) },
   });
   const imap = { host: '127.0.0.1', port: 3143, secure: false, user: 'support', password: 'support', mailbox: 'INBOX' };

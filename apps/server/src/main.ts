@@ -1,23 +1,26 @@
+import { readFile } from 'node:fs/promises';
 import { GithubApi, GitWorkspace } from '@trimtab/connectors';
+import { SERVER } from '@trimtab/core';
 import { createPool } from '@trimtab/db';
 import { buildApp } from './app.ts';
-import { loadConfig, loadPipeline, loadPolicy } from './config.ts';
+import { describePolicyFile, loadConfig, loadPipeline } from './config.ts';
 import { connectorsFrom } from './connectors.ts';
 import { SmtpMailer } from './mail/mailer.ts';
 import { ClaudeCodeLauncher } from './runner/claude-code-launcher.ts';
 import { loadRoles } from './runner/roles.ts';
-import { FileAnchorSink } from './services/index.ts';
+import { FileAnchorSink, PolicyService, StoredPolicy } from './services/index.ts';
 
 const config = loadConfig();
-const policy = await loadPolicy(config.policyFile);
 const pool = createPool(config.databaseUrl);
+// The file only seeds the first version; after that the database says which policy applies (ADR 0018).
+const policyFile = await new PolicyService(pool).fromFile(await readFile(config.policyFile, 'utf8'), config.policyFile, SERVER);
 const connectors = connectorsFrom(config);
 const roles = await loadRoles(config.rolesDir);
 const pipeline = config.pipelineFile ? await loadPipeline(config.pipelineFile, roles.keys()) : null;
 const mailer = config.smtp && config.mailFrom ? new SmtpMailer(config.smtp, config.mailFrom) : null;
 const app = buildApp({
   pool,
-  policy,
+  policy: new StoredPolicy(pool),
   catalog: connectors.catalog,
   mailer,
   publicUrl: config.publicUrl,
@@ -58,7 +61,9 @@ process.once('SIGTERM', () => void shutdown());
 if (!['127.0.0.1', 'localhost', '::1'].includes(config.host) && !config.secureCookies) {
   app.log.warn('Listening beyond localhost without TRIMTAB_SECURE_COOKIES=true: session cookies would travel unencrypted. Put the server behind HTTPS.');
 }
-app.log.info(`Policy ${policy.version}; audit anchors every ${config.anchorMinutes} min to ${config.anchorFile}`);
+if (policyFile.kind === 'differs') app.log.warn(describePolicyFile(policyFile, config.policyFile));
+else app.log.info(describePolicyFile(policyFile, config.policyFile));
+app.log.info(`Audit anchors every ${config.anchorMinutes} min to ${config.anchorFile}`);
 app.log.info(connectors.real.length > 0 ? `Carried out for real: ${connectors.real.join(', ')}; everything else is simulated` : 'All connectors are simulated (outbox)');
 app.log.info(mailer ? `Approvers with an email address are notified from ${config.mailFrom?.address}` : 'Notifications are off (no SMTP)');
 app.log.info(

@@ -3,7 +3,7 @@ import { beforeEach, test } from 'node:test';
 import type { Action, AuditEntry } from '@trimtab/core';
 import { seedDemo } from '../src/demo.ts';
 import { createServices } from '../src/services/index.ts';
-import { apiClient, useTestApp } from './helpers.ts';
+import { apiClient, useTestApp, fixedPolicy } from './helpers.ts';
 
 const context = useTestApp();
 const api = apiClient(context);
@@ -90,7 +90,7 @@ test('parallel proposals still form one unbroken chain', async () => {
 
 test('the demo seed fits the shipped policy, fills the inbox and keeps the chain intact', async () => {
   // The real default policy, capabilities included: every demo agent must be allowed its demo actions.
-  const services = createServices(context.pool, context.defaultPolicy);
+  const services = createServices(context.pool, fixedPolicy(context.defaultPolicy));
   const first = await seedDemo(services);
   // Six demo agents, one per role, but clarifier already exists (beforeEach), so the seed adds five.
   assert.deepEqual(first, { agents: 5, cases: 3, actions: 10, queued: 4 });

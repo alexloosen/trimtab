@@ -11,7 +11,7 @@ import { resetDemo } from '../src/demo-reset.ts';
 import { PullRequestWatcher } from '../src/github/pull-request-watcher.ts';
 import { createServices, type Services } from '../src/services/index.ts';
 import { FAKE_GITHUB_TOKEN, FakeGithub } from './fake-github.ts';
-import { apiClient, useTestApp } from './helpers.ts';
+import { apiClient, useTestApp, fixedPolicy } from './helpers.ts';
 
 const context = useTestApp();
 const api = apiClient(context);
@@ -76,7 +76,7 @@ beforeEach(async () => {
     apiUrl: github.url,
     gitUrl: remoteRoot.replaceAll('\\', '/'),
   });
-  services = createServices(context.pool, context.policy, { catalog: defaultCatalog([connector]) });
+  services = createServices(context.pool, fixedPolicy(context.policy), { catalog: defaultCatalog([connector]) });
   watcher = new PullRequestWatcher(new GithubApi({ token: FAKE_GITHUB_TOKEN, baseUrl: github.url }), services.pullRequests, {
     pollMs: 60_000,
     onError: (error) => assert.fail(String(error)),
@@ -246,7 +246,7 @@ test('resetting the working copy drops agent branches and leftover worktrees, an
 test('the demo reset refuses databases that are not demo databases', async () => {
   const config = { ...loadConfig({}), databaseUrl: 'postgres://trimtab:trimtab@localhost:5432/trimtab' };
   await assert.rejects(
-    resetDemo({ config, policy: context.policy, by: { type: 'system', id: 'cli' }, resetMain: false, log: () => undefined }),
+    resetDemo({ config, by: { type: 'system', id: 'cli' }, resetMain: false, log: () => undefined }),
     /only works on a database whose name ends in _demo/,
   );
 });

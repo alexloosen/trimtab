@@ -6,7 +6,7 @@ import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import type { Action } from '@trimtab/core';
 import { parsePolicy } from '@trimtab/policy';
 import { createServices } from '../src/services/index.ts';
-import { apiClient, useTestApp } from './helpers.ts';
+import { apiClient, useTestApp, fixedPolicy } from './helpers.ts';
 
 const context = useTestApp();
 const api = apiClient(context);
@@ -78,7 +78,7 @@ agents:
     may:
       - git.push: { branch: "agent/*" }
 `);
-  const services = createServices(context.pool, policy);
+  const services = createServices(context.pool, fixedPolicy(policy));
   await api.registerAgent('implementer');
   const push = await services.actions.propose({
     caseId,

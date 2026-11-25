@@ -8,7 +8,7 @@ import type { AuditEntry, CasePipeline, CaseSummary } from '@trimtab/core';
 import type { IncomingMessage } from '@trimtab/db';
 import { parsePipeline, type Pipeline } from '@trimtab/pipeline';
 import { createServices, DEFAULT_RUNNER_OPTIONS, pipelineEventOf, type Services } from '../src/services/index.ts';
-import { apiClient, useTestApp } from './helpers.ts';
+import { apiClient, useTestApp, fixedPolicy } from './helpers.ts';
 import { gate, ScriptedLauncher, testRole } from './scripted-launcher.ts';
 
 const context = useTestApp();
@@ -22,7 +22,7 @@ let launcher: ScriptedLauncher;
 let services: Services;
 
 function engine(pipeline: Pipeline = SHIPPED): Services {
-  return createServices(context.pool, context.policy, {
+  return createServices(context.pool, fixedPolicy(context.policy), {
     runner: {
       ...DEFAULT_RUNNER_OPTIONS,
       launcher,

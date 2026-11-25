@@ -29,7 +29,7 @@ Target architecture. What exists today is listed in the [roadmap](roadmap.md).
 ## Building blocks
 
 - **Action gateway:** the only place where anything has an external effect. Agents get their tools as an **MCP server** from Trimtab and nothing else. Every tool call becomes an action that the policy engine decides on. That makes the governance work for any agent that speaks MCP: Claude Code, the Agent SDK and third-party agents.
-- **Policy engine:** checks capabilities, budgets and risk tier and returns `allow`, `queue` or `deny` with a reason. Policies live as YAML in the repository and are versioned and reviewed like code.
+- **Policy engine:** checks capabilities, budgets and risk tier and returns `allow`, `queue` or `deny` with a reason. Policies are written in YAML; the active version and its history live in the database ([ADR 0018](decisions/0018-policy-versions-in-the-database.md)), seeded from the file in the repository, and services read the active version whenever they decide.
 - **Connectors:** each wraps one system, with execution and compensation. The n8n connector is the glue for everything that has no dedicated connector yet, which also lets an existing agent pipeline be put under Trimtab's governance.
 - **Pipeline engine:** state machines in the database that react to events (new mail, approval granted, PR merged). Every step is idempotent and can be retried.
 - **Agent runner:** starts agent runs in isolation, in their own worktrees or containers. It meters tokens and cost against the budget and attaches every run to the case as an artifact.

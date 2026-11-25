@@ -4,7 +4,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import type { Action, OutboxEntry } from '@trimtab/core';
-import { apiClient, TEST_SETUP, useTestApp } from './helpers.ts';
+import { apiClient, TEST_SETUP, useTestApp, fixedPolicy } from './helpers.ts';
 
 const context = useTestApp();
 const api = apiClient(context);
@@ -92,7 +92,7 @@ test('an agent opens a case, sends a mail that waits for approval, and sees it e
 
 test('actions the policy allows report their result in the same call when the executor is quick', async () => {
   const { buildApp } = await import('../src/app.ts');
-  const app = buildApp({ pool: context.pool, policy: context.policy, runBackgroundJobs: true, mcp: { executionWaitMs: 5000 } });
+  const app = buildApp({ pool: context.pool, policy: fixedPolicy(context.policy), runBackgroundJobs: true, mcp: { executionWaitMs: 5000 } });
   const address = await app.listen({ host: '127.0.0.1', port: 0 });
   try {
     const client = new Client({ name: 'trimtab-test', version: '1.0.0' });

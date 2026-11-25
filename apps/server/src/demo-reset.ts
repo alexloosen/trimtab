@@ -1,19 +1,17 @@
 import { existsSync } from 'node:fs';
-import { rename } from 'node:fs/promises';
+import { readFile, rename } from 'node:fs/promises';
 import { GithubApi, GitWorkspace } from '@trimtab/connectors';
 import type { Actor } from '@trimtab/core';
 import { createPool, ensureDatabase, migrate, wipeDatabase } from '@trimtab/db';
-import type { Policy } from '@trimtab/policy';
-import type { Config } from './config.ts';
+import { describePolicyFile, type Config } from './config.ts';
 import { DEMO_AGENTS } from './demo.ts';
-import { createServices } from './services/index.ts';
+import { createServices, StoredPolicy } from './services/index.ts';
 
 /** The tag in the demo repository that `--main` resets the default branch to. */
 export const DEMO_START_TAG = 'demo-start';
 
 export interface DemoResetOptions {
   config: Config;
-  policy: Policy;
   /** Who the audit log records for the setup. */
   by: Actor;
   /** Also force the demo repository's default branch back to the `demo-start` tag. */
@@ -26,7 +24,7 @@ export interface DemoResetOptions {
  * pipeline's agents and one admin, and a demo repository without agent branches or their pull
  * requests. Only works on a database whose name ends in `_demo`. Returns the admin's password.
  */
-export async function resetDemo({ config, policy, by, resetMain, log }: DemoResetOptions): Promise<{ adminPassword: string }> {
+export async function resetDemo({ config, by, resetMain, log }: DemoResetOptions): Promise<{ adminPassword: string }> {
   if (!new URL(config.databaseUrl).pathname.endsWith('_demo')) {
     throw new Error('The demo reset only works on a database whose name ends in _demo; set DATABASE_URL accordingly (see docs/demo.md)');
   }
@@ -37,7 +35,9 @@ export async function resetDemo({ config, policy, by, resetMain, log }: DemoRese
   try {
     await wipeDatabase(pool, '_demo');
     await migrate(pool);
-    const services = createServices(pool, policy);
+    const services = createServices(pool, new StoredPolicy(pool));
+    const policy = await services.policyVersions.fromFile(await readFile(config.policyFile, 'utf8'), config.policyFile, by);
+    log(describePolicyFile(policy, config.policyFile));
     for (const [id, description] of Object.entries(DEMO_AGENTS)) await services.agents.register(id, description, by);
     // Agents started by Trimtab work with per-run tokens; the registered tokens are not needed.
     log(`Database reset; registered the agents ${Object.keys(DEMO_AGENTS).join(', ')}.`);

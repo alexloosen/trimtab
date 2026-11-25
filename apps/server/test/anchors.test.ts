@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { after, beforeEach, test } from 'node:test';
 import { GENESIS_HASH, sealEntry, type AuditAnchor, type ChainStatus } from '@trimtab/core';
 import { createServices, FileAnchorSink, MemoryAnchorSink, type Services } from '../src/services/index.ts';
-import { apiClient, useTestApp } from './helpers.ts';
+import { apiClient, useTestApp, fixedPolicy } from './helpers.ts';
 
 const context = useTestApp();
 const api = apiClient(context);
@@ -14,7 +14,7 @@ let services: Services;
 
 beforeEach(async () => {
   anchors = new MemoryAnchorSink();
-  services = createServices(context.pool, context.policy, { anchors });
+  services = createServices(context.pool, fixedPolicy(context.policy), { anchors });
   const token = await api.registerAgent('clarifier');
   const opened = await api.openCase();
   await api.propose(token, opened.id);
@@ -115,7 +115,7 @@ test('the file sink appends one JSON line per anchor and refuses a damaged file'
   const sink = new FileAnchorSink(join(dir, 'nested', 'anchors.jsonl'));
   assert.deepEqual(await sink.readAll(), [], 'a missing file means no anchors');
 
-  const withFile = createServices(context.pool, context.policy, { anchors: sink });
+  const withFile = createServices(context.pool, fixedPolicy(context.policy), { anchors: sink });
   const anchor = (await withFile.audit.anchorNow())!;
   const lines = (await readFile(sink.location, 'utf8')).trim().split('\n');
   assert.deepEqual(lines.map((line) => JSON.parse(line) as AuditAnchor), [anchor]);

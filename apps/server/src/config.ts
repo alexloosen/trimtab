@@ -4,6 +4,7 @@ import { parsePipeline, unknownRoles, type Pipeline } from '@trimtab/pipeline';
 import { parsePolicy, type Policy } from '@trimtab/policy';
 import type { GithubConnectorSettings, SmtpSettings } from '@trimtab/connectors';
 import type { ImapSettings } from './mail/imap-watcher.ts';
+import type { PolicyFileStatus } from './services/policy-service.ts';
 
 const REPO_ROOT = fileURLToPath(new URL('../../../', import.meta.url));
 
@@ -166,6 +167,17 @@ function outgoingMail(env: NodeJS.ProcessEnv): Pick<Config, 'smtp' | 'simulateMa
 
 export async function loadPolicy(file: string): Promise<Policy> {
   return parsePolicy(await readFile(file, 'utf8'));
+}
+
+/** How the policy file relates to the active policy, in one sentence for the log (ADR 0018). */
+export function describePolicyFile(status: PolicyFileStatus, file: string): string {
+  const active = `${status.version.version} (version ${status.version.seq})`;
+  if (status.kind === 'activated') return `Activated the policy in ${file} as the first policy: ${active}.`;
+  if (status.kind === 'current') return `Policy ${active}, the same as ${file}.`;
+  return (
+    `Policy ${active} is active; ${file} differs (${status.fileVersion}) and is not applied. ` +
+    'The database decides which policy applies; to activate the file, run trimtab policy activate.'
+  );
 }
 
 /** Loads a pipeline and checks that every agent it starts has a role definition. */

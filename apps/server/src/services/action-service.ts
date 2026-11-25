@@ -10,7 +10,8 @@ import {
   type Pool,
   type ProposeActionInput,
 } from '@trimtab/db';
-import { evaluate, matchesActionType, type Policy } from '@trimtab/policy';
+import { evaluate, matchesActionType } from '@trimtab/policy';
+import type { PolicySource } from './policy-source.ts';
 
 export type ProposeActionCommand = ProposeActionInput;
 
@@ -48,19 +49,15 @@ export interface DecideActionCommand {
  */
 export class ActionService {
   readonly #pool: Pool;
-  readonly #policy: Policy;
+  readonly #policy: PolicySource;
   readonly #catalog: ConnectorCatalog;
   readonly #events: ActionEvents;
 
-  constructor(pool: Pool, policy: Policy, catalog: ConnectorCatalog, events: ActionEvents = {}) {
+  constructor(pool: Pool, policy: PolicySource, catalog: ConnectorCatalog, events: ActionEvents = {}) {
     this.#pool = pool;
     this.#policy = policy;
     this.#catalog = catalog;
     this.#events = events;
-  }
-
-  get policy(): Policy {
-    return this.#policy;
   }
 
   get catalog(): ConnectorCatalog {
@@ -84,11 +81,16 @@ export class ActionService {
    */
   async propose(command: ProposeActionCommand): Promise<Action> {
     this.#catalog.validate(command);
-    const repeats = this.#policy.breakers.flatMap((breaker) =>
-      breaker.when === 'repeat' && matchesActionType(breaker.match, command.type) ? [breaker] : [],
-    );
     const proposal = { ...command, reversible: this.reversible(command.type) };
-    const { action, tripped } = await proposeAction(this.#pool, command, (usage) => evaluate(this.#policy, proposal, usage), repeats);
+    const { action, tripped } = await proposeAction(this.#pool, command, async (client) => {
+      const policy = await this.#policy.forDecision(client);
+      return {
+        rate: (usage) => evaluate(policy, proposal, usage),
+        repeatBreakers: policy.breakers.flatMap((breaker) =>
+          breaker.when === 'repeat' && matchesActionType(breaker.match, command.type) ? [breaker] : [],
+        ),
+      };
+    });
     if (action.status === 'approved') this.#events.approved?.(action);
     if (action.status === 'queued') this.#events.queued?.(action);
     if (tripped) await this.#events.repeatTripped?.(tripped.name, action);
@@ -109,7 +111,7 @@ export class ActionService {
       throw new ValidationError('The amendment changes nothing');
     }
     this.#catalog.validate({ type: action.type, target, payload });
-    const evaluation = evaluate(this.#policy, { type: action.type, agentId: action.agentId, target, reversible: this.reversible(action.type) });
+    const evaluation = evaluate(await this.#policy.current(), { type: action.type, agentId: action.agentId, target, reversible: this.reversible(action.type) });
     if (evaluation.decision === 'deny') throw new PermissionError(`The policy would refuse the amended action: ${evaluation.reason}`);
     const comment = command.comment?.trim() || null;
     return amendAction(this.#pool, id, { target, payload, evaluation, by: command.by, comment });

@@ -4,7 +4,6 @@ import fastifyStatic from '@fastify/static';
 import type { ConnectorCatalog, GithubApi } from '@trimtab/connectors';
 import type { Pool } from '@trimtab/db';
 import type { Pipeline } from '@trimtab/pipeline';
-import type { Policy } from '@trimtab/policy';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { actionRoutes } from './routes/action-routes.ts';
 import { agentRoutes } from './routes/agent-routes.ts';
@@ -36,12 +35,14 @@ import {
   DEFAULT_RUNNER_OPTIONS,
   type RunnerOptions,
   type AnchorSink,
+  type PolicySource,
 } from './services/index.ts';
 import type { Mailer } from './mail/mailer.ts';
 
 export interface AppOptions {
   pool: Pool;
-  policy: Policy;
+  /** Where the policy comes from: in production the database (StoredPolicy, ADR 0018). */
+  policy: PolicySource;
   /** The connectors that carry out actions; everything simulated by default. */
   catalog?: ConnectorCatalog;
   /**

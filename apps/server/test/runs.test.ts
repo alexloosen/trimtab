@@ -12,7 +12,7 @@ import type { LaunchSpec } from '../src/runner/agent-launcher.ts';
 import { agentEnvironment, ClaudeCodeLauncher, claudeArguments } from '../src/runner/claude-code-launcher.ts';
 import { loadRoles, parseRole } from '../src/runner/roles.ts';
 import { createServices, DEFAULT_RUNNER_OPTIONS, type RunnerOptions } from '../src/services/index.ts';
-import { apiClient, TEST_SETUP, useTestApp } from './helpers.ts';
+import { apiClient, TEST_SETUP, useTestApp, fixedPolicy } from './helpers.ts';
 import { gate, testRole as role, ScriptedLauncher, untilStopped } from './scripted-launcher.ts';
 
 const runsDir = mkdtempSync(join(tmpdir(), 'trimtab-runs-'));
@@ -175,7 +175,7 @@ test('a run past its time limit is stopped and recorded as timed out', async () 
     await untilStopped(spec.signal);
     return { ok: false };
   };
-  const services = createServices(context.pool, context.policy, { runner: { ...RUNNER, launcher: slow, timeoutMinutes: 0.002 } });
+  const services = createServices(context.pool, fixedPolicy(context.policy), { runner: { ...RUNNER, launcher: slow, timeoutMinutes: 0.002 } });
   const run = await services.runs.start({ caseId, agentId: 'clarifier', task: 'Wait.', by: TEST_SETUP });
   await services.runs.settled();
   const ended = await services.runs.get(run.id);
@@ -185,7 +185,7 @@ test('a run past its time limit is stopped and recorded as timed out', async () 
 test('runs left running by a stopped server are interrupted when it starts again', async () => {
   const run = await createRun(context.pool, { caseId, agentId: 'clarifier', task: 'Orphan.', workspace: null, startedBy: TEST_SETUP });
   await claimNextQueuedRun(context.pool, { hash: 'x'.repeat(64), expiresAt: new Date(Date.now() + 60_000) });
-  const services = createServices(context.pool, context.policy, { runner: RUNNER });
+  const services = createServices(context.pool, fixedPolicy(context.policy), { runner: RUNNER });
   await services.runs.resume();
   assert.equal((await services.runs.get(run.id)).status, 'interrupted');
 });
@@ -195,7 +195,7 @@ test('runs need a known role, an active agent and a runner', async () => {
   assert.deepEqual([unknown.statusCode, unknown.json().error], [400, 'There is no role poet; roles: clarifier']);
   await context.services.switches.pauseAgent('clarifier', 'Test.', TEST_SETUP);
   assert.equal((await startRun()).statusCode, 403);
-  const off = createServices(context.pool, context.policy);
+  const off = createServices(context.pool, fixedPolicy(context.policy));
   await assert.rejects(off.runs.start({ caseId, agentId: 'clarifier', task: 'x', by: TEST_SETUP }), /Agent runs are off/);
   assert.equal((await api.inject({ method: 'GET', url: '/api/runner' }, 'auditor')).json().enabled, true);
 });
@@ -231,7 +231,7 @@ test("roles that write code work in a worktree on the case's branch, and their c
       return { result: execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: spec.workDir, encoding: 'utf8' }).trim() };
     };
     await api.registerAgent('implementer');
-    const services = createServices(context.pool, context.policy, {
+    const services = createServices(context.pool, fixedPolicy(context.policy), {
       runner: {
         ...RUNNER,
         launcher: coder,

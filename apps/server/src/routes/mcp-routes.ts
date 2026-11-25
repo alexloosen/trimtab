@@ -19,7 +19,7 @@ export const mcpRoutes: FastifyPluginAsync<McpRoutesOptions> = async (app, { ser
 
   app.post('/mcp', { onRequest: requireAgent() }, async (request, reply) => {
     const { agent, run } = agentCallerOf(request);
-    const server = createMcpServer(services, agent, run, mcp);
+    const server = createMcpServer(services, await services.policy.current(), agent, run, mcp);
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     reply.hijack();
     reply.raw.on('close', () => {

@@ -21,6 +21,7 @@ One short record per decision a newcomer would otherwise question. Records are n
 | [0015](0015-circuit-breakers-and-incidents.md) | Circuit breakers open incidents | Accepted |
 | [0016](0016-hard-budgets.md) | Hard budgets for actions and model cost | Accepted |
 | [0017](0017-compensations-and-rollback.md) | Compensations come from connectors; rollback per case | Accepted |
+| [0018](0018-policy-versions-in-the-database.md) | Policy versions in the database; the file seeds the first | Accepted |
 
 ## Template
 

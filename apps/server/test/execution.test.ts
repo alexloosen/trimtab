@@ -3,7 +3,7 @@ import { beforeEach, test } from 'node:test';
 import type { Action, OutboxEntry } from '@trimtab/core';
 import { ConnectorCatalog, OutboxConnector, type ActionTypeSpec, type Connector } from '@trimtab/connectors';
 import { createServices } from '../src/services/index.ts';
-import { apiClient, useTestApp } from './helpers.ts';
+import { apiClient, useTestApp, fixedPolicy } from './helpers.ts';
 
 const context = useTestApp();
 const api = apiClient(context);
@@ -75,7 +75,7 @@ test('a connector failure marks the action failed with the reason', async () => 
       throw new Error('SMTP server unreachable');
     },
   };
-  const services = createServices(context.pool, context.policy, { catalog: new ConnectorCatalog([failing]) });
+  const services = createServices(context.pool, fixedPolicy(context.policy), { catalog: new ConnectorCatalog([failing]) });
   const opened = await api.openCase();
   const action = await api.propose(token, opened.id);
   await api.inject({ method: 'POST', url: `/api/actions/${action.id}/approve`, payload: {} }, 'approver');
@@ -118,7 +118,7 @@ test('an execution in progress is not picked up a second time', async () => {
 test('parallel executors never execute the same action twice', async () => {
   const opened = await api.openCase();
   for (let i = 0; i < 10; i += 1) await api.propose(token, opened.id, { type: 'ticket.create', payload: { title: `Ticket ${i}` } });
-  const second = createServices(context.pool, context.policy);
+  const second = createServices(context.pool, fixedPolicy(context.policy));
   const [a, b] = await Promise.all([context.services.execution.drain(), second.execution.drain()]);
   assert.equal(a + b, 10);
   const outbox = (await api.inject({ method: 'GET', url: '/api/outbox' }, 'auditor')).json<OutboxEntry[]>();

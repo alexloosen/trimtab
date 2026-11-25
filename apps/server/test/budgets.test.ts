@@ -8,7 +8,7 @@ import { claimNextQueuedRun, createRun, finishRun, type IncomingMessage } from '
 import { parsePipeline } from '@trimtab/pipeline';
 import type { Policy } from '@trimtab/policy';
 import { createServices, DEFAULT_RUNNER_OPTIONS } from '../src/services/index.ts';
-import { apiClient, TEST_SETUP, useTestApp } from './helpers.ts';
+import { apiClient, TEST_SETUP, useTestApp, fixedPolicy } from './helpers.ts';
 import { ScriptedLauncher, testRole } from './scripted-launcher.ts';
 
 const context = useTestApp();
@@ -28,7 +28,7 @@ test('proposals at the same moment cannot outrun an action budget together', asy
     ...context.policy,
     budgets: [{ match: 'ticket.create', max: 2, per: 'hour', onExceed: 'deny', reason: 'Two tickets an hour are plenty.' }],
   };
-  const services = createServices(context.pool, policy);
+  const services = createServices(context.pool, fixedPolicy(policy));
   const proposals = Array.from({ length: 6 }, (_, i) =>
     services.actions.propose({
       ...api.actionBody(caseId, { type: 'ticket.create', payload: { title: `Ticket ${i}` } }),
@@ -50,7 +50,7 @@ test("cost budgets limit each run and the agent's spending per period, and refus
       { usd: 0.5, per: 'run', reason: 'Half a dollar a run.' },
     ],
   };
-  const services = createServices(context.pool, policy, {
+  const services = createServices(context.pool, fixedPolicy(policy), {
     runner: {
       ...DEFAULT_RUNNER_OPTIONS,
       launcher,
@@ -85,7 +85,7 @@ test('a pipeline that spent its daily budget pauses itself and opens an incident
     'maxUsdPerDay: 20',
     'maxUsdPerDay: 1',
   );
-  const services = createServices(context.pool, context.policy, {
+  const services = createServices(context.pool, fixedPolicy(context.policy), {
     runner: {
       ...DEFAULT_RUNNER_OPTIONS,
       launcher,

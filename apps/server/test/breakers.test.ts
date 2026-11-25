@@ -6,7 +6,7 @@ import type { Action, Actor, IncidentDetail } from '@trimtab/core';
 import { claimNextQueuedRun, createRun, finishRun } from '@trimtab/db';
 import type { Policy } from '@trimtab/policy';
 import { createServices, type Services } from '../src/services/index.ts';
-import { apiClient, TEST_SETUP, useTestApp } from './helpers.ts';
+import { apiClient, TEST_SETUP, useTestApp, fixedPolicy } from './helpers.ts';
 
 const context = useTestApp();
 const api = apiClient(context);
@@ -31,7 +31,7 @@ let caseId: string;
 beforeEach(async () => {
   // The shipped breakers, as an operator would run them.
   policy = { ...context.defaultPolicy, agents: null };
-  services = createServices(context.pool, policy, { catalog: defaultCatalog([brokenTickets]) });
+  services = createServices(context.pool, fixedPolicy(policy), { catalog: defaultCatalog([brokenTickets]) });
   await services.breakers.runOnce(); // the breakers start at the end of the log
   await api.registerAgent('clarifier');
   caseId = (await api.openCase()).id;
@@ -120,10 +120,13 @@ test('runs costing more than the limit within the window trip the cost breaker, 
     await claimNextQueuedRun(context.pool, { hash: `${run.id}`.padEnd(64, '0'), expiresAt: new Date(Date.now() + 60_000) });
     await finishRun(context.pool, run.id, { status: 'succeeded', costUsd: usd });
   };
-  services = createServices(context.pool, {
-    ...policy,
-    breakers: [{ name: 'cost-spike', when: 'cost', usd: 5, minutes: 60, pause: 'pipeline', reason: 'Too expensive.' }],
-  });
+  services = createServices(
+    context.pool,
+    fixedPolicy({
+      ...policy,
+      breakers: [{ name: 'cost-spike', when: 'cost', usd: 5, minutes: 60, pause: 'pipeline', reason: 'Too expensive.' }],
+    }),
+  );
   await services.breakers.runOnce();
   await costly(3)();
   await services.breakers.runOnce();
@@ -137,7 +140,7 @@ test('runs costing more than the limit within the window trip the cost breaker, 
 });
 
 test('what happened before the breakers started is not judged', async () => {
-  const fresh = createServices(context.pool, policy, { catalog: defaultCatalog([brokenTickets]) });
+  const fresh = createServices(context.pool, fixedPolicy(policy), { catalog: defaultCatalog([brokenTickets]) });
   for (const title of ['A', 'B', 'C']) await propose({ type: 'ticket.create', payload: { title } });
   await services.execution.drain();
   // A new reader of the log (as after adding breakers to a running system) starts at its end.

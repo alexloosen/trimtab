@@ -1,5 +1,7 @@
 import type { JsonObject } from './canonical-json.ts';
 
+export * from './line-diff.ts';
+
 /** T0 read · T1 internal and reversible · T2 visible outside or hard to undo · T3 critical. See docs/concepts.md. */
 export const RISK_TIERS = ['T0', 'T1', 'T2', 'T3'] as const;
 export type RiskTier = (typeof RISK_TIERS)[number];
@@ -420,3 +422,23 @@ export const isAgentId = isActorId;
 
 /** The actor recorded for decisions the policy engine makes on its own. */
 export const POLICY_ENGINE: Actor = { type: 'system', id: 'policy-engine' };
+
+/** The actor recorded for what the server does on its own at startup, such as activating the first policy. */
+export const SERVER: Actor = { type: 'system', id: 'server' };
+
+/** A version of the policy as it was activated (ADR 0018). The newest one is the active policy. */
+export interface PolicyVersion {
+  /** Activation order; the highest is active. */
+  seq: number;
+  policyId: string;
+  /** `<id>@<hash>`, as recorded with every decision made under it. */
+  version: string;
+  reason: string;
+  activatedBy: Actor;
+  activatedAt: string;
+}
+
+export interface PolicyVersionWithSource extends PolicyVersion {
+  /** The YAML as it was activated. */
+  source: string;
+}

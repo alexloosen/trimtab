@@ -1,6 +1,5 @@
 import { defaultCatalog, type ConnectorCatalog } from '@trimtab/connectors';
 import type { Pool } from '@trimtab/db';
-import type { Policy } from '@trimtab/policy';
 import { ActionService } from './action-service.ts';
 import { AgentRunService, DEFAULT_RUNNER_OPTIONS, type RunnerOptions } from './agent-run-service.ts';
 import { AgentService } from './agent-service.ts';
@@ -14,6 +13,8 @@ import { DEFAULT_EXECUTION_OPTIONS, ExecutionService, type ExecutionOptions } fr
 import { MessageService } from './message-service.ts';
 import { DEFAULT_PIPELINE_OPTIONS, PipelineService, type PipelineOptions } from './pipeline-service.ts';
 import { IncidentService } from './incident-service.ts';
+import { PolicyService } from './policy-service.ts';
+import type { PolicySource } from './policy-source.ts';
 import { PullRequestService } from './pull-request-service.ts';
 import { SwitchService } from './switch-service.ts';
 import { UndoService } from './undo-service.ts';
@@ -34,6 +35,8 @@ export * from './message-service.ts';
 export * from './pipeline-service.ts';
 export * from './pipeline-events.ts';
 export * from './incident-service.ts';
+export * from './policy-service.ts';
+export * from './policy-source.ts';
 export * from './pull-request-service.ts';
 export * from './switch-service.ts';
 export * from './undo-service.ts';
@@ -55,6 +58,10 @@ export interface Services {
   messages: MessageService;
   pullRequests: PullRequestService;
   actions: ActionService;
+  /** The policy that rates actions now. */
+  policy: PolicySource;
+  /** The policy's versions: history and activation. */
+  policyVersions: PolicyService;
   approvals: ApprovalMailService;
   execution: ExecutionService;
   audit: AuditService;
@@ -87,7 +94,8 @@ export const DEFAULT_NOTIFICATION_OPTIONS: ServiceOptions['notifications'] = {
 
 export const DEFAULT_AUTH_OPTIONS: AuthOptions = { sessionHours: 12 };
 
-export function createServices(pool: Pool, policy: Policy, options: Partial<ServiceOptions> = {}): Services {
+/** `policy` is where every service reads the policy: in production the one stored in the database (StoredPolicy). */
+export function createServices(pool: Pool, policy: PolicySource, options: Partial<ServiceOptions> = {}): Services {
   const catalog = options.catalog ?? defaultCatalog();
   const execution = new ExecutionService(pool, catalog, options.execution ?? DEFAULT_EXECUTION_OPTIONS);
   const { mailer, ...notificationOptions } = options.notifications ?? DEFAULT_NOTIFICATION_OPTIONS;
@@ -100,7 +108,7 @@ export function createServices(pool: Pool, policy: Policy, options: Partial<Serv
     repeatTripped: (breaker, action) => breakers.repeatTripped(breaker, action),
   });
   const approvals = new ApprovalMailService(pool, actions, mailer, notificationOptions);
-  const runs = new AgentRunService(pool, options.runner ?? DEFAULT_RUNNER_OPTIONS, policy.costBudgets);
+  const runs = new AgentRunService(pool, options.runner ?? DEFAULT_RUNNER_OPTIONS, async () => (await policy.current()).costBudgets);
   const switches = new SwitchService(pool, runs);
   const agents = new AgentService(pool);
   const breakers = new BreakerService(pool, policy, switches, options.breakers ?? DEFAULT_BREAKER_OPTIONS);
@@ -118,6 +126,8 @@ export function createServices(pool: Pool, policy: Policy, options: Partial<Serv
     messages: new MessageService(pool),
     pullRequests: new PullRequestService(pool),
     actions,
+    policy,
+    policyVersions: new PolicyService(pool),
     approvals,
     execution,
     audit: new AuditService(pool, options.anchors ?? new MemoryAnchorSink(), options.anchoring ?? DEFAULT_ANCHORING_OPTIONS),

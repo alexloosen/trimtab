@@ -7,7 +7,7 @@ import { ImapFlow } from 'imapflow';
 import { simpleParser } from 'mailparser';
 import { ImapMailWatcher, type ImapSettings } from '../src/mail/imap-watcher.ts';
 import { createServices, type Services } from '../src/services/index.ts';
-import { apiClient, useTestApp } from './helpers.ts';
+import { apiClient, useTestApp, fixedPolicy } from './helpers.ts';
 
 // Needs the local GreenMail server: `npm run services:up`. Everything goes to the one test mailbox
 // support@trimtab.test, which plays both the customer's and Trimtab's side.
@@ -25,7 +25,7 @@ const mail = new MailConnector({
 let services: Services;
 
 beforeEach(async () => {
-  services = createServices(context.pool, context.policy, { catalog: defaultCatalog([mail]) });
+  services = createServices(context.pool, fixedPolicy(context.policy), { catalog: defaultCatalog([mail]) });
   await api.registerAgent('clarifier');
 });
 

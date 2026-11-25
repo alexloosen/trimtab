@@ -157,6 +157,17 @@ export interface ActionEvaluation {
   policyVersion: string;
 }
 
+/**
+ * How the policy rates one proposal. Built inside the proposal's transaction, so the caller rates
+ * with the policy that is active there (ADR 0018).
+ */
+export interface ProposalRating {
+  /** The policy's decision, given the agent's recent usage (counted under its lock). */
+  rate(usage: RecentUsage): ActionEvaluation;
+  /** The policy's repeat breakers that apply to the proposal's type. */
+  repeatBreakers: readonly RepeatBreaker[];
+}
+
 const STATUS_FOR_DECISION: Record<ActionEvaluation['decision'], ActionStatus> = {
   allow: 'approved',
   queue: 'queued',
@@ -217,12 +228,12 @@ async function assertRunMayPropose(client: PoolClient, runId: string, agentId: s
  * Records what an agent wants to do together with the policy's decision on it, in one transaction:
  * `action.proposed` by the agent, then `action.evaluated` by the policy engine. Nothing is executed.
  * While Trimtab is halted, an action the policy would allow is queued for a person instead.
+ * `rating` is called inside the transaction once the agent's lock is taken.
  */
 export async function proposeAction(
   pool: Pool,
   input: ProposeActionInput,
-  rate: (usage: RecentUsage) => ActionEvaluation,
-  repeatBreakers: readonly RepeatBreaker[] = [],
+  rating: (client: PoolClient) => Promise<ProposalRating>,
 ): Promise<ProposalResult> {
   return withTransaction(pool, async (client) => {
     const parent = await client.query('SELECT 1 FROM cases WHERE id = $1 FOR SHARE', [input.caseId]);
@@ -234,6 +245,7 @@ export async function proposeAction(
     if (input.runId) await assertRunMayPropose(client, input.runId, input.agentId, input.caseId);
     // One proposal per agent at a time, so budgets and breakers count every earlier one (ADR 0016).
     await client.query("SELECT pg_advisory_xact_lock(hashtext('agent:' || $1))", [input.agentId]);
+    const { rate, repeatBreakers } = await rating(client);
     const rated = rate(await countRecentProposals(client, input.agentId));
     const { evaluation, tripped } = await checkRepeats(client, input, repeatBreakers, await heldWhileHalted(client, rated));
 

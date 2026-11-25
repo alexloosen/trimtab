@@ -1,16 +1,17 @@
 #!/usr/bin/env node
 import { randomUUID } from 'node:crypto';
+import { readFile, writeFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import { ImapFlow } from 'imapflow';
 import type { Actor, Agent, Role, User } from '@trimtab/core';
 import { createPool, migrate, type Pool } from '@trimtab/db';
-import { loadConfig, loadPipeline, loadPolicy, parseAddress } from './config.ts';
+import { describePolicyFile, loadConfig, loadPipeline, loadPolicy, parseAddress } from './config.ts';
 import { resetDemo } from './demo-reset.ts';
 import { SmtpMailer } from './mail/mailer.ts';
 import { parseMail } from './mail/parse-mail.ts';
 import { loadRoles } from './runner/roles.ts';
 import { seedDemo } from './demo.ts';
-import { createServices, FileAnchorSink, type AgentWithToken, type Services, type UserWithPassword } from './services/index.ts';
+import { createServices, FileAnchorSink, StoredPolicy, type AgentWithToken, type Services, type UserWithPassword } from './services/index.ts';
 
 const USAGE = `Usage: trimtab <command>
 
@@ -19,6 +20,10 @@ Commands:
   audit verify                            Check the hash chain and the anchors (exit code 1 if broken)
   audit anchor                            Anchor the newest entry now (the server also does it on a schedule)
   policy check                            Validate the policy file and print its version
+  policy status                           Compare the active policy with the policy file
+  policy history                          List the policy's versions, the active one first
+  policy export [<file>]                  Write the active policy's source to a file, or print it
+  policy activate --reason <text>         Make the policy file the active policy (setup and recovery)
   pipeline check                          Validate the pipeline file against the known events and roles
   demo seed                               Add demo agents and cases from the reference pipeline
   demo reset --yes [--main]               Reset the end-to-end demo (a database ending in _demo, see docs/demo.md);
@@ -69,8 +74,13 @@ function printPassword({ user, password }: UserWithPassword): void {
   console.log(`Password for ${user.id} (shown only once; they can change it in the console):\n\n  ${password}\n`);
 }
 
+/** `2026-11-25 09:14` (UTC) from an ISO timestamp. */
+function formatTime(iso: string): string {
+  return iso.slice(0, 16).replace('T', ' ');
+}
+
 function formatUser(user: User): string {
-  const login = user.lastLoginAt ? `last login ${user.lastLoginAt.slice(0, 16).replace('T', ' ')}` : 'never logged in';
+  const login = user.lastLoginAt ? `last login ${formatTime(user.lastLoginAt)}` : 'never logged in';
   return `${user.id.padEnd(20)} ${user.role.padEnd(9)} ${user.status.padEnd(9)} ${login.padEnd(28)} ${user.displayName}`;
 }
 
@@ -117,11 +127,65 @@ const COMMANDS: Record<string, Command> = {
     return 0;
   },
   'demo seed': async ({ services }) => {
+    const config = loadConfig();
+    const policy = await services.policyVersions.fromFile(await readFile(config.policyFile, 'utf8'), config.policyFile, CLI);
+    console.log(describePolicyFile(policy, config.policyFile));
     const result = await seedDemo(services);
     console.log(
       `Registered ${result.agents} new agents; added ${result.cases} cases with ${result.actions} actions under ` +
-        `${services.actions.policy.version}; ${result.queued} wait for approval.`,
+        `${(await services.policy.current()).version}; ${result.queued} wait for approval.`,
     );
+    return 0;
+  },
+  'policy status': async ({ services }) => {
+    const config = loadConfig();
+    const active = await services.policyVersions.active();
+    const file = await loadPolicy(config.policyFile);
+    if (!active) {
+      console.log(`No policy is active yet. The server activates ${config.policyFile} (${file.version}) when it starts.`);
+      return 0;
+    }
+    console.log(`Active: ${active.version} (version ${active.seq}), activated ${formatTime(active.activatedAt)} by ${active.activatedBy.type}:${active.activatedBy.id}.`);
+    console.log(
+      active.version === file.version
+        ? `${config.policyFile} holds the active policy.`
+        : `${config.policyFile} differs (${file.version}) and is not applied; trimtab policy activate --reason <text> would activate it.`,
+    );
+    return 0;
+  },
+  'policy history': async ({ services }) => {
+    const versions = await services.policyVersions.history();
+    if (versions.length === 0) console.log('No policy is active yet.');
+    for (const version of versions) {
+      const by = `${version.activatedBy.type}:${version.activatedBy.id}`;
+      console.log(`${String(version.seq).padStart(4)}  ${formatTime(version.activatedAt)}  ${version.version.padEnd(24)} ${by.padEnd(20)} ${version.reason}`);
+    }
+    return 0;
+  },
+  'policy export': async ({ services, args }) => {
+    const active = await services.policyVersions.active();
+    if (!active) throw new Error('No policy is active yet.');
+    const [file] = args;
+    if (!file) {
+      process.stdout.write(active.source);
+      return 0;
+    }
+    await writeFile(file, active.source, 'utf8');
+    console.log(`Wrote ${active.version} (version ${active.seq}) to ${file}.`);
+    return 0;
+  },
+  'policy activate': async ({ services, options }) => {
+    if (!options.reason) throw new UsageError('trimtab policy activate --reason <text>   (activates the policy file)');
+    const config = loadConfig();
+    const active = await services.policyVersions.active();
+    const activated = await services.policyVersions.activate({
+      source: await readFile(config.policyFile, 'utf8'),
+      reason: options.reason,
+      by: CLI,
+      replaces: active?.seq ?? null,
+    });
+    console.log(`Activated ${activated.version} from ${config.policyFile} as version ${activated.seq}${active ? `, replacing ${active.version}` : ''}.`);
+    console.log('Running servers apply it to the next decision; no restart needed.');
     return 0;
   },
   'agent add': async ({ services, args, options }) => {
@@ -244,7 +308,6 @@ async function run(argv: string[]): Promise<number> {
     const config = loadConfig();
     const { adminPassword } = await resetDemo({
       config,
-      policy: await loadPolicy(config.policyFile),
       by: CLI,
       resetMain: values.main === true,
       log: (line) => console.log(line),
@@ -350,7 +413,7 @@ ${mail.text.trim()}
   const config = loadConfig();
   const pool = createPool(config.databaseUrl);
   try {
-    const services = createServices(pool, await loadPolicy(config.policyFile), { anchors: new FileAnchorSink(config.anchorFile) });
+    const services = createServices(pool, new StoredPolicy(pool), { anchors: new FileAnchorSink(config.anchorFile) });
     const options = { description: values.description, name: values.name, role: values.role, reason: values.reason };
     return await command({ services, pool, args: positionals.slice(2), options });
   } finally {

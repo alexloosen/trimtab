@@ -118,13 +118,19 @@ No new prerequisites: everything runs against the demo setup, with a second admi
 
 Work packages, in this order (each ends with green CI and updated docs):
 
-1. **Policy versions in the database.** Covered by an ADR that amends [ADR 0003](decisions/0003-policy-as-yaml.md).
+1. ✅ **Policy versions in the database.** Covered by an ADR that amends [ADR 0003](decisions/0003-policy-as-yaml.md).
    - Storage: the policy stays YAML, but the active version and its history move into a `policy_versions` table, with source, version, who activated it and why.
    - Seeding: the file seeds the first version.
    - File drift: if the file later differs from the active version, the server says so and keeps the active version. `trimtab policy propose <file>` turns the file into a change, and `trimtab policy export` writes the active version back out.
    - Services: they read the policy through a holder instead of keeping the instance they were built with. A proposal rates with the version that is active inside its transaction, so a change never splits a decision. Other server processes pick changes up through `LISTEN`/`NOTIFY`.
    - Console: the Policy page shows the history and the difference between versions.
    - Scope: no change in behavior yet.
+   - As built ([ADR 0018](decisions/0018-policy-versions-in-the-database.md)):
+     - Seeding: the first start activates the file as `system:server`.
+     - CLI: `trimtab policy activate --reason` activates the file as `system:cli`, for setup and recovery. `policy status`, `history` and `export` complete it. `policy propose` moves to package 2, since it creates the action.
+     - Consistency: proposals read the active version inside their transaction under a shared advisory lock, and activation takes it exclusively. Activation names the version it replaces and fails with a conflict if that's no longer the active one.
+     - Deviation: no `LISTEN`/`NOTIFY`. Every process reads the active version's number per use (one indexed query), which is simpler and just as current.
+     - Console: the line diff is a small function in `@trimtab/core/domain`, which package 2 reuses for proposals.
 2. **Policy changes as T3 actions.**
    - The action: `policy.change`, with the new source, the version it replaces and a summary. People propose it from the Policy page through Trimtab's own agent, with the requester recorded, as with undo.
    - Execution: a policy connector validates the new source and activates it. If the active version has changed since the proposal, the change fails rather than overwriting someone else's.

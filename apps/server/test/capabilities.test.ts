@@ -7,7 +7,7 @@ import { parsePolicy } from '@trimtab/policy';
 import type { FastifyInstance } from 'fastify';
 import { buildApp } from '../src/app.ts';
 import { createServices, type Services } from '../src/services/index.ts';
-import { apiClient, useTestApp } from './helpers.ts';
+import { apiClient, useTestApp, fixedPolicy } from './helpers.ts';
 
 const context = useTestApp();
 const api = apiClient(context);
@@ -16,7 +16,7 @@ let caseId: string;
 
 beforeEach(async () => {
   // The shipped default policy, with its agents section.
-  services = createServices(context.pool, context.defaultPolicy);
+  services = createServices(context.pool, fixedPolicy(context.defaultPolicy));
   caseId = (await api.openCase()).id;
 });
 
@@ -65,7 +65,7 @@ rules:
 budgets:
   - { match: ticket.create, max: 2, per: hour, reason: Two tickets per hour are plenty. }
 `);
-  const limited = createServices(context.pool, policy);
+  const limited = createServices(context.pool, fixedPolicy(policy));
   await api.registerAgent('intake');
   const create = (i: number) =>
     limited.actions.propose({ caseId, agentId: 'intake', type: 'ticket.create', target: { board: 'b' }, payload: { title: `T${i}` }, reason: 'Test.' });
@@ -88,7 +88,7 @@ rules:
 budgets:
   - { match: "**", max: 1, per: hour, reason: One per hour. }
 `);
-  const limited = createServices(context.pool, policy);
+  const limited = createServices(context.pool, fixedPolicy(policy));
   await api.registerAgent('intake');
   const charge = await limited.actions.propose({
     caseId,
@@ -104,7 +104,7 @@ budgets:
 });
 
 test('over MCP an agent is offered only the tools its role may use', async () => {
-  const app: FastifyInstance = buildApp({ pool: context.pool, policy: context.defaultPolicy, mcp: { executionWaitMs: 0 } });
+  const app: FastifyInstance = buildApp({ pool: context.pool, policy: fixedPolicy(context.defaultPolicy), mcp: { executionWaitMs: 0 } });
   const address = await app.listen({ host: '127.0.0.1', port: 0 });
   try {
     const token = await api.registerAgent('implementer');

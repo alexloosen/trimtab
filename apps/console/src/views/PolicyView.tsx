@@ -1,8 +1,10 @@
-import { RISK_TIERS } from '@trimtab/core/domain';
+import { diffLines, RISK_TIERS, type DiffLine, type PolicyVersion } from '@trimtab/core/domain';
 import type { Breaker, Capability, Policy } from '@trimtab/policy';
+import { useState } from 'react';
 import { api } from '../api.ts';
 import { TierBadge } from '../components/badges.tsx';
 import { ErrorNote, PageHeader } from '../components/page.tsx';
+import { ActorName, Time } from '../components/values.tsx';
 import { useResource } from '../lib/resource.ts';
 
 const DECISION_LABELS = { allow: 'runs automatically', queue: 'waits for a human', deny: 'is rejected' } as const;
@@ -76,6 +78,7 @@ export function PolicyView() {
       <AgentsSection policy={data} />
       <BudgetsSection policy={data} />
       <BreakersSection policy={data} />
+      <HistorySection />
     </>
   );
 }
@@ -228,5 +231,113 @@ function BreakersSection({ policy }: { policy: Policy }) {
         </table>
       </div>
     </section>
+  );
+}
+
+/** Every version the policy has had (ADR 0018), the active one first, with what each one changed. */
+function HistorySection() {
+  const versions = useResource('policy-versions', api.policyVersions);
+  const [shown, setShown] = useState<number | null>(null);
+  if (versions.error) return <ErrorNote error={versions.error} />;
+  if (!versions.data) return null;
+  const list = versions.data;
+  const previousOf = (seq: number): PolicyVersion | undefined => list[list.findIndex((version) => version.seq === seq) + 1];
+
+  return (
+    <section className="section">
+      <h2>History</h2>
+      <p className="muted small">The newest version is the one that applies. Each decision in the audit log names the version it was made under.</p>
+      <div className="table-wrap">
+        <table className="table">
+          <thead>
+            <tr>
+              <th>Version</th>
+              <th>Activated</th>
+              <th>By</th>
+              <th>Why</th>
+            </tr>
+          </thead>
+          <tbody>
+            {list.map((version, i) => (
+              <tr key={version.seq}>
+                <td className="nowrap">
+                  {version.seq} <code className="policy-version">{version.version}</code>
+                  {i === 0 && <span className="badge active-badge">active</span>}
+                  {/* In the first column, so it stays in view where the table scrolls on a phone. */}
+                  {previousOf(version.seq) && (
+                    <div className="version-changes">
+                      <button
+                        type="button"
+                        className="button small"
+                        aria-expanded={shown === version.seq}
+                        onClick={() => setShown(shown === version.seq ? null : version.seq)}
+                      >
+                        {shown === version.seq ? 'Hide changes' : 'Show changes'}
+                      </button>
+                    </div>
+                  )}
+                </td>
+                <td className="nowrap">
+                  <Time iso={version.activatedAt} />
+                </td>
+                <td>
+                  <ActorName actor={version.activatedBy} />
+                </td>
+                <td>{version.reason}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {shown !== null && previousOf(shown) && <VersionChanges seq={shown} previous={previousOf(shown)?.seq ?? shown} />}
+    </section>
+  );
+}
+
+/** Lines kept around each change, so it can be read in place. */
+const CONTEXT_LINES = 2;
+
+/** The changed lines with a little context; long unchanged stretches are folded. */
+function visibleLines(lines: DiffLine[]): (DiffLine | { kind: 'folded'; count: number })[] {
+  const near = lines.map((_, i) => lines.slice(Math.max(0, i - CONTEXT_LINES), i + CONTEXT_LINES + 1).some((line) => line.kind !== 'same'));
+  const result: (DiffLine | { kind: 'folded'; count: number })[] = [];
+  lines.forEach((line, i) => {
+    if (near[i]) return void result.push(line);
+    const last = result.at(-1);
+    if (last?.kind === 'folded') last.count++;
+    else result.push({ kind: 'folded', count: 1 });
+  });
+  return result;
+}
+
+const MARKS = { same: ' ', added: '+', removed: '-' } as const;
+
+function VersionChanges({ seq, previous }: { seq: number; previous: number }) {
+  const sources = useResource(`policy-diff-${previous}-${seq}`, () => Promise.all([api.policyVersion(previous), api.policyVersion(seq)]));
+  if (sources.error) return <ErrorNote error={sources.error} />;
+  if (!sources.data) return <p className="muted">Loading…</p>;
+  const [before, after] = sources.data;
+  const lines = diffLines(before.source, after.source);
+
+  return (
+    <div className="policy-diff">
+      <p className="muted small">
+        Version {after.seq} compared with version {before.seq}:{' '}
+        {lines.some((line) => line.kind !== 'same') ? 'removed lines in red, added lines in green.' : 'the same text.'}
+      </p>
+      <pre className="diff" aria-label={`Changes from version ${before.seq} to version ${after.seq}`}>
+        {visibleLines(lines).map((line, i) =>
+          line.kind === 'folded' ? (
+            <span key={i} className="diff-folded">
+              {`… ${line.count} unchanged line${line.count === 1 ? '' : 's'}`}
+            </span>
+          ) : (
+            <span key={i} className={`diff-${line.kind}`}>
+              {`${MARKS[line.kind]} ${line.text}`}
+            </span>
+          ),
+        )}
+      </pre>
+    </div>
   );
 }

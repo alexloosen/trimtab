@@ -8,7 +8,7 @@ import type { Actor, Switches } from '@trimtab/core';
 import type { IncomingMessage } from '@trimtab/db';
 import { parsePipeline } from '@trimtab/pipeline';
 import { createServices, DEFAULT_RUNNER_OPTIONS, type Services } from '../src/services/index.ts';
-import { apiClient, TEST_SETUP, useTestApp } from './helpers.ts';
+import { apiClient, TEST_SETUP, useTestApp, fixedPolicy } from './helpers.ts';
 import { gate, ScriptedLauncher, testRole, untilStopped } from './scripted-launcher.ts';
 
 const context = useTestApp();
@@ -36,7 +36,7 @@ function holdRuns(): void {
 beforeEach(async () => {
   launcher = new ScriptedLauncher();
   for (const id of ['intake', 'clarifier']) await api.registerAgent(id);
-  services = createServices(context.pool, context.policy, {
+  services = createServices(context.pool, fixedPolicy(context.policy), {
     runner: {
       ...DEFAULT_RUNNER_OPTIONS,
       launcher,

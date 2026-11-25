@@ -9,7 +9,7 @@ import { buildApp, type AppOptions } from '../src/app.ts';
 import { loadConfig, loadPolicy } from '../src/config.ts';
 import { CSRF_HEADER, SESSION_COOKIE } from '../src/routes/auth.ts';
 import { hashPassword, hashToken, newToken } from '../src/services/secrets.ts';
-import { createServices, type Services } from '../src/services/index.ts';
+import { createServices, type PolicySource, type Services } from '../src/services/index.ts';
 
 // The lowest scrypt cost the server accepts; production uses the default. Read on every hash.
 process.env.TRIMTAB_PASSWORD_HASH_COST = '14';
@@ -31,6 +31,14 @@ export const SAMPLES: Record<string, { target: JsonObject; payload: JsonObject }
   'payment.card.charge': { target: { provider: 'stripe' }, payload: { amountEur: 49 } },
   'crm.contact.update': { target: { contact: 'customer@example.com' }, payload: { plan: 'premium' } },
 };
+
+/**
+ * A policy that never changes, for tests that rate actions under a policy of their own. The policy
+ * stored in the database (StoredPolicy, ADR 0018) has tests of its own in policy-versions.test.ts.
+ */
+export function fixedPolicy(policy: Policy): PolicySource {
+  return { current: async () => policy, forDecision: async () => policy };
+}
 
 /** One logged-in user per role, created before every test. Their ids equal their roles. */
 export type Who = Role | 'anonymous';
@@ -64,9 +72,9 @@ export function useTestApp(options: Partial<AppOptions> = {}): TestContext {
     context.defaultPolicy = await loadPolicy(loadConfig({}).policyFile);
     // Breakers would trip on tests that propose the same action again; breakers.test.ts covers them.
     context.policy = { ...context.defaultPolicy, agents: null, breakers: [] };
-    context.services = createServices(context.pool, context.policy);
+    context.services = createServices(context.pool, fixedPolicy(context.policy));
     // No waiting for the executor in MCP calls: tests drain it explicitly.
-    context.app = buildApp({ pool: context.pool, policy: context.policy, mcp: { executionWaitMs: 0 }, ...options });
+    context.app = buildApp({ pool: context.pool, policy: fixedPolicy(context.policy), mcp: { executionWaitMs: 0 }, ...options });
     passwordHash = await hashPassword(TEST_PASSWORD);
   });
 

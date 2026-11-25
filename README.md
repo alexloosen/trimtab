@@ -62,6 +62,8 @@ On Windows, if PowerShell refuses to run `npm` ("running scripts is disabled"), 
 | `npm run trimtab -- audit verify` | Verify the audit log's hash chain and its anchors, exit code 1 if broken |
 | `npm run trimtab -- audit anchor` | Anchor the newest entry now |
 | `npm run trimtab -- policy check` | Validate the policy file and print its version |
+| `npm run trimtab -- policy status` · `history` · `export [<file>]` | Compare the active policy with the file, list its versions, write it out |
+| `npm run trimtab -- policy activate --reason "…"` | Make the policy file the active policy (setup and recovery) |
 | `npm run trimtab -- pipeline check` | Validate the pipeline file against the known events and roles |
 | `npm run trimtab -- db migrate` | Apply pending migrations |
 
@@ -113,7 +115,9 @@ breakers:
     reason: The same action proposed three times in half an hour points to a loop.
 ```
 
-A `repeat` breaker is checked inside the proposal, so the action that trips it is held for a person; the others watch the audit log for rejections, failed executions and run cost. Each check can only make the decision stricter: rule, then capability, then budgets, then breakers. The policy's version is its id plus a hash of the file, and it is recorded with every decision and every trip. Check a changed file with `npm run trimtab -- policy check`, then restart the server.
+A `repeat` breaker is checked inside the proposal, so the action that trips it is held for a person; the others watch the audit log for rejections, failed executions and run cost. Each check can only make the decision stricter: rule, then capability, then budgets, then breakers. The policy's version is its id plus a hash of its source, and it is recorded with every decision and every trip.
+
+The file only seeds the policy ([ADR 0018](docs/decisions/0018-policy-versions-in-the-database.md)): on the first start, the server activates it as the first version, and from then on the database says which policy applies. The Policy page lists every version with who activated it, why, and what it changed. After editing the file, check it with `npm run trimtab -- policy check` and activate it with `npm run trimtab -- policy activate --reason "…"`; running servers apply it to the next decision without a restart. The server's log and `policy status` say when the file and the active policy differ.
 
 ## Agents
 
@@ -225,6 +229,8 @@ All routes are under `/api`. Agents authenticate with `Authorization: Bearer <to
 | `GET` | `/catalog` | auditor | The action types that can be executed, with their target and payload schemas |
 | `GET` | `/outbox` | auditor | What the simulated connector has done, newest first |
 | `GET` | `/policy` | auditor | The active policy |
+| `GET` | `/policy/versions` | auditor | Every version of the policy, the active one first, with who activated it and why |
+| `GET` | `/policy/versions/:seq` | auditor | One version with its YAML source |
 
 Agents also have the MCP endpoint `POST /mcp` (outside `/api`), authenticated with their token; see [Agents](#agents).
 

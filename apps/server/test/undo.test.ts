@@ -3,7 +3,7 @@ import { beforeEach, test } from 'node:test';
 import { actionType, defaultCatalog, type Connector } from '@trimtab/connectors';
 import type { Action, Agent, CasePipeline, OutboxEntry } from '@trimtab/core';
 import { createServices, type RollbackItem } from '../src/services/index.ts';
-import { apiClient, useTestApp } from './helpers.ts';
+import { apiClient, useTestApp, fixedPolicy } from './helpers.ts';
 
 // The shipped policy: it grants Trimtab's own agent the undo types, and rates them T1.
 const context = useTestApp();
@@ -66,7 +66,7 @@ test("rolling a case back pauses its pipeline and undoes what can be undone, new
 
   // A real mail can't be taken back; in this test it is simulated, so make mail.send irreversible.
   const sender: Connector = { id: 'real-mail', actionTypes: [actionType('mail.send')], execute: async () => ({ summary: 'Sent.' }) };
-  const services = createServices(context.pool, context.defaultPolicy, { catalog: defaultCatalog([sender]) });
+  const services = createServices(context.pool, fixedPolicy(context.defaultPolicy), { catalog: defaultCatalog([sender]) });
   const plan = await services.undo.rollback(caseId, 'The customer withdrew the request.', { type: 'human', id: 'approver' });
   assert.deepEqual(
     plan.map((item) => [item.action.id, item.undo.state, item.undo.reason]),
@@ -94,7 +94,7 @@ test("rolling a case back pauses its pipeline and undoes what can be undone, new
 
 test('without a compensation, an action the policy rates T1 counts as T2 and waits for a person', async () => {
   const commenter: Connector = { id: 'real-tickets', actionTypes: [actionType('ticket.comment')], execute: async () => ({ summary: 'Commented.' }) };
-  const services = createServices(context.pool, context.policy, { catalog: defaultCatalog([commenter]) });
+  const services = createServices(context.pool, fixedPolicy(context.policy), { catalog: defaultCatalog([commenter]) });
   const action = await services.actions.propose({ ...api.actionBody(caseId, { type: 'ticket.comment' }), agentId: 'clarifier' } as never);
   assert.deepEqual([action.riskTier, action.status], ['T2', 'queued']);
   assert.match(action.riskReason ?? '', /Trimtab can't undo it, though, so it counts as T2\.$/);

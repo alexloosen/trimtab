@@ -13,6 +13,8 @@ import type {
   ChainStatus,
   JsonObject,
   Message,
+  PolicyVersion,
+  PolicyVersionWithSource,
   PullRequestWithEvents,
   OutboxEntry,
   Role,
@@ -108,6 +110,8 @@ export const api = {
   rotateAgentToken: (id: string) => request<{ agent: Agent; token: string }>('POST', `/agents/${id}/rotate`),
 
   policy: () => request<Policy>('GET', '/policy'),
+  policyVersions: () => request<PolicyVersion[]>('GET', '/policy/versions'),
+  policyVersion: (seq: number) => request<PolicyVersionWithSource>('GET', `/policy/versions/${seq}`),
   outbox: () => request<OutboxEntry[]>('GET', '/outbox'),
   cases: () => request<CaseSummary[]>('GET', '/cases'),
   case: (id: string) => request<Case>('GET', `/cases/${id}`),
