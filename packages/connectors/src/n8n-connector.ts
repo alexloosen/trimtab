@@ -1,6 +1,6 @@
 import { createHmac } from 'node:crypto';
-import type { Action, JsonObject } from '@trimtab/core';
-import type { ActionTypeSpec, Connector, ConnectorResult, ExecutionContext } from './connector.ts';
+import type { Action, JsonObject, JsonValue } from '@trimtab/core';
+import type { ActionTypeSpec, Connector, ConnectorResult, ExecutionContext, OpenedPullRequest } from './connector.ts';
 
 /** One action type an n8n workflow carries out (ADR 0024). */
 export interface N8nActionType extends ActionTypeSpec {
@@ -27,6 +27,22 @@ export interface N8nSettings {
 
 const SIGNATURE_HEADER = 'x-trimtab-signature';
 const TOKEN_HEADER = 'x-trimtab-token';
+
+/**
+ * The pull request a workflow reports in its answer (`pullRequest: { repo, number, url, head, base,
+ * draft? }`), or why it can't be tracked. The effect has happened by then, so a malformed report
+ * doesn't fail the action; the result says what was wrong instead.
+ */
+export function pullRequestIn(value: JsonValue): OpenedPullRequest | string {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return 'pullRequest must be an object';
+  const { repo, number, url, head, base, draft } = value;
+  if (typeof repo !== 'string' || !/^[\w.-]+\/[\w.-]+$/.test(repo)) return 'pullRequest.repo must be "owner/name"';
+  if (typeof number !== 'number' || !Number.isInteger(number) || number < 1) return 'pullRequest.number must be a positive integer';
+  if (typeof url !== 'string' || !/^https:\/\//.test(url)) return 'pullRequest.url must be an https address';
+  if (typeof head !== 'string' || !head || typeof base !== 'string' || !base) return 'pullRequest.head and pullRequest.base must name branches';
+  if (draft !== undefined && typeof draft !== 'boolean') return 'pullRequest.draft must be true or false';
+  return { repo, number, url, head, base, ...(draft === undefined ? {} : { draft }) };
+}
 
 /** `sha256=<hex>` of the HMAC-SHA256 of the body with the shared secret, as GitHub signs webhooks. */
 export function signN8nBody(secret: string, body: string): string {
@@ -68,7 +84,7 @@ export class N8nConnector implements Connector {
 
   async execute(action: Action, context: ExecutionContext): Promise<ConnectorResult> {
     const spec = this.#spec(action.type);
-    return this.#call(spec.webhook, {
+    const result = await this.#call(spec.webhook, {
       event: 'execute',
       actionId: action.id,
       type: action.type,
@@ -79,6 +95,13 @@ export class N8nConnector implements Connector {
       decision: action.decision ? { by: `${action.decision.by.type}:${action.decision.by.id}`, comment: action.decision.comment } : null,
       case: this.#case(context),
     });
+    // A workflow that opened a pull request names it, so the case tracks it like one the GitHub
+    // connector opened: linked to this action, with its reviews and merge once GitHub is watched.
+    if (result.pullRequest === undefined) return result;
+    const pull = pullRequestIn(result.pullRequest);
+    if (typeof pull === 'string') return { ...result, pullRequestNotTracked: pull };
+    await context.recordPullRequest(pull);
+    return result;
   }
 
   async compensate(original: Action, context: ExecutionContext): Promise<ConnectorResult> {

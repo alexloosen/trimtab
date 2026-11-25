@@ -67,10 +67,11 @@ export interface TrackedPullRequest {
 
 /**
  * Starts tracking a pull request an action opened, audited as `pull_request.tracked`. Idempotent per
- * repository and number: a retried `pr.open` that found its pull request open adds nothing.
+ * repository and number: a retried `pr.open` that found its pull request open adds nothing. Returns
+ * whether it is tracked from now on, i.e. new to Trimtab.
  */
-export async function trackPullRequest(pool: Pool, caseId: string, actionId: string, pull: TrackedPullRequest, by: Actor): Promise<void> {
-  await withTransaction(pool, async (client) => {
+export async function trackPullRequest(pool: Pool, caseId: string, actionId: string, pull: TrackedPullRequest, by: Actor): Promise<boolean> {
+  return withTransaction(pool, async (client) => {
     const inserted = await client.query<PullRequestRow>(
       `INSERT INTO pull_requests (id, case_id, repo, number, url, head, base, opened_by_action_id)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
@@ -79,7 +80,7 @@ export async function trackPullRequest(pool: Pool, caseId: string, actionId: str
       [randomUUID(), caseId, pull.repo, pull.number, pull.url, pull.head, pull.base, actionId],
     );
     const row = inserted.rows[0];
-    if (!row) return;
+    if (!row) return false;
     await appendAudit(client, {
       actor: by,
       eventType: 'pull_request.tracked',
@@ -87,6 +88,7 @@ export async function trackPullRequest(pool: Pool, caseId: string, actionId: str
       caseId,
       payload: { repo: pull.repo, number: pull.number, url: pull.url, actionId },
     });
+    return true;
   });
 }
 

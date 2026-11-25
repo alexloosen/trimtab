@@ -2,14 +2,15 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { after, before, beforeEach, test } from 'node:test';
+import { after, before, beforeEach, describe, test } from 'node:test';
 import { defaultCatalog, N8nConnector, signN8nBody, type N8nSettings } from '@trimtab/connectors';
-import { ValidationError, type JsonObject } from '@trimtab/core';
+import { ValidationError, type JsonObject, type PullRequestWithEvents } from '@trimtab/core';
 import { parsePolicy } from '@trimtab/policy';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { loadN8nSettings } from '../src/n8n-config.ts';
-import { createServices, type Services } from '../src/services/index.ts';
-import { apiClient, fixedPolicy, useTestApp } from './helpers.ts';
+import type { Mailer, SystemMail } from '../src/mail/mailer.ts';
+import { createServices, DEFAULT_NOTIFICATION_OPTIONS, type Services } from '../src/services/index.ts';
+import { apiClient, fixedPolicy, TEST_SETUP, useTestApp } from './helpers.ts';
 
 const context = useTestApp();
 const api = apiClient(context);
@@ -20,6 +21,8 @@ let fake: FastifyInstance;
 let baseUrl: string;
 const calls: { path: string; body: JsonObject; signed: boolean; token: string | undefined }[] = [];
 let failNext = false;
+const GOOD_PULL = { repo: 'acme/game', number: 13, url: 'https://github.com/acme/game/pull/13', head: 'agent/cu-42-dash', base: 'develop', draft: true };
+let publishAnswer: JsonObject = { pullRequest: GOOD_PULL };
 
 before(async () => {
   fake = Fastify();
@@ -34,6 +37,7 @@ before(async () => {
       return reply.code(500).send('ClickUp said no');
     }
     if (request.url === '/webhook/ticket-move') return { summary: `Moved ${String((body.target as JsonObject).ticket)}`, list: 'Done' };
+    if (request.url === '/webhook/code-publish') return { summary: 'Opened the pull request', ...publishAnswer };
     return {};
   });
   await fake.listen({ port: 0, host: '127.0.0.1' });
@@ -55,6 +59,13 @@ const SETTINGS = (): N8nSettings => ({
       webhook: '/webhook/ticket-move',
       undo: '/webhook/ticket-move-undo',
     },
+    {
+      type: 'code.publish',
+      description: 'Push a branch and open its pull request.',
+      target: { type: 'object', properties: { branch: { type: 'string' } }, required: ['branch'], additionalProperties: false },
+      payload: { type: 'object', properties: {}, additionalProperties: false },
+      webhook: '/webhook/code-publish',
+    },
   ],
 });
 
@@ -66,6 +77,7 @@ fallback: { tier: T3, reason: Unknown. }
 rules:
   - { match: "**.undo", tier: T1, reason: Undoes an internal action. }
   - { match: ticket.move, tier: T2, reason: The team sees it move. }
+  - { match: code.publish, tier: T2, reason: The team reviews it. }
 `);
 
 let services: Services;
@@ -212,4 +224,61 @@ types:
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+describe('a workflow that opens a pull request', { concurrency: false }, () => {
+  const sent: SystemMail[] = [];
+  // Proposing also tells approvers the action waits; these tests count the pull request notices.
+  const notices = () => sent.filter((mail) => mail.subject.includes('pull request'));
+  const mailer: Mailer = { from: { address: 'trimtab@example.com' }, send: async (mail) => void sent.push(mail), close: () => {} };
+  let withMail: Services;
+  beforeEach(async () => {
+    sent.length = 0;
+    publishAnswer = { pullRequest: GOOD_PULL };
+    withMail = createServices(context.pool, fixedPolicy(POLICY), {
+      catalog: defaultCatalog([connector]),
+      notifications: { ...DEFAULT_NOTIFICATION_OPTIONS, mailer, onError: (error) => assert.fail(String(error)) },
+    });
+    await withMail.users.setContact('approver', { email: 'approver@example.com', notifyByEmail: true }, TEST_SETUP);
+  });
+  const publish = async () => {
+    const action = await withMail.actions.propose({ caseId, agentId: 'pipeline', type: 'code.publish', target: { branch: 'agent/cu-42-dash' }, payload: {}, reason: 'Implemented.' });
+    // The notice that it waits is stored in the background and briefly locks the action; let it finish.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await withMail.actions.decide(action.id, { approve: true, by: approver });
+    await withMail.execution.drain();
+    await new Promise((resolve) => setTimeout(resolve, 50)); // notifications go out in the background
+    return withMail.actions.get(action.id);
+  };
+
+  test('the case tracks the pull request it names, linked to the action, and approvers hear of it', async () => {
+    const action = await publish();
+    assert.equal(action.status, 'executed');
+    const pulls = (await api.inject({ method: 'GET', url: `/api/cases/${caseId}/pull-requests` }, 'auditor')).json<PullRequestWithEvents[]>();
+    assert.deepEqual(
+      pulls.map((pull) => [pull.repo, pull.number, pull.url, pull.openedByActionId]),
+      [['acme/game', 13, 'https://github.com/acme/game/pull/13', action.id]],
+    );
+    assert.deepEqual(notices().map((mail) => mail.to), ['approver@example.com']);
+    assert.match(notices()[0]!.subject, /^\[Trimtab\] Draft pull request: .+ \(TT-\d+\)$/);
+    assert.match(notices()[0]!.text, /opened acme\/game#13 as a draft/);
+    assert.ok(notices()[0]!.text.includes('https://github.com/acme/game/pull/13'));
+  });
+
+  test('the same pull request reported again is tracked and announced once', async () => {
+    await publish();
+    await publish();
+    const pulls = (await api.inject({ method: 'GET', url: `/api/cases/${caseId}/pull-requests` }, 'auditor')).json<PullRequestWithEvents[]>();
+    assert.equal(pulls.length, 1);
+    assert.equal(notices().length, 1);
+  });
+
+  test('a malformed report leaves the action carried out and says why nothing is tracked', async () => {
+    publishAnswer = { pullRequest: { ...GOOD_PULL, url: 'javascript:alert(1)' } };
+    const action = await publish();
+    assert.equal(action.status, 'executed');
+    assert.equal(action.execution?.result?.pullRequestNotTracked, 'pullRequest.url must be an https address');
+    assert.equal((await api.inject({ method: 'GET', url: `/api/cases/${caseId}/pull-requests` }, 'auditor')).json<unknown[]>().length, 0);
+    assert.equal(notices().length, 0);
+  });
 });

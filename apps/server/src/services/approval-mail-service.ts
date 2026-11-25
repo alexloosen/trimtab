@@ -13,6 +13,7 @@ import {
   type IncomingMessage,
   type Pool,
 } from '@trimtab/db';
+import type { OpenedPullRequest } from '@trimtab/connectors';
 import type { Mailer } from '../mail/mailer.ts';
 import type { ActionService } from './action-service.ts';
 
@@ -102,6 +103,36 @@ export class ApprovalMailService {
   /** Notifies every approver who wants mail. Never throws: a failed notification must not fail a proposal. */
   notifyQueued(action: Action): Promise<void> {
     return this.#notify(action).catch(this.#options.onError);
+  }
+
+  /**
+   * Tells every approver who wants mail that an action opened a pull request: the next step is a
+   * person's review on GitHub. Never throws: a failed notification must not fail the execution.
+   */
+  notifyPullRequest(action: Action, pull: OpenedPullRequest): Promise<void> {
+    return this.#notifyPullRequest(action, pull).catch(this.#options.onError);
+  }
+
+  async #notifyPullRequest(action: Action, pull: OpenedPullRequest): Promise<void> {
+    if (!this.#mailer) return;
+    const caseOfAction = await getCase(this.#pool, action.caseId);
+    const reference = caseReference(caseOfAction.number);
+    const what = pull.draft ? 'Draft pull request' : 'Pull request ready for review';
+    const text = [
+      `${action.type} by agent ${action.agentId} in case ${reference} “${caseOfAction.title}” opened ${pull.repo}#${pull.number}${pull.draft ? ' as a draft: the agent left points open, see its description' : ''}.`,
+      '',
+      pull.url,
+      '',
+      `The case, with how it came about: ${this.#options.publicUrl.replace(/\/$/, '')}/#/cases/${caseOfAction.id}`,
+    ].join('\n');
+    for (const approver of await listEmailApprovers(this.#pool)) {
+      await this.#mailer.send({
+        to: approver.email!,
+        subject: `[Trimtab] ${what}: ${caseOfAction.title} (${reference})`,
+        text,
+        messageId: `notice-${randomUUID()}@${this.#domain}`,
+      });
+    }
   }
 
   async #notify(action: Action): Promise<void> {

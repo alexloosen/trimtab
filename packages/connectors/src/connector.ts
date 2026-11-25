@@ -54,6 +54,8 @@ export interface OpenedPullRequest {
   url: string;
   head: string;
   base: string;
+  /** Whether it was opened as a draft, if the connector knows; only used to tell people. */
+  draft?: boolean;
 }
 
 /**

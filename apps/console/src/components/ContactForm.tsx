@@ -45,7 +45,7 @@ export function ContactForm({ user, onSave, onSaved }: { user: User; onSave: (co
       </label>
       <label className="check">
         <input type="checkbox" checked={notify && hasEmail} disabled={state.busy || !hasEmail} onChange={(e) => setNotify(e.target.checked)} />
-        <span>Send a mail when an action waits for approval. T2 actions can then be approved or rejected by replying.</span>
+        <span>Send a mail when an action waits for approval (T2 actions can then be approved or rejected by replying) and when an agent opened a pull request.</span>
       </label>
       {state.error && (
         <p className="error-note" role="alert">

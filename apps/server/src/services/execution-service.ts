@@ -1,5 +1,5 @@
 import { caseReference, EXECUTOR, undoneTypeOf, type Action, type OutboxEntry } from '@trimtab/core';
-import type { Connector, ConnectorCatalog, ConnectorResult, ExecutionContext } from '@trimtab/connectors';
+import type { Connector, ConnectorCatalog, ConnectorResult, ExecutionContext, OpenedPullRequest } from '@trimtab/connectors';
 import {
   claimNextAction,
   completeAction,
@@ -33,18 +33,26 @@ export const DEFAULT_EXECUTION_OPTIONS: ExecutionOptions = {
  * Carries out approved actions through their connectors (ADR 0006): approved → executing →
  * executed | failed, each step audited. Execution is at-least-once; connectors are idempotent.
  */
+/** What other services hear about from execution. */
+export interface ExecutionHooks {
+  /** An action opened a pull request that is new to Trimtab, e.g. to tell people it waits for review. */
+  pullRequestTracked?: (action: Action, pullRequest: OpenedPullRequest) => void;
+}
+
 export class ExecutionService {
   readonly #pool: Pool;
   readonly #catalog: ConnectorCatalog;
   readonly #options: ExecutionOptions;
+  readonly #hooks: ExecutionHooks;
   #timer: ReturnType<typeof setInterval> | undefined;
   #draining: Promise<void> | undefined;
   #kickedWhileDraining = false;
 
-  constructor(pool: Pool, catalog: ConnectorCatalog, options: ExecutionOptions = DEFAULT_EXECUTION_OPTIONS) {
+  constructor(pool: Pool, catalog: ConnectorCatalog, options: ExecutionOptions = DEFAULT_EXECUTION_OPTIONS, hooks: ExecutionHooks = {}) {
     this.#pool = pool;
     this.#catalog = catalog;
     this.#options = options;
+    this.#hooks = hooks;
   }
 
   /** Executes the next due action, if any. Returns it in its final state. */
@@ -79,7 +87,9 @@ export class ExecutionService {
       },
       recordInOutbox: (summary) => recordOutboxEntry(pool, action, connectorId, summary),
       recordSentMessage: (message) => recordOutgoingMessage(pool, caseOfAction.id, message, EXECUTOR),
-      recordPullRequest: (pullRequest) => trackPullRequest(pool, caseOfAction.id, action.id, pullRequest, EXECUTOR),
+      recordPullRequest: async (pullRequest) => {
+        if (await trackPullRequest(pool, caseOfAction.id, action.id, pullRequest, EXECUTOR)) this.#hooks.pullRequestTracked?.(action, pullRequest);
+      },
     };
   }
 

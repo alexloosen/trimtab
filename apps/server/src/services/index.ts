@@ -125,7 +125,9 @@ export function createServices(pool: Pool, policy: PolicySource, options: Partia
   const callbacks = new CallbackService(pool, options.callbacks ?? DEFAULT_CALLBACK_OPTIONS);
   // Policy changes are carried out by Trimtab itself, whatever the other connectors are.
   const catalog = (options.catalog ?? defaultCatalog()).with(new PolicyConnector(policyVersions));
-  const execution = new ExecutionService(pool, catalog, options.execution ?? DEFAULT_EXECUTION_OPTIONS);
+  const execution = new ExecutionService(pool, catalog, options.execution ?? DEFAULT_EXECUTION_OPTIONS, {
+    pullRequestTracked: (action, pullRequest) => void approvals.notifyPullRequest(action, pullRequest),
+  });
   const { mailer, ...notificationOptions } = options.notifications ?? DEFAULT_NOTIFICATION_OPTIONS;
   // Actions and approvals depend on each other (notifications and replies), as do actions and
   // breakers (a held proposal trips one, a trip pauses the agent); the callbacks run later.
