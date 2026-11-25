@@ -204,9 +204,55 @@ Work packages, in this order (each ends with green CI and updated docs):
 Audit log: `trimtab audit verify` reported 154 entries intact and matching all three anchors. The evaluations name the four versions in turn: 1 for the first change, 2 for the approvals, 3 for the trusted mail and the drill, 4 for the rollback. Nine agent runs cost 0.53 USD.
 
 ## Phase 5 – Evidence and multi-tenancy
-- Reports: agent inventory, policies, approvals, incidents and audit log integrity, as PDF or HTML.
-- Multi-tenancy (one policy set per tenant).
-- Put an existing, already running agent pipeline under Trimtab's governance through the n8n connector.
+
+**Goal:** one installation of Trimtab serves several organizations or teams, each with its own agents, people, policy and audit log. It can take over an agent pipeline it didn't build. For each tenant it produces evidence an auditor can check against the audit log.
+
+**Done when:**
+- **A second tenant:** an existing agent pipeline, driven by n8n and built without Trimtab, runs as a second tenant next to the demo. Its external effects (ticket comments, moves, pull requests) go through Trimtab as actions, rated by its own policy and approved by its own people where that policy says so.
+- **Isolation:** neither tenant's people, agents or tokens can see or touch the other's cases, actions, incidents, policy or audit log. A test covers every route for this.
+- **Reports:** each tenant gets a report for a period, as HTML and PDF. It covers its agents and what they may do, its policy versions with who proposed and approved them, how decisions went per tier and type, its incidents with their postmortems, and its audit log's integrity against its anchors. The figures can be traced back to audit entries, and the report names the head hash it was built from.
+- **Integrity:** both tenants' audit logs verify intact.
+
+Prerequisites, decided with the maintainer before the package that needs them:
+- **The existing pipeline (before package 4):** which pipeline it is, and against what it runs in the recorded run. Its real ticket board and repository serve a team, so the run should use a test list and a test branch or repository, never the team's live board.
+- **n8n (before package 4):** the n8n instance the pipeline already uses, reachable from Trimtab. Its credentials (ticket system, GitHub) stay in n8n; Trimtab only calls webhooks and receives callbacks.
+- **Public docs:** they keep calling the second test bed "an existing agent pipeline", without its name.
+
+Work packages, in this order (each ends with green CI and updated docs):
+
+1. **Tenants in the data model.** Covered by a new ADR.
+   - Schema: a `tenants` table, and a tenant on every table that holds a tenant's data.
+   - Existing data: it moves into a tenant `default`, so a single-tenant installation keeps working unchanged.
+   - Scoping: stores take the tenant as a required argument, so no query can forget it. Whether Postgres row-level security backs this up is decided in the ADR.
+   - Audit log: one hash chain and one anchor file per tenant, so a tenant's auditor verifies their own log without seeing anyone else's.
+   - CLI: `trimtab tenant add` / `list`.
+   - Scope: no other visible change yet.
+2. **People and agents per tenant.**
+   - Agents and their tokens: they belong to one tenant; a token identifies the tenant.
+   - People: they have a membership with a role per tenant, so one person can approve in one tenant and only read in another. A session carries the tenant it works in, and the console gets a tenant switcher.
+   - Isolation: MCP, REST, mail approvals and notifications all stay within the tenant. A test calls every route as someone from the other tenant.
+   - Installation admins: creating tenants and their first admin stays a CLI task.
+3. **Configuration per tenant.**
+   - What's per tenant: policy (versions and changes), pipeline, roles, connectors, mailbox and budgets.
+   - Where it's described: one file per tenant (`tenants/<id>.yaml`) names its settings. Secrets are referenced by the name of an environment variable, never written into the file.
+   - The default tenant: it keeps today's environment variables, so existing setups need no file.
+   - Background jobs: the mail watcher, pull request watcher, pipeline engine, breakers and runner work per tenant.
+4. **n8n connector.** Covered by a new ADR.
+   - Action types: a tenant can declare its own types in its configuration, with their target and payload schemas, so an external pipeline's effects (e.g. `ticket.move`, `ticket.tag`) are rated and validated like built-in ones.
+   - Execution: the n8n connector carries them out by calling a webhook per type. The call is signed, and the action's id serves as idempotency key. An optional undo webhook makes a type undoable (ADR 0017).
+   - Inbound: the pipeline proposes over REST or MCP with its agent token, instead of acting itself.
+   - Waiting: n8n can wait for a decision without polling. Trimtab calls a resume URL that the workflow passes with the proposal once the action is decided and carried out.
+   - Tests: a fake n8n.
+5. **Reports.** Covered by a new ADR, which also decides the PDF route.
+   - Contents: a report per tenant and period with its agent inventory (capabilities, budgets, status) and its policy versions with proposer and approver. It also has decision statistics per tier and type (automatic, approved unchanged, amended, rejected, time to decision), incidents with postmortems, breaker trips and budget stops, and audit log integrity (entries, head hash, anchors checked).
+   - Formats: HTML made for printing, and the same report as PDF.
+   - Traceability: every figure names the audit entries it counts. Generating a report is itself audited (`report.generated`, with the report's hash).
+   - Console and API: an auditor generates reports from both.
+6. **End to end.**
+   - Setup: the existing pipeline becomes the second tenant. Its workflows propose through Trimtab instead of writing to the ticket system and GitHub themselves. These changes are made in that pipeline's own repository.
+   - Recorded run: one real ticket goes through the pipeline under Trimtab's governance while the demo tenant keeps running.
+   - Checks: reports for both tenants, and the isolation check.
+   - Guide: setting up a second tenant and attaching an n8n pipeline.
 
 ## Phase 6 – On-premises kit
 - Jira and GitLab connectors, installation guide for on-premises operation.
