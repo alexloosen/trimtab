@@ -109,9 +109,48 @@ Work packages, in this order (each ends with green CI and updated docs):
 **Phase 3 done ✅ (2026-11-24).** All six work packages are done and tested. The done criterion was met in a recorded drill against the demo setup (real GitHub repository, GreenMail): a customer mail opened TT-1; an approver started the broken clarifier; it saved the same draft twice (T1, executed), and the third identical proposal tripped the breaker `same-action-again`, which held that draft, paused the agent, ended its run (`cancelled`, by the breaker) and opened INC-1 with the case and the three drafts linked. No agent process was left behind. An admin noted the cause and resolved the incident without resuming the agent, rolled the case back from its page (Trimtab's agent undid both drafts while `clarifier` stayed paused; both were gone from the Drafts folder) and rejected the held third draft. `trimtab audit verify` reported 40 entries intact and matching both anchors. The case held nothing irreversible, so the rollback's list of what can't be undone stayed empty; that path is covered by tests.
 
 ## Phase 4 – Incidents and trust ramp
-- Incident flow with a postmortem template and a proposed policy change.
-- Trust ramp: statistics per action kind and downgrade proposals.
-- Policy changes themselves as T3 actions with approval.
+
+**Goal:** the policy learns from what happens, and people stay in charge of how. Changing the policy is itself an action that a second person approves and that takes effect without a restart. Trimtab notices when people keep approving the same kind of action unchanged and proposes letting it through. After an incident, a postmortem records what happened and proposes the policy change that prevents a repeat.
+
+**Done when:** in the demo, an admin approves the clarifier's follow-up mails unchanged until Trimtab proposes letting them through, with that track record as evidence. A second admin approves the proposal, and the next follow-up mail goes out without waiting. The phase 3 drill is then run again: its incident gets a postmortem, and the postmortem proposes a stricter policy, which the other admin approves. Every decision in the audit log names the policy version it was made under: before the downgrade, after it, and after the tightening. The proposer of a policy change could not approve it themselves. The log verifies intact.
+
+No new prerequisites: everything runs against the demo setup, with a second admin account added by the demo reset.
+
+Work packages, in this order (each ends with green CI and updated docs):
+
+1. **Policy versions in the database.** Covered by an ADR that amends [ADR 0003](decisions/0003-policy-as-yaml.md).
+   - Storage: the policy stays YAML, but the active version and its history move into a `policy_versions` table, with source, version, who activated it and why.
+   - Seeding: the file seeds the first version.
+   - File drift: if the file later differs from the active version, the server says so and keeps the active version. `trimtab policy propose <file>` turns the file into a change, and `trimtab policy export` writes the active version back out.
+   - Services: they read the policy through a holder instead of keeping the instance they were built with. A proposal rates with the version that is active inside its transaction, so a change never splits a decision. Other server processes pick changes up through `LISTEN`/`NOTIFY`.
+   - Console: the Policy page shows the history and the difference between versions.
+   - Scope: no change in behavior yet.
+2. **Policy changes as T3 actions.**
+   - The action: `policy.change`, with the new source, the version it replaces and a summary. People propose it from the Policy page through Trimtab's own agent, with the requester recorded, as with undo.
+   - Execution: a policy connector validates the new source and activates it. If the active version has changed since the proposal, the change fails rather than overwriting someone else's.
+   - Four-eyes: whoever requested a T3 action can't approve it. This holds in the console and by mail, where T3 already needs the console.
+   - Guard: a policy that would let `policy.change` through below T3, or approve it without a person, is refused. The policy can't lower the bar for changing itself.
+   - Reverting: a policy change isn't undoable; reverting means proposing the previous version again.
+3. **Rules for one agent or target.**
+   - Matching: a rule can name an `agent` and target patterns besides the action type, so "the clarifier's mail to a case's customer" can be rated differently from mail in general. First match still wins.
+   - Validation: `trimtab policy check` warns about rules hidden behind earlier ones.
+   - ADRs: [ADR 0003](decisions/0003-policy-as-yaml.md) and [ADR 0007](decisions/0007-capabilities-and-budgets.md) are extended.
+4. **Track record and trust ramp.** Covered by a new ADR.
+   - Statistics: kept per agent and action type since the rule that rates them last changed. They count approved unchanged, amended, rejected, failed, undone, and involved in an incident.
+   - Policy section: a new `trustRamp` section names which rules may be ramped (never T3) and after how many clean approvals in a row.
+   - Proposals: when a streak is reached, Trimtab proposes a `policy.change` with a rule for that agent that lets the type through. The track record and the approved actions are its evidence.
+   - What breaks a streak: an amendment, rejection, undo or incident restarts it. A rejected proposal comes back only after a new streak.
+   - Console: a track-record page per agent, and the evidence on the proposal's card.
+5. **Postmortems.**
+   - Status: incidents go on from `resolved` to `reviewed` once their postmortem is written.
+   - Template: summary, impact, timeline, cause, what helped, what didn't, and follow-ups. The timeline is drafted from the audit entries of the incident's cases, actions and runs.
+   - Policy changes: a follow-up can be a policy change, drafted on the incident page and linked to the incident.
+   - Hashing: the postmortem's text is hashed into the audit log like notes.
+   - Export: the postmortem exports as Markdown.
+6. **End to end.**
+   - Demo setup: the trust ramp in the demo policy and a second admin.
+   - Recorded run: a run meeting the done criterion.
+   - Guide: a part of the guide on the ramp and the postmortem.
 
 ## Phase 5 – Evidence and multi-tenancy
 - Reports: agent inventory, policies, approvals, incidents and audit log integrity, as PDF or HTML.
