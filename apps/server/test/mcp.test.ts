@@ -54,6 +54,17 @@ test('the tools are generated from the catalog, with the policy in their descrip
   await client.close();
 });
 
+test('open_case with a reference the agent used before returns that case', async () => {
+  const client = await connect();
+  const args = { title: 'Dash ability', externalRef: 'clickup:86c1abcd', url: 'https://app.clickup.com/t/86c1abcd' };
+  const first = await call(client, 'open_case', args);
+  const again = await call(client, 'open_case', args);
+  assert.deepEqual(again.structuredContent, { caseId: (first.structuredContent as { caseId: string }).caseId, created: false });
+  assert.match(again.text, /already stands for this/);
+  const refused = await call(client, 'open_case', { title: 'Sneaky', url: 'javascript:alert(1)' });
+  assert.equal(refused.isError, true);
+});
+
 test('an agent opens a case, sends a mail that waits for approval, and sees it executed afterwards', async () => {
   const client = await connect();
   const opened = await call(client, 'open_case', { title: 'Customer wants a CSV export', source: 'mail' });

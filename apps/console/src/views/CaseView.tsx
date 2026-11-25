@@ -43,6 +43,18 @@ export function CaseView({ id }: { id: string }) {
       <PageHeader title={detail.data.title}>
         <span className="muted">
           <code>{caseReference(detail.data.number)}</code> · {detail.data.source ?? 'no source'} · opened <Time iso={detail.data.createdAt} />
+          {(detail.data.url || detail.data.externalRef) && (
+            <>
+              {' · '}
+              {detail.data.url ? (
+                <a href={detail.data.url} target="_blank" rel="noreferrer">
+                  {detail.data.externalRef ?? 'Open the original'}
+                </a>
+              ) : (
+                <code>{detail.data.externalRef}</code>
+              )}
+            </>
+          )}
         </span>
       </PageHeader>
 

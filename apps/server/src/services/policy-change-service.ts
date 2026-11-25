@@ -48,7 +48,7 @@ export class PolicyChangeService {
     if (!active) throw new ValidationError('No policy is active yet, so there is nothing to change');
     if (proposed.version === active.version) throw new ValidationError('The proposed policy is the active one; it changes nothing');
     await this.#agents.ensureTrimtab();
-    const caseId = command.caseId ?? (await this.#cases.open({ title: `Policy change: ${firstLine(summary)}`, source: 'policy', openedBy: command.by })).id;
+    const caseId = command.caseId ?? (await this.#cases.open({ title: `Policy change: ${firstLine(summary)}`, source: 'policy', openedBy: command.by })).case.id;
     return this.#actions.propose({
       caseId,
       agentId: TRIMTAB_AGENT_ID,

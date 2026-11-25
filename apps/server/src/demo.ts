@@ -150,7 +150,7 @@ export async function seedDemo({ agents, cases, actions }: Pick<Services, 'agent
     }
   }
   for (const demo of DEMO_CASES) {
-    const opened = await cases.open({ title: demo.title, source: demo.source, openedBy: SEED });
+    const { case: opened } = await cases.open({ title: demo.title, source: demo.source, openedBy: SEED });
     result.cases += 1;
     for (const action of demo.actions) {
       const created = await actions.propose({ ...action, caseId: opened.id });

@@ -30,7 +30,7 @@ test('a fresh installation has the default tenant, whose data stays in the publi
     ['default'],
   );
   assert.equal(schemaOf('default'), 'public');
-  const opened = await openCase(installation.pool('default'), { title: 'Old style', openedBy: CLI });
+  const { case: opened } = await openCase(installation.pool('default'), { title: 'Old style', openedBy: CLI });
   assert.deepEqual(
     (await listCases(admin)).map((summary) => summary.id),
     [opened.id],

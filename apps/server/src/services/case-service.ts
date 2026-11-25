@@ -1,9 +1,12 @@
 import type { Action, Actor, Case, CaseSummary } from '@trimtab/core';
-import { getCase, listActionsForCase, listCases, openCase, type Pool } from '@trimtab/db';
+import { getCase, listActionsForCase, listCases, openCase, type OpenedCase, type Pool } from '@trimtab/db';
 
 export interface OpenCaseCommand {
   title: string;
   source?: string | null;
+  /** Finds the case again: a second call with the same reference returns the first call's case. */
+  externalRef?: string | null;
+  url?: string | null;
   openedBy: Actor;
 }
 
@@ -15,7 +18,8 @@ export class CaseService {
     this.#pool = pool;
   }
 
-  open(command: OpenCaseCommand): Promise<Case> {
+  /** Opens a case, or returns the one with the same external reference (`created: false`). */
+  open(command: OpenCaseCommand): Promise<OpenedCase> {
     return openCase(this.#pool, command);
   }
 

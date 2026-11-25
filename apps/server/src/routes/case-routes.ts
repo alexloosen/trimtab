@@ -6,6 +6,8 @@ import { ID_PARAMS, type IdParams } from './schemas.ts';
 interface OpenCaseBody {
   title: string;
   source?: string;
+  externalRef?: string;
+  url?: string;
 }
 
 const OPEN_CASE_BODY = {
@@ -15,10 +17,16 @@ const OPEN_CASE_BODY = {
   properties: {
     title: { type: 'string', minLength: 1, maxLength: 500 },
     source: { type: 'string', minLength: 1, maxLength: 200 },
+    externalRef: { type: 'string', minLength: 1, maxLength: 300 },
+    // Shown as a link in the console, so only web addresses.
+    url: { type: 'string', pattern: '^https?://', maxLength: 2000 },
   },
 } as const;
 
-/** Cases are opened by agents (e.g. intake on a new mail) or by approvers; everyone logged in can read them. */
+/**
+ * Cases are opened by agents (e.g. intake on a new mail) or by approvers; everyone logged in can read
+ * them. With an external reference, opening is idempotent: the case that has it comes back with 200.
+ */
 export const caseRoutes: FastifyPluginAsync = async (api) => {
   const read = { onRequest: requireRole('auditor') };
 
@@ -30,8 +38,8 @@ export const caseRoutes: FastifyPluginAsync = async (api) => {
     async (request, reply) => {
       const caller = callerOf(request);
       if (caller.kind === 'agent') assertMayOpenCase(caller.run);
-      const created = await servicesOf(request).cases.open({ ...request.body, openedBy: actorOfCaller(caller) });
-      return reply.code(201).send(created);
+      const opened = await servicesOf(request).cases.open({ ...request.body, openedBy: actorOfCaller(caller) });
+      return reply.code(opened.created ? 201 : 200).send(opened.case);
     },
   );
 

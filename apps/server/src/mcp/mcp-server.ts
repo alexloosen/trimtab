@@ -73,6 +73,13 @@ const STATUS_TOOLS: Tool[] = [
       properties: {
         title: { type: 'string', minLength: 1, maxLength: 500 },
         source: { type: 'string', minLength: 1, maxLength: 200, description: 'Where the request came from, e.g. "mail".' },
+        externalRef: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 300,
+          description: 'What the case stands for elsewhere, e.g. "clickup:86c1abcd". If a case has it already, that case is returned instead of a new one.',
+        },
+        url: { type: 'string', pattern: '^https?://', maxLength: 2000, description: 'Where people find it, e.g. the ticket page.' },
       },
     },
   },
@@ -198,6 +205,22 @@ function requireString(args: Record<string, unknown>, name: string): string {
   return value;
 }
 
+function optionalString(args: Record<string, unknown>, name: string, maxLength = 300): string | null {
+  const value = args[name];
+  if (value === undefined) return null;
+  if (typeof value !== 'string' || value === '' || value.length > maxLength) {
+    throw new ValidationError(`${name} must be a non-empty string of at most ${maxLength} characters`);
+  }
+  return value;
+}
+
+/** The console shows it as a link, so only web addresses. */
+function optionalUrl(args: Record<string, unknown>, name: string): string | null {
+  const value = optionalString(args, name, 2000);
+  if (value !== null && !/^https?:\/\//.test(value)) throw new ValidationError(`${name} must start with http:// or https://`);
+  return value;
+}
+
 function requireObject(args: Record<string, unknown>, name: string, optional = false): JsonObject | undefined {
   const value = args[name];
   if (value === undefined && optional) return undefined;
@@ -243,12 +266,15 @@ export function createMcpServer(services: Services, policy: Policy, agent: Agent
       switch (request.params.name) {
         case 'open_case': {
           assertMayOpenCase(run);
-          const opened = await services.cases.open({
+          const { case: opened, created } = await services.cases.open({
             title: requireString(args, 'title'),
-            source: typeof args.source === 'string' ? args.source : null,
+            source: optionalString(args, 'source'),
+            externalRef: optionalString(args, 'externalRef'),
+            url: optionalUrl(args, 'url'),
             openedBy: { type: 'agent', id: agent.id },
           });
-          return { content: [{ type: 'text', text: `Case ${opened.id} opened: ${opened.title}` }], structuredContent: { caseId: opened.id } };
+          const text = created ? `Case ${opened.id} opened: ${opened.title}` : `Case ${opened.id} already stands for this: ${opened.title}`;
+          return { content: [{ type: 'text', text }], structuredContent: { caseId: opened.id, created } };
         }
         case 'action_status': {
           const action = await services.actions.get(requireString(args, 'actionId'));

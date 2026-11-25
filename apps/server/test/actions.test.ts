@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { beforeEach, test } from 'node:test';
-import type { Action, CaseSummary } from '@trimtab/core';
+import type { Action, Case, CaseSummary } from '@trimtab/core';
 import type { Policy } from '@trimtab/policy';
 import { apiClient, useTestApp } from './helpers.ts';
 
@@ -56,6 +56,55 @@ test('agents can open cases too, recorded as the agent', async () => {
   const entry = (await api.auditEntries()).at(-1);
   assert.deepEqual([entry?.eventType, entry?.actor], ['case.opened', { type: 'agent', id: 'clarifier' }]);
   assert.equal((await api.inject({ method: 'POST', url: '/api/cases', payload: { title: 'x' } }, 'auditor')).statusCode, 403);
+});
+
+test('opening a case for the same ticket again returns the first case and records nothing new', async () => {
+  const open = (title: string) =>
+    context.app.inject({
+      method: 'POST',
+      url: '/api/cases',
+      headers: { authorization: `Bearer ${token}` },
+      payload: { title, source: 'clickup', externalRef: 'clickup:86c1abcd', url: 'https://app.clickup.com/t/86c1abcd' },
+    });
+  // Two workflow runs for the same ticket at once still share one case.
+  const [first, second] = await Promise.all([open('Dash ability'), open('Dash ability')]);
+  assert.deepEqual([first.statusCode, second.statusCode].sort(), [200, 201]);
+  const opened = first.json<Case>();
+  assert.equal(second.json<Case>().id, opened.id);
+  assert.equal(opened.externalRef, 'clickup:86c1abcd');
+  assert.equal(opened.url, 'https://app.clickup.com/t/86c1abcd');
+
+  const later = await open('Renamed in the meantime');
+  assert.equal(later.statusCode, 200);
+  assert.deepEqual(later.json<Case>(), opened, 'finding a case leaves it as it was');
+  const openedEntries = (await api.auditEntries()).filter((e) => e.eventType === 'case.opened' && e.caseId === opened.id);
+  assert.equal(openedEntries.length, 1);
+  assert.deepEqual(openedEntries[0]?.payload, {
+    title: 'Dash ability',
+    source: 'clickup',
+    number: opened.number,
+    externalRef: 'clickup:86c1abcd',
+    url: 'https://app.clickup.com/t/86c1abcd',
+  });
+
+  const other = await context.app.inject({
+    method: 'POST',
+    url: '/api/cases',
+    headers: { authorization: `Bearer ${token}` },
+    payload: { title: 'Another ticket', externalRef: 'clickup:86c1ffff' },
+  });
+  assert.equal(other.statusCode, 201);
+  assert.notEqual(other.json<Case>().id, opened.id);
+});
+
+test('a case link must be a web address', async () => {
+  const res = await context.app.inject({
+    method: 'POST',
+    url: '/api/cases',
+    headers: { authorization: `Bearer ${token}` },
+    payload: { title: 'Sneaky', url: 'javascript:alert(1)' },
+  });
+  assert.equal(res.statusCode, 400);
 });
 
 test('the policy approves T1, rejects denied types and queues unknown ones as T3', async () => {

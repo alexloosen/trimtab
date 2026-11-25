@@ -26,6 +26,8 @@ interface CaseRow {
   number: string;
   title: string;
   source: string | null;
+  external_ref: string | null;
+  url: string | null;
   status: CaseStatus;
   created_at: Date;
 }
@@ -36,6 +38,8 @@ function toCase(row: CaseRow): Case {
     number: Number(row.number),
     title: row.title,
     source: row.source,
+    externalRef: row.external_ref,
+    url: row.url,
     status: row.status,
     createdAt: row.created_at.toISOString(),
   };
@@ -44,29 +48,48 @@ function toCase(row: CaseRow): Case {
 export interface OpenCaseInput {
   title: string;
   source?: string | null;
+  externalRef?: string | null;
+  url?: string | null;
   openedBy: Actor;
+}
+
+/** A case and whether this call opened it or found it by its external reference. */
+export interface OpenedCase {
+  case: Case;
+  created: boolean;
 }
 
 /** Inserts and audits a case inside a running transaction, for callers that store more with it. */
 export async function insertCase(client: PoolClient, input: OpenCaseInput): Promise<Case> {
-  const inserted = await client.query<CaseRow>('INSERT INTO cases (id, title, source) VALUES ($1, $2, $3) RETURNING *', [
-    randomUUID(),
-    input.title,
-    input.source ?? null,
-  ]);
+  const inserted = await client.query<CaseRow>(
+    'INSERT INTO cases (id, title, source, external_ref, url) VALUES ($1, $2, $3, $4, $5) RETURNING *',
+    [randomUUID(), input.title, input.source ?? null, input.externalRef ?? null, input.url ?? null],
+  );
   const created = toCase(inserted.rows[0]!);
   await appendAudit(client, {
     actor: input.openedBy,
     eventType: 'case.opened',
     subject: { type: 'case', id: created.id },
     caseId: created.id,
-    payload: { title: created.title, source: created.source, number: created.number },
+    payload: { title: created.title, source: created.source, number: created.number, externalRef: created.externalRef, url: created.url },
   });
   return created;
 }
 
-export async function openCase(pool: Pool, input: OpenCaseInput): Promise<Case> {
-  return withTransaction(pool, (client) => insertCase(client, input));
+/**
+ * Opens a case, or with an external reference returns the case that already has it. Finding one
+ * changes nothing and writes no audit entry. Two callers with the same new reference at once are
+ * serialized by a lock on that reference, so only one case is opened.
+ */
+export async function openCase(pool: Pool, input: OpenCaseInput): Promise<OpenedCase> {
+  return withTransaction(pool, async (client) => {
+    if (input.externalRef) {
+      await client.query("SELECT pg_advisory_xact_lock(hashtext(current_schema() || ':case:' || $1))", [input.externalRef]);
+      const found = await client.query<CaseRow>('SELECT * FROM cases WHERE external_ref = $1', [input.externalRef]);
+      if (found.rows[0]) return { case: toCase(found.rows[0]), created: false };
+    }
+    return { case: await insertCase(client, input), created: true };
+  });
 }
 
 export async function findCaseByNumber(pool: Pool | PoolClient, number: number): Promise<Case | null> {

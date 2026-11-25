@@ -29,6 +29,7 @@ One short record per decision a newcomer would otherwise question. Records are n
 | [0023](0023-configuration-per-tenant.md) | Configuration per tenant | Accepted |
 | [0024](0024-n8n-connector.md) | The n8n connector | Accepted |
 | [0025](0025-evidence-reports.md) | Evidence reports, as HTML and PDF | Accepted |
+| [0026](0026-cases-for-things-in-other-systems.md) | Cases for things in other systems | Accepted |
 
 ## Template
 

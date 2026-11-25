@@ -149,6 +149,10 @@ export interface Case {
   number: number;
   title: string;
   source: string | null;
+  /** What the case stands for in another system, e.g. `clickup:86c1abcd`; unique, so it finds the case again. */
+  externalRef: string | null;
+  /** Where people find that, e.g. the ticket's page. */
+  url: string | null;
   status: CaseStatus;
   createdAt: string;
 }

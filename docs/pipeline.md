@@ -35,7 +35,7 @@ In n8n, create two Header Auth credentials:
 
 Then, in a copy of the pipeline's workflow:
 
-1. **Where the workflow wrote its result,** it opens a case (`POST /api/cases`), then proposes the action (`POST /api/actions`) with `callbackUrl: {{ $execution.resumeUrl }}`.
+1. **Where the workflow wrote its result,** it opens a case (`POST /api/cases`), then proposes the action (`POST /api/actions`) with `callbackUrl: {{ $execution.resumeUrl }}`. With the ticket as `externalRef` (`clickup:<task id>`) and its `url`, every workflow that works on the ticket finds the same case, and the case page links to the ticket. A workflow that spends money before it proposes (an agent run) opens the case first: a paused agent's token is refused there, so a kill switch stops the run before it costs anything.
 2. **Then it waits** at a Wait node ("on webhook call", POST, with a time limit). Trimtab calls the resume URL once the action is refused, rejected, carried out or has failed. The body says which, with the decision and the result.
 3. **The writes move to an executor workflow:** a Webhook node on the path the n8n file names, authenticated with the webhook token and answering through a "Respond to Webhook" node. It does what the action says with the pipeline's own credentials and answers with a `summary`. Each call names the action (`actionId`), so a retry can be recognised, and is signed (`x-trimtab-signature`) for workflows that check signatures.
 
