@@ -244,11 +244,18 @@ Work packages, in this order (each ends with green CI and updated docs):
      - Other tenants run simulated, without runner, pipeline or mail, until package 3 configures them.
      - `tenant add` activates the policy file as the tenant's first policy.
      - Also fixed: on phones, the sidebar's footer (account, logout, now the tenant) was hidden; it is a row under the navigation now.
-3. **Configuration per tenant.**
+3. ✅ **Configuration per tenant.**
    - What's per tenant: policy (versions and changes), pipeline, roles, connectors, mailbox and budgets.
    - Where it's described: one file per tenant (`tenants/<id>.yaml`) names its settings. Secrets are referenced by the name of an environment variable, never written into the file.
    - The default tenant: it keeps today's environment variables, so existing setups need no file.
    - Background jobs: the mail watcher, pull request watcher, pipeline engine, breakers and runner work per tenant.
+   - As built ([ADR 0023](decisions/0023-configuration-per-tenant.md)):
+     - The file's keys: the tenant file uses the names of the environment settings, so the validation and the documentation are the same.
+     - What a tenant gets: installation settings come from the environment, nothing tenant-specific is inherited. Secrets must be `${VARIABLE}` references.
+     - Budgets: they stay in each tenant's policy, where they already were.
+     - How it's built: one setup per tenant; `buildApp` builds and runs every tenant the same way.
+     - CLI: commands with `--tenant` use that tenant's file.
+     - Checked live: two tenants with their own GreenMail mailboxes; each one's mail opened a case in that tenant only.
 4. **n8n connector.** Covered by a new ADR.
    - Action types: a tenant can declare its own types in its configuration, with their target and payload schemas, so an external pipeline's effects (e.g. `ticket.move`, `ticket.tag`) are rated and validated like built-in ones.
    - Execution: the n8n connector carries them out by calling a webhook per type. The call is signed, and the action's id serves as idempotency key. An optional undo webhook makes a type undoable (ADR 0017).

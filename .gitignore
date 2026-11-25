@@ -5,3 +5,5 @@ node_modules/
 coverage/
 dist/
 data/
+# Tenants' configuration belongs to an installation (ADR 0023); only the example is shared.
+tenants/*.yaml

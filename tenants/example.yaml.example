@@ -1,0 +1,26 @@
+# A tenant's configuration (ADR 0023): copy to tenants/<tenant id>.yaml. It uses the names of the
+# environment settings (see .env.example) for what a tenant has of its own. Anything not set here
+# is off for this tenant; nothing is taken over from the default tenant's environment.
+# Secrets are never written here: write ${VARIABLE} and set that variable for the server.
+
+# Its first policy, activated when the tenant has none yet.
+TRIMTAB_POLICY_FILE: policies/default.yaml
+
+# Its mailbox: customer mail in, its mail out.
+TRIMTAB_IMAP_HOST: imap.example.com
+TRIMTAB_IMAP_USER: support@acme.example
+TRIMTAB_IMAP_PASSWORD: ${ACME_IMAP_PASSWORD}
+TRIMTAB_SMTP_HOST: smtp.example.com
+TRIMTAB_SMTP_USER: support@acme.example
+TRIMTAB_SMTP_PASSWORD: ${ACME_SMTP_PASSWORD}
+TRIMTAB_MAIL_FROM: Acme Support <support@acme.example>
+
+# Its repositories, with a token limited to them.
+# TRIMTAB_GITHUB_TOKEN: ${ACME_GITHUB_TOKEN}
+# TRIMTAB_GITHUB_REPOS: acme/app
+
+# Agents Trimtab starts for it, and the pipeline that decides which.
+# TRIMTAB_RUNNER: claude-code
+# TRIMTAB_RUN_MAX_USD: 3
+# TRIMTAB_PIPELINE: on
+# TRIMTAB_PIPELINE_FILE: pipelines/customer-request.yaml

@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import fastifyCookie from '@fastify/cookie';
 import fastifyStatic from '@fastify/static';
 import type { ConnectorCatalog, GithubApi } from '@trimtab/connectors';
+import { DEFAULT_TENANT_ID } from '@trimtab/core';
 import type { Installation, Pool } from '@trimtab/db';
 import type { Pipeline } from '@trimtab/pipeline';
 import Fastify, { type FastifyInstance } from 'fastify';
@@ -44,8 +45,29 @@ import {
 } from './services/index.ts';
 import type { Mailer } from './mail/mailer.ts';
 
-export interface AppOptions {
-  /** The default tenant's pool (ADR 0021). */
+/**
+ * What a tenant works with besides its data (ADR 0023). Everything is optional: a tenant without it
+ * simulates every action, starts no agents and reads no mail.
+ */
+export interface TenantOptions {
+  /** The connectors that carry out actions; everything simulated by default. */
+  catalog?: ConnectorCatalog;
+  /** Sends notification mails to approvers; without it, nobody is notified and replies can't decide. */
+  mailer?: Mailer | null;
+  /** Starting agents on cases (ADR 0010); off if not given. */
+  runner?: Omit<RunnerOptions, 'onError'>;
+  /** Starts runs when things happen on cases (ADR 0012), while background jobs run; needs the runner. */
+  pipeline?: Pipeline | null;
+  /** Inbound mail: the mailbox to watch while background jobs run, and how often. Off if not given. */
+  mail?: { imap: ImapSettings; pollMs: number };
+  /** Pull requests opened by actions: watched for reviews and merges while background jobs run. Off if not given. */
+  github?: { api: GithubApi; pollMs: number };
+  /** Where audit anchors are kept; in memory if not given. */
+  anchors?: AnchorSink;
+}
+
+export interface AppOptions extends TenantOptions {
+  /** The default tenant's pool (ADR 0021); the TenantOptions fields above are the default tenant's. */
   pool: Pool;
   /** Where the default tenant's policy comes from: in production the database (StoredPolicy, ADR 0018). */
   policy: PolicySource;
@@ -54,31 +76,17 @@ export interface AppOptions {
    * tenant is served.
    */
   installation?: Installation;
-  /** Where another tenant's audit anchors are kept; in memory if not given. */
-  anchorsFor?: (tenantId: string) => AnchorSink;
-  /** The connectors that carry out actions; everything simulated by default. */
-  catalog?: ConnectorCatalog;
+  /** What another tenant works with, from its configuration (ADR 0023); nothing if not given. */
+  tenantOptions?: (tenantId: string) => TenantOptions | undefined;
   /**
    * Run the background jobs in this process: the executor loop, scheduled anchoring and the mail
    * watcher, all stopped when the app closes (anchoring once more on the way out). Off by default
    * so tests can drive execution and anchoring deterministically.
    */
   runBackgroundJobs?: boolean;
-  /** Sends notification mails to approvers; without it, nobody is notified and replies can't decide. */
-  mailer?: Mailer | null;
   /** Where people reach the console, for links in notification mails. */
   publicUrl?: string;
-  /** Starting agents on cases (ADR 0010); off if not given. */
-  runner?: Omit<RunnerOptions, 'onError'>;
-  /** Starts runs when things happen on cases (ADR 0012), while background jobs run; needs the runner. */
-  pipeline?: Pipeline | null;
-  /** Where audit anchors are kept; in memory if not given. */
-  anchors?: AnchorSink;
   anchorIntervalMs?: number;
-  /** Inbound mail: the mailbox to watch while background jobs run, and how often. Off if not given. */
-  mail?: { imap: ImapSettings; pollMs: number };
-  /** Pull requests opened by actions: watched for reviews and merges while background jobs run. Off if not given. */
-  github?: { api: GithubApi; pollMs: number };
   /** Send the session cookie only over HTTPS. */
   secureCookies?: boolean;
   sessionHours?: number;
@@ -89,53 +97,95 @@ export interface AppOptions {
   logger?: boolean;
 }
 
-/** Wires the services to the HTTP adapter: the REST API under /api and, if built, the console at /. */
+/** A tenant's services together with the watchers that feed them. */
+interface RunningTenant {
+  services: Services;
+  mailWatcher: ImapMailWatcher | null;
+  pullRequestWatcher: PullRequestWatcher | null;
+}
+
+async function startTenant({ services, mailWatcher, pullRequestWatcher }: RunningTenant): Promise<void> {
+  services.execution.start();
+  await services.runs.resume();
+  services.pipeline.start();
+  services.breakers.start();
+  services.audit.startAnchoring();
+  mailWatcher?.start();
+  pullRequestWatcher?.start();
+}
+
+async function stopTenant({ services, mailWatcher, pullRequestWatcher }: RunningTenant): Promise<void> {
+  await mailWatcher?.stop();
+  await pullRequestWatcher?.stop();
+  await services.pipeline.stop();
+  await services.breakers.stop();
+  // Before the executor: a stopping agent may still propose its last action.
+  await services.runs.stop();
+  await services.execution.stop();
+  // After the executor, so its last audit entries are anchored too.
+  await services.audit.stopAnchoring();
+}
+
+/** Wires every tenant's services to the HTTP adapter: the REST API under /api and, if built, the console at /. */
 export function buildApp(options: AppOptions): FastifyInstance {
-  const { pool, policy, catalog, anchors, runBackgroundJobs = false, secureCookies = false, consoleDir, logger = false } = options;
+  const { pool, policy, runBackgroundJobs = false, secureCookies = false, consoleDir, logger = false } = options;
   const sessionHours = options.sessionHours ?? DEFAULT_AUTH_OPTIONS.sessionHours;
   // Reject unknown fields instead of silently dropping them (Fastify's default).
   const app = Fastify({ logger, ajv: { customOptions: { removeAdditional: false } } });
   const logged = (what: string) => (error: unknown) => app.log.error(error, what);
-  // What every tenant's services share; connectors, runner, pipeline and mail are the default tenant's.
-  const common: Partial<ServiceOptions> = {
-    auth: { sessionHours },
-    execution: { ...DEFAULT_EXECUTION_OPTIONS, onError: logged('Executor error') },
-    anchoring: { intervalMs: options.anchorIntervalMs ?? DEFAULT_ANCHORING_OPTIONS.intervalMs, onError: logged('Anchoring error') },
-    breakers: { ...DEFAULT_BREAKER_OPTIONS, onError: logged('Breaker error') },
-    trustRamp: { onError: logged('Trust ramp error') },
-  };
-  const services = createServices(pool, policy, {
-    ...common,
-    catalog,
-    anchors,
-    runner: { ...(options.runner ?? DEFAULT_RUNNER_OPTIONS), onError: logged('Runner error') },
-    pipeline: { ...DEFAULT_PIPELINE_OPTIONS, pipeline: options.pipeline ?? null, onError: logged('Pipeline error') },
-    notifications: {
-      ...DEFAULT_NOTIFICATION_OPTIONS,
-      mailer: options.mailer ?? null,
-      publicUrl: options.publicUrl ?? DEFAULT_NOTIFICATION_OPTIONS.publicUrl,
-      onError: logged('Notification error'),
-    },
-  });
 
-  // Other tenants (ADR 0022): until they have a configuration of their own, everything they do is
-  // simulated, and they start no agents and read no mail, so no tenant acts with another's credentials.
-  const started: Services[] = [];
+  /** One tenant's services and watchers, from what it works with. */
+  function buildTenant(tenantId: string, tenantPool: Pool, tenantPolicy: PolicySource, tenant: TenantOptions): RunningTenant {
+    const label = tenantId === DEFAULT_TENANT_ID ? '' : ` (${tenantId})`;
+    const services = createServices(tenantPool, tenantPolicy, {
+      tenantId,
+      auth: { sessionHours },
+      execution: { ...DEFAULT_EXECUTION_OPTIONS, onError: logged(`Executor error${label}`) },
+      anchoring: { intervalMs: options.anchorIntervalMs ?? DEFAULT_ANCHORING_OPTIONS.intervalMs, onError: logged(`Anchoring error${label}`) },
+      breakers: { ...DEFAULT_BREAKER_OPTIONS, onError: logged(`Breaker error${label}`) },
+      trustRamp: { onError: logged(`Trust ramp error${label}`) },
+      catalog: tenant.catalog,
+      anchors: tenant.anchors ?? new MemoryAnchorSink(),
+      runner: { ...(tenant.runner ?? DEFAULT_RUNNER_OPTIONS), onError: logged(`Runner error${label}`) },
+      pipeline: { ...DEFAULT_PIPELINE_OPTIONS, pipeline: tenant.pipeline ?? null, onError: logged(`Pipeline error${label}`) },
+      notifications: {
+        ...DEFAULT_NOTIFICATION_OPTIONS,
+        mailer: tenant.mailer ?? null,
+        publicUrl: options.publicUrl ?? DEFAULT_NOTIFICATION_OPTIONS.publicUrl,
+        onError: logged(`Notification error${label}`),
+      },
+    } satisfies Partial<ServiceOptions>);
+    const mailWatcher = tenant.mail
+      ? new ImapMailWatcher(
+          tenant.mail.imap,
+          // Replies to approval notifications first; everything else is customer mail.
+          async (message) => (await services.approvals.handleReply(message)) || (await services.messages.receive(message)) !== null,
+          { pollMs: tenant.mail.pollMs, onError: logged(`Mail watcher error${label}`) },
+        )
+      : null;
+    const pullRequestWatcher = tenant.github
+      ? new PullRequestWatcher(tenant.github.api, services.pullRequests, {
+          pollMs: tenant.github.pollMs,
+          onError: logged(`Pull request watcher error${label}`),
+        })
+      : null;
+    return { services, mailWatcher, pullRequestWatcher };
+  }
+
+  const running: RunningTenant[] = [buildTenant(DEFAULT_TENANT_ID, pool, policy, options)];
+  // Other tenants (ADR 0022) work with what their configuration gives them, and nothing of the
+  // default tenant's, so no tenant acts with another's credentials (ADR 0023).
   const tenants = new TenantServices({
-    default: services,
+    default: running[0]!.services,
     installation: options.installation ?? null,
-    factory: (tenantId, tenantPool) =>
-      createServices(tenantPool, new StoredPolicy(tenantPool), {
-        ...common,
-        tenantId,
-        anchors: options.anchorsFor?.(tenantId) ?? new MemoryAnchorSink(),
-      }),
+    factory: (tenantId, tenantPool) => {
+      const tenant = buildTenant(tenantId, tenantPool, new StoredPolicy(tenantPool), options.tenantOptions?.(tenantId) ?? {});
+      running.push(tenant);
+      return tenant.services;
+    },
     onBuilt: (built) => {
-      if (!runBackgroundJobs) return;
-      built.execution.start();
-      built.breakers.start();
-      built.audit.startAnchoring();
-      started.push(built);
+      const tenant = running.find((candidate) => candidate.services === built);
+      if (runBackgroundJobs && tenant) startTenant(tenant).catch(logged(`Could not start the background jobs of ${built.tenantId}`));
     },
   });
 
@@ -170,49 +220,14 @@ export function buildApp(options: AppOptions): FastifyInstance {
     app.register(fastifyStatic, { root: consoleDir });
   }
 
-  const mailWatcher = options.mail
-    ? new ImapMailWatcher(
-        options.mail.imap,
-        // Replies to approval notifications first; everything else is customer mail.
-        async (message) => (await services.approvals.handleReply(message)) || (await services.messages.receive(message)) !== null,
-        { pollMs: options.mail.pollMs, onError: (error) => app.log.error(error, 'Mail watcher error') },
-      )
-    : null;
-
-  const pullRequestWatcher = options.github
-    ? new PullRequestWatcher(options.github.api, services.pullRequests, {
-        pollMs: options.github.pollMs,
-        onError: (error) => app.log.error(error, 'Pull request watcher error'),
-      })
-    : null;
-
   if (runBackgroundJobs) {
     app.addHook('onReady', async () => {
-      services.execution.start();
-      await services.runs.resume();
-      services.pipeline.start();
-      services.breakers.start();
-      services.audit.startAnchoring();
-      mailWatcher?.start();
-      pullRequestWatcher?.start();
-      // The other tenants' executors, breakers and anchoring start as their services are built.
+      await startTenant(running[0]!);
+      // The other tenants' jobs start as their services are built.
       await tenants.loadAll();
     });
     app.addHook('onClose', async () => {
-      await mailWatcher?.stop();
-      await pullRequestWatcher?.stop();
-      await services.pipeline.stop();
-      await services.breakers.stop();
-      // Before the executor: a stopping agent may still propose its last action.
-      await services.runs.stop();
-      await services.execution.stop();
-      // After the executor, so its last audit entries are anchored too.
-      await services.audit.stopAnchoring();
-      for (const other of started) {
-        await other.breakers.stop();
-        await other.execution.stop();
-        await other.audit.stopAnchoring();
-      }
+      for (const tenant of running) await stopTenant(tenant);
     });
   }
 

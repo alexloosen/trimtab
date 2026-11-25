@@ -80,7 +80,7 @@ npm run trimtab -- tenant add acme --name "Acme Corp"
 npm run trimtab -- --tenant acme user add anna --name "Anna" --role admin
 ```
 
-`tenant add` creates the tenant and activates the policy file as its first policy. People log in with the tenant's id; each tenant has its own accounts. The console switches between the tenants a browser is logged in to. An agent's token names its tenant, so agents need nothing else. Each tenant's audit log has its own chain and anchors (`audit-anchors.acme.jsonl` beside the default file). For now, tenants other than the default one simulate every action and start no agents.
+`tenant add` creates the tenant and activates the policy file as its first policy. People log in with the tenant's id; each tenant has its own accounts. The console switches between the tenants a browser is logged in to. An agent's token names its tenant, so agents need nothing else. Each tenant's audit log has its own chain and anchors (`audit-anchors.acme.jsonl` beside the default file). A tenant runs for real once it has a configuration of its own ([ADR 0023](docs/decisions/0023-configuration-per-tenant.md)): `tenants/<id>.yaml`, with the names of the environment settings for its policy file, mailbox, GitHub, runner and pipeline (see [`tenants/example.yaml.example`](tenants/example.yaml.example)). Secrets are written as `${VARIABLE}` and set in the server's environment. A tenant takes nothing tenant-specific from the environment, so it never works with the default tenant's credentials. Without a file, a tenant simulates every action and starts no agents. Changes to a file take effect when the server restarts.
 
 ## Policy
 

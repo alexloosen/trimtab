@@ -26,6 +26,7 @@ One short record per decision a newcomer would otherwise question. Records are n
 | [0020](0020-track-record-and-trust-ramp.md) | Track record and trust ramp | Accepted |
 | [0021](0021-tenants-as-schemas.md) | Tenants as Postgres schemas | Accepted |
 | [0022](0022-people-and-agents-per-tenant.md) | People and agents per tenant | Accepted |
+| [0023](0023-configuration-per-tenant.md) | Configuration per tenant | Accepted |
 
 ## Template
 

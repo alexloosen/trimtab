@@ -3,17 +3,17 @@ import { randomUUID } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import { ImapFlow } from 'imapflow';
-import { shadowedRules, type Policy } from '@trimtab/policy';
-import type { Actor, Agent, Role, User } from '@trimtab/core';
-import { DEFAULT_TENANT_ID } from '@trimtab/core';
+import { DEFAULT_TENANT_ID, type Actor, type Agent, type Role, type User } from '@trimtab/core';
 import { Installation, type Pool } from '@trimtab/db';
-import { anchorFileFor, describePolicyFile, loadConfig, loadPipeline, loadPolicy, parseAddress } from './config.ts';
+import { shadowedRules, type Policy } from '@trimtab/policy';
+import { anchorFileFor, describePolicyFile, loadConfig, loadPipeline, loadPolicy, parseAddress, type Config } from './config.ts';
 import { resetDemo } from './demo-reset.ts';
 import { SmtpMailer } from './mail/mailer.ts';
 import { parseMail } from './mail/parse-mail.ts';
 import { loadRoles } from './runner/roles.ts';
 import { seedDemo } from './demo.ts';
 import { checkedPolicy, createServices, FileAnchorSink, StoredPolicy, type AgentWithToken, type Services, type UserWithPassword } from './services/index.ts';
+import { configForTenant } from './tenant-config.ts';
 
 const USAGE = `Usage: trimtab <command>
 
@@ -67,6 +67,8 @@ interface Context {
   /** The pool of the tenant the command works on. */
   pool: Pool;
   installation: Installation;
+  /** The configuration of the tenant the command works on (ADR 0023). */
+  config: Config;
   /** Positional arguments after the command words. */
   args: string[];
   options: { description?: string; name?: string; role?: string; reason?: string };
@@ -124,8 +126,8 @@ const COMMANDS: Record<string, Command> = {
     const id = requireId(args, 'trimtab tenant add <id> --name <name>');
     if (!options.name) throw new UsageError('trimtab tenant add <id> --name <name>');
     const tenant = await installation.createTenant({ id, name: options.name, by: CLI });
-    // Its first policy is the policy file, as the server does for the default tenant (ADR 0018).
-    const config = loadConfig();
+    // Its first policy is its policy file (its own, if tenants/<id>.yaml names one), as the server does (ADR 0018).
+    const config = await configForTenant(tenant.id, process.env);
     const pool = installation.pool(tenant.id);
     const policy = await createServices(pool, new StoredPolicy(pool), { tenantId: tenant.id }).policyVersions.fromFile(
       await readFile(config.policyFile, 'utf8'),
@@ -163,8 +165,7 @@ const COMMANDS: Record<string, Command> = {
     );
     return 0;
   },
-  'demo seed': async ({ services }) => {
-    const config = loadConfig();
+  'demo seed': async ({ services, config }) => {
     const policy = await services.policyVersions.fromFile(await readFile(config.policyFile, 'utf8'), config.policyFile, CLI);
     console.log(describePolicyFile(policy, config.policyFile));
     const result = await seedDemo(services);
@@ -174,8 +175,7 @@ const COMMANDS: Record<string, Command> = {
     );
     return 0;
   },
-  'policy status': async ({ services }) => {
-    const config = loadConfig();
+  'policy status': async ({ services, config }) => {
     const active = await services.policyVersions.active();
     const file = await loadPolicy(config.policyFile);
     if (!active) {
@@ -211,18 +211,16 @@ const COMMANDS: Record<string, Command> = {
     console.log(`Wrote ${active.version} (version ${active.seq}) to ${file}.`);
     return 0;
   },
-  'policy propose': async ({ services, options }) => {
+  'policy propose': async ({ services, options, config }) => {
     if (!options.reason) throw new UsageError('trimtab policy propose --reason <text>   (proposes the policy file as a change)');
-    const config = loadConfig();
     const source = await readFile(config.policyFile, 'utf8');
     printShadowedRules(checkedPolicy(source));
     const action = await services.policyChanges.propose({ source, summary: options.reason, by: CLI });
     console.log(`Proposed ${config.policyFile} as a policy change (${action.riskTier}, ${action.status}); it waits in the console's inbox.`);
     return 0;
   },
-  'policy activate': async ({ services, options }) => {
+  'policy activate': async ({ services, options, config }) => {
     if (!options.reason) throw new UsageError('trimtab policy activate --reason <text>   (activates the policy file)');
-    const config = loadConfig();
     const active = await services.policyVersions.active();
     const activated = await services.policyVersions.activate({
       source: await readFile(config.policyFile, 'utf8'),
@@ -370,7 +368,7 @@ Password for ${id} (shown only once):
   }
 
   if (name === 'demo mail') {
-    const config = loadConfig();
+    const config = await configForTenant(values.tenant ?? DEFAULT_TENANT_ID, process.env);
     const text = positionals.slice(2).join(' ').trim();
     if (!text) throw new UsageError('trimtab demo mail [--from <address>] [--subject <subject>] [--case TT-<n>] <text>');
     if (!config.smtp || !config.mailFrom) throw new Error('demo mail needs TRIMTAB_SMTP_HOST and TRIMTAB_MAIL_FROM');
@@ -394,7 +392,7 @@ Password for ${id} (shown only once):
   }
 
   if (name === 'demo inbox') {
-    const config = loadConfig();
+    const config = await configForTenant(values.tenant ?? DEFAULT_TENANT_ID, process.env);
     const address = requireId(positionals.slice(2), 'trimtab demo inbox <address> [--mailbox <name>]');
     if (!config.imap) throw new Error('demo inbox needs TRIMTAB_IMAP_HOST');
     // Trimtab's own mailbox with its account; anyone else's as GreenMail allows: the address as login and password.
@@ -432,7 +430,7 @@ ${mail.text.trim()}
   }
 
   if (name === 'policy check') {
-    const config = loadConfig();
+    const config = await configForTenant(values.tenant ?? DEFAULT_TENANT_ID, process.env);
     const policy = checkedPolicy(await readFile(config.policyFile, 'utf8'));
     const agents = policy.agents ? `${Object.keys(policy.agents).length} agents with capabilities` : 'no capabilities (every agent may propose everything)';
     console.log(
@@ -443,7 +441,7 @@ ${mail.text.trim()}
   }
 
   if (name === 'pipeline check') {
-    const config = loadConfig();
+    const config = await configForTenant(values.tenant ?? DEFAULT_TENANT_ID, process.env);
     if (!config.pipelineFile) {
       console.log('The pipeline is off (TRIMTAB_PIPELINE=off).');
       return 0;
@@ -469,7 +467,8 @@ ${mail.text.trim()}
     const pool = installation.pool(tenantId);
     const services = createServices(pool, new StoredPolicy(pool), { anchors: new FileAnchorSink(anchorFileFor(config.anchorFile, tenantId)) });
     const options = { description: values.description, name: values.name, role: values.role, reason: values.reason };
-    return await command({ services, pool, installation, args: positionals.slice(2), options });
+    const tenantConfig = await configForTenant(tenantId, process.env);
+    return await command({ services, pool, installation, config: tenantConfig, args: positionals.slice(2), options });
   } finally {
     await installation.end();
   }
