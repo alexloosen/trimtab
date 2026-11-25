@@ -220,13 +220,19 @@ Prerequisites, decided with the maintainer before the package that needs them:
 
 Work packages, in this order (each ends with green CI and updated docs):
 
-1. **Tenants in the data model.** Covered by a new ADR.
+1. ✅ **Tenants in the data model.** Covered by a new ADR.
    - Schema: a `tenants` table, and a tenant on every table that holds a tenant's data.
    - Existing data: it moves into a tenant `default`, so a single-tenant installation keeps working unchanged.
    - Scoping: stores take the tenant as a required argument, so no query can forget it. Whether Postgres row-level security backs this up is decided in the ADR.
    - Audit log: one hash chain and one anchor file per tenant, so a tenant's auditor verifies their own log without seeing anyone else's.
    - CLI: `trimtab tenant add` / `list`.
    - Scope: no other visible change yet.
+   - As built ([ADR 0021](decisions/0021-tenants-as-schemas.md)):
+     - Deviation: a Postgres schema per tenant instead of a tenant column. A tenant's pool works in its schema only, so stores stay unchanged and no query can reach another tenant by forgetting a filter. Row-level security isn't needed.
+     - The default tenant keeps `public`. The tenant list lives in the shared schema `trimtab`.
+     - Advisory locks include the schema.
+     - Anchors: one file per tenant beside the configured one.
+     - CLI: `--tenant <id>` works on every command.
 2. **People and agents per tenant.**
    - Agents and their tokens: they belong to one tenant; a token identifies the tenant.
    - People: they have a membership with a role per tenant, so one person can approve in one tenant and only read in another. A session carries the tenant it works in, and the console gets a tenant switcher.

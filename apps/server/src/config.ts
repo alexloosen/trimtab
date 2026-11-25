@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { parsePipeline, unknownRoles, type Pipeline } from '@trimtab/pipeline';
+import { DEFAULT_TENANT_ID } from '@trimtab/core';
 import { parsePolicy, type Policy } from '@trimtab/policy';
 import type { GithubConnectorSettings, SmtpSettings } from '@trimtab/connectors';
 import type { ImapSettings } from './mail/imap-watcher.ts';
@@ -163,6 +164,17 @@ function outgoingMail(env: NodeJS.ProcessEnv): Pick<Config, 'smtp' | 'simulateMa
   const mailFrom = parseAddress(env.TRIMTAB_MAIL_FROM);
   if (smtp && !mailFrom) throw new Error('TRIMTAB_SMTP_HOST is set, so TRIMTAB_MAIL_FROM must be set too');
   return { smtp, simulateMail: env.TRIMTAB_SIMULATE_MAIL === 'true', mailFrom, draftsMailbox: env.TRIMTAB_IMAP_DRAFTS_MAILBOX ?? 'Drafts' };
+}
+
+/**
+ * Where a tenant's audit anchors go (ADR 0021): the configured file for the default tenant, and a
+ * file beside it with the tenant's id for each other one, e.g. `audit-anchors.acme.jsonl`.
+ */
+export function anchorFileFor(anchorFile: string, tenantId: string): string {
+  if (tenantId === DEFAULT_TENANT_ID) return anchorFile;
+  const dot = anchorFile.lastIndexOf('.');
+  const slash = Math.max(anchorFile.lastIndexOf('/'), anchorFile.lastIndexOf('\\'));
+  return dot > slash ? `${anchorFile.slice(0, dot)}.${tenantId}${anchorFile.slice(dot)}` : `${anchorFile}.${tenantId}`;
 }
 
 export async function loadPolicy(file: string): Promise<Policy> {

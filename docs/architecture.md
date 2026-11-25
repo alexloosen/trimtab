@@ -73,7 +73,7 @@ pipelines/       ✅ Pipeline definitions (customer-request.yaml)
 policies/        ✅ Policy files
 ```
 
-A request flows in one direction: route (validates input, determines the actor) → service (checks the catalog, applies the policy, orchestrates) → store (SQL and the audit entry, in one transaction). Approved actions are picked up by the executor, which calls the connector the catalog names and records the result the same way. The MCP server is another adapter next to the routes, in `apps/server/src/mcp`, calling the same services.
+Each tenant's data lives in a Postgres schema of its own; services get that tenant's pool, whose connections work in its schema only ([ADR 0021](decisions/0021-tenants-as-schemas.md)). A request flows in one direction: route (validates input, determines the actor) → service (checks the catalog, applies the policy, orchestrates) → store (SQL and the audit entry, in one transaction). Approved actions are picked up by the executor, which calls the connector the catalog names and records the result the same way. The MCP server is another adapter next to the routes, in `apps/server/src/mcp`, calling the same services.
 
 ## Open design decisions
 

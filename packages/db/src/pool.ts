@@ -3,8 +3,26 @@ import pg from 'pg';
 export type Pool = pg.Pool;
 export type PoolClient = pg.PoolClient;
 
-export function createPool(connectionString: string): Pool {
-  return new pg.Pool({ connectionString });
+export interface PoolOptions {
+  /**
+   * The Postgres schema the pool's connections work in (ADR 0021): every unqualified table name
+   * resolves there, so a tenant's pool can't reach another tenant's tables. Default: `public`.
+   */
+  schema?: string;
+  /** Most connections the pool opens at once. */
+  max?: number;
+}
+
+const SCHEMA_NAME = /^[a-z_][a-z0-9_]{0,62}$/;
+
+export function createPool(connectionString: string, options: PoolOptions = {}): Pool {
+  if (options.schema !== undefined && !SCHEMA_NAME.test(options.schema)) throw new Error(`Not a schema name: ${options.schema}`);
+  return new pg.Pool({
+    connectionString,
+    max: options.max,
+    // Set by the server for each new connection, before any query runs on it.
+    options: options.schema ? `-c search_path=${options.schema}` : undefined,
+  });
 }
 
 /** Runs fn inside BEGIN/COMMIT on one connection and rolls back if it throws. */

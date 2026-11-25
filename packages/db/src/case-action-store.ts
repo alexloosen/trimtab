@@ -244,7 +244,7 @@ export async function proposeAction(
     if (agent.rows[0].status !== 'active') throw new PermissionError(`Agent ${input.agentId} is ${agent.rows[0].status}`);
     if (input.runId) await assertRunMayPropose(client, input.runId, input.agentId, input.caseId);
     // One proposal per agent at a time, so budgets and breakers count every earlier one (ADR 0016).
-    await client.query("SELECT pg_advisory_xact_lock(hashtext('agent:' || $1))", [input.agentId]);
+    await client.query("SELECT pg_advisory_xact_lock(hashtext(current_schema() || ':agent:' || $1))", [input.agentId]);
     const { rate, repeatBreakers } = await rating(client);
     const rated = rate(await countRecentProposals(client, input.agentId));
     const { evaluation, tripped } = await checkRepeats(client, input, repeatBreakers, await heldWhileHalted(client, rated));

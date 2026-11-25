@@ -5,8 +5,9 @@ import { parseArgs } from 'node:util';
 import { ImapFlow } from 'imapflow';
 import { shadowedRules, type Policy } from '@trimtab/policy';
 import type { Actor, Agent, Role, User } from '@trimtab/core';
-import { createPool, migrate, type Pool } from '@trimtab/db';
-import { describePolicyFile, loadConfig, loadPipeline, loadPolicy, parseAddress } from './config.ts';
+import { DEFAULT_TENANT_ID } from '@trimtab/core';
+import { Installation, type Pool } from '@trimtab/db';
+import { anchorFileFor, describePolicyFile, loadConfig, loadPipeline, loadPolicy, parseAddress } from './config.ts';
 import { resetDemo } from './demo-reset.ts';
 import { SmtpMailer } from './mail/mailer.ts';
 import { parseMail } from './mail/parse-mail.ts';
@@ -17,7 +18,9 @@ import { checkedPolicy, createServices, FileAnchorSink, StoredPolicy, type Agent
 const USAGE = `Usage: trimtab <command>
 
 Commands:
-  db migrate                              Apply pending database migrations
+  db migrate                              Apply pending migrations to the shared schema and every tenant
+  tenant add <id> --name <name>           Add a tenant: its own schema, policy, people and audit log
+  tenant list                             List the installation's tenants
   audit verify                            Check the hash chain and the anchors (exit code 1 if broken)
   audit anchor                            Anchor the newest entry now (the server also does it on a schedule)
   policy check                            Validate the policy file and print its version
@@ -48,6 +51,8 @@ Commands:
   user disable <id> | enable <id>         Block or unblock logging in; disabling ends all sessions
   user reset-password <id>                Set a new random password, printed once; ends all sessions
 
+Every command works on one tenant: the default one, or the one --tenant <id> names.
+
 Day-to-day management happens in the console. The CLI is for setting up the first admin and for
 recovery; it needs direct database access, and its changes are recorded as system:cli.`;
 
@@ -59,7 +64,9 @@ const CLI: Actor = { type: 'system', id: 'cli' };
 
 interface Context {
   services: Services;
+  /** The pool of the tenant the command works on. */
   pool: Pool;
+  installation: Installation;
   /** Positional arguments after the command words. */
   args: string[];
   options: { description?: string; name?: string; role?: string; reason?: string };
@@ -107,9 +114,21 @@ function requireId(args: string[], usage: string): string {
 class UsageError extends Error {}
 
 const COMMANDS: Record<string, Command> = {
-  'db migrate': async ({ pool }) => {
-    const applied = await migrate(pool);
-    console.log(applied.length === 0 ? 'Database is up to date.' : `Applied: ${applied.join(', ')}`);
+  'db migrate': async ({ installation }) => {
+    const applied = Object.entries(await installation.migrate());
+    if (applied.length === 0) console.log('Database is up to date.');
+    for (const [schema, names] of applied) console.log(`Applied to ${schema}: ${names.join(', ')}`);
+    return 0;
+  },
+  'tenant add': async ({ installation, args, options }) => {
+    const id = requireId(args, 'trimtab tenant add <id> --name <name>');
+    if (!options.name) throw new UsageError('trimtab tenant add <id> --name <name>');
+    const tenant = await installation.createTenant({ id, name: options.name, by: CLI });
+    console.log(`Tenant ${tenant.id} (${tenant.name}) added. Work in it with --tenant ${tenant.id}, e.g. to add its first admin.`);
+    return 0;
+  },
+  'tenant list': async ({ installation }) => {
+    for (const tenant of await installation.tenants()) console.log(`${tenant.id.padEnd(20)} ${formatTime(tenant.createdAt)}  ${tenant.name}`);
     return 0;
   },
   'audit verify': async ({ services }) => {
@@ -311,6 +330,7 @@ async function run(argv: string[]): Promise<number> {
       role: { type: 'string', short: 'r' },
       from: { type: 'string' },
       reason: { type: 'string' },
+      tenant: { type: 'string', short: 't' },
       mailbox: { type: 'string' },
       subject: { type: 'string' },
       case: { type: 'string' },
@@ -432,13 +452,17 @@ ${mail.text.trim()}
   }
 
   const config = loadConfig();
-  const pool = createPool(config.databaseUrl);
+  const installation = new Installation(config.databaseUrl);
+  const tenantId = values.tenant ?? DEFAULT_TENANT_ID;
   try {
-    const services = createServices(pool, new StoredPolicy(pool), { anchors: new FileAnchorSink(config.anchorFile) });
+    // Before the first migration there is no tenant list to check against; the default tenant always exists.
+    if (tenantId !== DEFAULT_TENANT_ID) await installation.tenant(tenantId);
+    const pool = installation.pool(tenantId);
+    const services = createServices(pool, new StoredPolicy(pool), { anchors: new FileAnchorSink(anchorFileFor(config.anchorFile, tenantId)) });
     const options = { description: values.description, name: values.name, role: values.role, reason: values.reason };
-    return await command({ services, pool, args: positionals.slice(2), options });
+    return await command({ services, pool, installation, args: positionals.slice(2), options });
   } finally {
-    await pool.end();
+    await installation.end();
   }
 }
 

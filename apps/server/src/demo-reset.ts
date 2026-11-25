@@ -1,8 +1,8 @@
 import { existsSync } from 'node:fs';
 import { readFile, rename } from 'node:fs/promises';
 import { GithubApi, GitWorkspace } from '@trimtab/connectors';
-import type { Actor } from '@trimtab/core';
-import { createPool, ensureDatabase, migrate, wipeDatabase } from '@trimtab/db';
+import { DEFAULT_TENANT_ID, type Actor } from '@trimtab/core';
+import { ensureDatabase, Installation, wipeDatabase } from '@trimtab/db';
 import { describePolicyFile, type Config } from './config.ts';
 import { DEMO_AGENTS } from './demo.ts';
 import { createServices, StoredPolicy } from './services/index.ts';
@@ -36,11 +36,13 @@ export async function resetDemo({ config, by, resetMain, log }: DemoResetOptions
   }
   if ((await ensureDatabase(config.databaseUrl)) === 'created') log(`Created the database ${new URL(config.databaseUrl).pathname.slice(1)}.`);
 
-  const pool = createPool(config.databaseUrl);
+  const installation = new Installation(config.databaseUrl);
+  // The demo runs in the default tenant, whose data is in the public schema (ADR 0021).
+  const pool = installation.pool(DEFAULT_TENANT_ID);
   const passwords: Record<string, string> = {};
   try {
     await wipeDatabase(pool, '_demo');
-    await migrate(pool);
+    await installation.migrate();
     const services = createServices(pool, new StoredPolicy(pool));
     const policy = await services.policyVersions.fromFile(await readFile(config.policyFile, 'utf8'), config.policyFile, by);
     log(describePolicyFile(policy, config.policyFile));
@@ -58,7 +60,7 @@ export async function resetDemo({ config, by, resetMain, log }: DemoResetOptions
       }
     }
   } finally {
-    await pool.end();
+    await installation.end();
   }
 
   // A fresh log doesn't match the old anchors; they are kept beside it, not deleted.

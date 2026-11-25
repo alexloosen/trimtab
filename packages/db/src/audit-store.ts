@@ -14,7 +14,6 @@ import {
 } from '@trimtab/core';
 import type { Pool, PoolClient } from './pool.ts';
 
-const AUDIT_LOCK_KEY = 0x5454_4155; // "TTAU"
 
 export interface AuditInput {
   actor: Actor;
@@ -64,7 +63,8 @@ export function toAuditEntry(row: AuditRow): AuditEntry {
  * entry is only kept if the change it records is committed with it.
  */
 export async function appendAudit(client: PoolClient, input: AuditInput): Promise<AuditEntry> {
-  await client.query('SELECT pg_advisory_xact_lock($1)', [AUDIT_LOCK_KEY]);
+  // Per schema, so each tenant's chain has its own writer lock (ADR 0021).
+  await client.query("SELECT pg_advisory_xact_lock(hashtext(current_schema() || ':audit'))");
   const last = await client.query<{ seq: string; hash: string }>(
     'SELECT seq, hash FROM audit_entries ORDER BY seq DESC LIMIT 1',
   );

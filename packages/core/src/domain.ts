@@ -431,6 +431,26 @@ export const isAgentId = isActorId;
 /** The actor recorded for decisions the policy engine makes on its own. */
 export const POLICY_ENGINE: Actor = { type: 'system', id: 'policy-engine' };
 
+/**
+ * The tenant every installation has (ADR 0021): a single-tenant installation is just this one, with
+ * its data where it always was.
+ */
+export const DEFAULT_TENANT_ID = 'default';
+
+/** An organization or team with its own agents, people, policy and audit log (ADR 0021). */
+export interface Tenant {
+  /** Lower case letters, digits and "_", starting with a letter; it names the tenant's schema. */
+  id: string;
+  name: string;
+  createdAt: string;
+}
+
+const TENANT_ID_PATTERN = /^[a-z][a-z0-9_]{1,39}$/;
+
+export function isTenantId(value: string): boolean {
+  return TENANT_ID_PATTERN.test(value);
+}
+
 /** The actor recorded for proposals of the trust ramp (ADR 0020). */
 export const TRUST_RAMP: Actor = { type: 'system', id: 'trust-ramp' };
 

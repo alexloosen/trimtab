@@ -24,6 +24,7 @@ One short record per decision a newcomer would otherwise question. Records are n
 | [0018](0018-policy-versions-in-the-database.md) | Policy versions in the database; the file seeds the first | Accepted |
 | [0019](0019-policy-changes-as-actions.md) | Policy changes are T3 actions with four eyes | Accepted |
 | [0020](0020-track-record-and-trust-ramp.md) | Track record and trust ramp | Accepted |
+| [0021](0021-tenants-as-schemas.md) | Tenants as Postgres schemas | Accepted |
 
 ## Template
 

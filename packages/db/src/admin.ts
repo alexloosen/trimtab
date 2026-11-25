@@ -40,5 +40,10 @@ export async function wipeDatabase(pool: Pool, requiredSuffix: '_test' | '_demo'
   if (!name.endsWith(requiredSuffix)) {
     throw new Error(`Refusing to reset database "${name}": only databases ending in ${requiredSuffix} can be reset`);
   }
+  // Every tenant's schema and the shared one too (ADR 0021); their names come from the catalog.
+  const schemas = await pool.query<{ name: string }>(
+    "SELECT nspname AS name FROM pg_namespace WHERE nspname = 'trimtab' OR nspname LIKE 'tenant\\_%'",
+  );
+  for (const { name: schema } of schemas.rows) await pool.query(`DROP SCHEMA "${schema}" CASCADE`);
   await pool.query('DROP SCHEMA public CASCADE; CREATE SCHEMA public;');
 }

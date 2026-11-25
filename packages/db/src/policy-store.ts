@@ -55,9 +55,9 @@ function toPolicyVersionWithSource(row: PolicyVersionRow): PolicyVersionWithSour
 /**
  * Proposals hold this lock shared while the policy rates them, activation holds it exclusively: a
  * new version waits for proposals in flight, and no proposal commits a decision under a version
- * that was replaced while it was being rated (ADR 0018).
+ * that was replaced while it was being rated (ADR 0018). Per schema, so per tenant (ADR 0021).
  */
-const POLICY_LOCK = "hashtext('policy')";
+const POLICY_LOCK = "hashtext(current_schema() || ':policy')";
 
 /**
  * The active policy as of this transaction, which can't be replaced before the transaction ends.

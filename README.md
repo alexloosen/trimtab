@@ -66,7 +66,8 @@ On Windows, if PowerShell refuses to run `npm` ("running scripts is disabled"), 
 | `npm run trimtab -- policy propose --reason "…"` | Propose the policy file as a change, approved by someone else in the console |
 | `npm run trimtab -- policy activate --reason "…"` | Make the policy file the active policy at once (setup and recovery) |
 | `npm run trimtab -- pipeline check` | Validate the pipeline file against the known events and roles |
-| `npm run trimtab -- db migrate` | Apply pending migrations |
+| `npm run trimtab -- db migrate` | Apply pending migrations, to the shared schema and every tenant |
+| `npm run trimtab -- tenant add <id> --name "…"` · `tenant list` | Add a tenant with its own schema and audit log ([ADR 0021](docs/decisions/0021-tenants-as-schemas.md)); every command takes `--tenant <id>`, the default tenant otherwise |
 
 Configuration via environment variables or `.env`, see [.env.example](.env.example).
 

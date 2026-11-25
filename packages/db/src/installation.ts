@@ -1,0 +1,113 @@
+import { fileURLToPath } from 'node:url';
+import { ConflictError, DEFAULT_TENANT_ID, isTenantId, NotFoundError, ValidationError, type Actor, type Tenant } from '@trimtab/core';
+import { appendAudit } from './audit-store.ts';
+import { migrate } from './migrate.ts';
+import { createPool, withTransaction, type Pool } from './pool.ts';
+
+/** Installation-wide tables: the tenants, later the people who work in them (ADR 0021). */
+export const SHARED_SCHEMA = 'trimtab';
+const SHARED_MIGRATIONS_DIR = fileURLToPath(new URL('../migrations/shared/', import.meta.url));
+
+/** The schema that holds a tenant's data: \`public\` for the default tenant, \`tenant_<id>\` for the others. */
+export function schemaOf(tenantId: string): string {
+  if (tenantId === DEFAULT_TENANT_ID) return 'public';
+  if (!isTenantId(tenantId)) throw new ValidationError(`"${tenantId}" is not a valid tenant id: lower case letters, digits and "_", starting with a letter`);
+  return `tenant_${tenantId}`;
+}
+
+interface TenantRow {
+  id: string;
+  name: string;
+  created_at: Date;
+}
+
+const toTenant = (row: TenantRow): Tenant => ({ id: row.id, name: row.name, createdAt: row.created_at.toISOString() });
+
+export interface InstallationOptions {
+  /** Connections per tenant pool; tenants share the database's connection limit. */
+  poolSize?: number;
+}
+
+/**
+ * One Trimtab installation in one database (ADR 0021): a shared schema with the tenants, and a
+ * schema per tenant with everything else. Hands out one pool per tenant, whose connections work
+ * in that tenant's schema only, so the stores need not know about tenants at all.
+ */
+export class Installation {
+  readonly #connectionString: string;
+  readonly #options: InstallationOptions;
+  readonly #shared: Pool;
+  readonly #pools = new Map<string, Pool>();
+
+  constructor(connectionString: string, options: InstallationOptions = {}) {
+    this.#connectionString = connectionString;
+    this.#options = options;
+    this.#shared = createPool(connectionString, { schema: SHARED_SCHEMA, max: 2 });
+  }
+
+  /** The pool for a tenant's data. It doesn't check that the tenant exists; see tenant(). */
+  pool(tenantId: string): Pool {
+    const schema = schemaOf(tenantId);
+    let pool = this.#pools.get(schema);
+    if (!pool) {
+      pool = createPool(this.#connectionString, { schema, max: this.#options.poolSize });
+      this.#pools.set(schema, pool);
+    }
+    return pool;
+  }
+
+  /**
+   * Brings the shared schema and every tenant's schema up to date. Returns the migrations applied
+   * per schema; a schema that was up to date is left out.
+   */
+  async migrate(): Promise<Record<string, string[]>> {
+    const applied: Record<string, string[]> = {};
+    // The shared schema must exist before a pool pinned to it can create its migrations table.
+    await this.pool(DEFAULT_TENANT_ID).query(`CREATE SCHEMA IF NOT EXISTS ${SHARED_SCHEMA}`);
+    const shared = await migrate(this.#shared, SHARED_MIGRATIONS_DIR);
+    if (shared.length > 0) applied[SHARED_SCHEMA] = shared;
+    for (const tenant of await this.tenants()) {
+      const names = await migrate(this.pool(tenant.id));
+      if (names.length > 0) applied[schemaOf(tenant.id)] = names;
+    }
+    return applied;
+  }
+
+  async tenants(): Promise<Tenant[]> {
+    const result = await this.#shared.query<TenantRow>('SELECT * FROM tenants ORDER BY id');
+    return result.rows.map(toTenant);
+  }
+
+  async tenant(id: string): Promise<Tenant> {
+    const result = await this.#shared.query<TenantRow>('SELECT * FROM tenants WHERE id = $1', [id]);
+    if (!result.rows[0]) throw new NotFoundError('Tenant', id);
+    return toTenant(result.rows[0]);
+  }
+
+  /**
+   * Adds a tenant: its schema with every migration, then its entry in the shared schema. The
+   * tenant's own audit log starts with `tenant.created`. Run migrate() first.
+   */
+  async createTenant(input: { id: string; name: string; by: Actor }): Promise<Tenant> {
+    const schema = schemaOf(input.id);
+    const name = input.name.trim();
+    if (!name) throw new ValidationError('A tenant needs a name');
+    if ((await this.tenants()).some((tenant) => tenant.id === input.id)) throw new ConflictError(`Tenant ${input.id} exists already`);
+    // The schema name was checked by schemaOf(); CREATE SCHEMA takes no parameters.
+    await this.pool(DEFAULT_TENANT_ID).query(`CREATE SCHEMA IF NOT EXISTS ${schema}`);
+    const pool = this.pool(input.id);
+    await migrate(pool);
+    const tenant = await withTransaction(this.#shared, async (client) => {
+      const inserted = await client.query<TenantRow>('INSERT INTO tenants (id, name) VALUES ($1, $2) RETURNING *', [input.id, name]);
+      return toTenant(inserted.rows[0]!);
+    });
+    await withTransaction(pool, (client) =>
+      appendAudit(client, { actor: input.by, eventType: 'tenant.created', subject: { type: 'tenant', id: tenant.id }, payload: { name } }),
+    );
+    return tenant;
+  }
+
+  async end(): Promise<void> {
+    await Promise.all([this.#shared.end(), ...[...this.#pools.values()].map((pool) => pool.end())]);
+  }
+}

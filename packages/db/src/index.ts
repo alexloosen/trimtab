@@ -16,3 +16,4 @@ export * from './incident-store.ts';
 export * from './breaker-store.ts';
 export * from './policy-store.ts';
 export * from './track-record-store.ts';
+export * from './installation.ts';
