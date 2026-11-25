@@ -97,7 +97,9 @@ function githubFrom(env: NodeJS.ProcessEnv): Config['github'] {
 
 function smtpFrom(env: NodeJS.ProcessEnv): SmtpSettings | null {
   if (!env.TRIMTAB_SMTP_HOST) return null;
-  const secure = env.TRIMTAB_SMTP_SECURE === 'true';
+  // Port 465 speaks TLS from the first byte; a plain connection there only times out, so it
+  // implies TLS unless TRIMTAB_SMTP_SECURE says otherwise.
+  const secure = env.TRIMTAB_SMTP_SECURE ? env.TRIMTAB_SMTP_SECURE === 'true' : env.TRIMTAB_SMTP_PORT === '465';
   return {
     host: env.TRIMTAB_SMTP_HOST,
     port: positiveNumber('TRIMTAB_SMTP_PORT', env.TRIMTAB_SMTP_PORT, secure ? 465 : 587),
