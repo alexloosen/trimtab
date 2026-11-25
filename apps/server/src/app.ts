@@ -31,6 +31,7 @@ import {
   DEFAULT_ANCHORING_OPTIONS,
   DEFAULT_BREAKER_OPTIONS,
   DEFAULT_AUTH_OPTIONS,
+  DEFAULT_CALLBACK_OPTIONS,
   DEFAULT_EXECUTION_OPTIONS,
   DEFAULT_NOTIFICATION_OPTIONS,
   DEFAULT_PIPELINE_OPTIONS,
@@ -39,6 +40,7 @@ import {
   StoredPolicy,
   type RunnerOptions,
   type AnchorSink,
+  type CallbackSender,
   type PolicySource,
   type ServiceOptions,
   type Services,
@@ -64,6 +66,8 @@ export interface TenantOptions {
   github?: { api: GithubApi; pollMs: number };
   /** Where audit anchors are kept; in memory if not given. */
   anchors?: AnchorSink;
+  /** Calls back n8n workflows that wait for their actions (ADR 0024); off if not given. */
+  callbacks?: CallbackSender | null;
 }
 
 export interface AppOptions extends TenantOptions {
@@ -110,6 +114,7 @@ async function startTenant({ services, mailWatcher, pullRequestWatcher }: Runnin
   services.pipeline.start();
   services.breakers.start();
   services.audit.startAnchoring();
+  services.callbacks.start();
   mailWatcher?.start();
   pullRequestWatcher?.start();
 }
@@ -119,6 +124,7 @@ async function stopTenant({ services, mailWatcher, pullRequestWatcher }: Running
   await pullRequestWatcher?.stop();
   await services.pipeline.stop();
   await services.breakers.stop();
+  await services.callbacks.stop();
   // Before the executor: a stopping agent may still propose its last action.
   await services.runs.stop();
   await services.execution.stop();
@@ -144,6 +150,7 @@ export function buildApp(options: AppOptions): FastifyInstance {
       anchoring: { intervalMs: options.anchorIntervalMs ?? DEFAULT_ANCHORING_OPTIONS.intervalMs, onError: logged(`Anchoring error${label}`) },
       breakers: { ...DEFAULT_BREAKER_OPTIONS, onError: logged(`Breaker error${label}`) },
       trustRamp: { onError: logged(`Trust ramp error${label}`) },
+      callbacks: { ...DEFAULT_CALLBACK_OPTIONS, sender: tenant.callbacks ?? null, onError: logged(`Callback error${label}`) },
       catalog: tenant.catalog,
       anchors: tenant.anchors ?? new MemoryAnchorSink(),
       runner: { ...(tenant.runner ?? DEFAULT_RUNNER_OPTIONS), onError: logged(`Runner error${label}`) },

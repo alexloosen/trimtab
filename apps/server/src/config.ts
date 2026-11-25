@@ -47,6 +47,8 @@ export interface Config {
   runnerMcpUrl: string;
   /** GitHub: git.push and pull requests for real, and watching them; null leaves them simulated. */
   github: (GithubConnectorSettings & { pollSeconds: number }) | null;
+  /** The action types n8n workflows carry out (ADR 0024); null: no n8n. */
+  n8nFile: string | null;
 }
 
 function pipelineFileFrom(env: NodeJS.ProcessEnv): string | null {
@@ -154,6 +156,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     pipelineFile: pipelineFileFrom(env),
     rolesDir: env.TRIMTAB_ROLES_DIR ?? `${REPO_ROOT}agents/roles`,
     runsDir: env.TRIMTAB_RUNS_DIR ?? `${REPO_ROOT}data/runs`,
+    n8nFile: env.TRIMTAB_N8N_FILE || null,
     // Agents run on this host: a server listening on all interfaces is still reached locally.
     runnerMcpUrl: `http://${['0.0.0.0', '::'].includes(env.HOST ?? '') ? '127.0.0.1' : (env.HOST ?? '127.0.0.1')}:${port}/mcp`,
   };

@@ -1,0 +1,128 @@
+import { createHmac } from 'node:crypto';
+import type { Action, JsonObject } from '@trimtab/core';
+import type { ActionTypeSpec, Connector, ConnectorResult, ExecutionContext } from './connector.ts';
+
+/** One action type an n8n workflow carries out (ADR 0024). */
+export interface N8nActionType extends ActionTypeSpec {
+  /** The webhook that carries it out: a full URL, or a path below the connector's base URL. */
+  webhook: string;
+  /** A webhook that undoes it, from what its execution returned; without one, it can't be undone. */
+  undo?: string;
+}
+
+export interface N8nSettings {
+  /** The n8n instance, e.g. `http://localhost:5678`; webhooks and resume URLs must be on it. */
+  baseUrl: string;
+  /** Shared with the workflows, which check the signature of every call (`x-trimtab-signature`). */
+  secret: string;
+  types: readonly N8nActionType[];
+  /** How long a webhook may take to answer. */
+  timeoutMs?: number;
+}
+
+const SIGNATURE_HEADER = 'x-trimtab-signature';
+
+/** `sha256=<hex>` of the HMAC-SHA256 of the body with the shared secret, as GitHub signs webhooks. */
+export function signN8nBody(secret: string, body: string): string {
+  return `sha256=${createHmac('sha256', secret).update(body, 'utf8').digest('hex')}`;
+}
+
+/**
+ * Carries out actions by calling n8n webhooks (ADR 0024): the workflow behind each type does the
+ * work in the external system with credentials that stay in n8n. Every call is signed, and names the
+ * action, whose id the workflow uses as idempotency key, since execution is at-least-once (ADR 0006).
+ */
+export class N8nConnector implements Connector {
+  readonly id = 'n8n';
+  readonly actionTypes: readonly ActionTypeSpec[];
+  readonly undoableTypes: readonly string[];
+  readonly #settings: N8nSettings;
+  readonly #base: URL;
+
+  constructor(settings: N8nSettings) {
+    this.#settings = settings;
+    this.#base = new URL(settings.baseUrl);
+    this.actionTypes = settings.types.map(({ type, description, target, payload }) => ({ type, description, target, payload }));
+    this.undoableTypes = settings.types.filter((spec) => spec.undo).map((spec) => spec.type);
+    for (const spec of settings.types) {
+      this.#url(spec.webhook);
+      if (spec.undo) this.#url(spec.undo);
+    }
+  }
+
+  /** Whether a URL points at this n8n instance, e.g. a workflow's resume URL. */
+  owns(url: string): boolean {
+    try {
+      const parsed = new URL(url);
+      return parsed.origin === this.#base.origin;
+    } catch {
+      return false;
+    }
+  }
+
+  async execute(action: Action, context: ExecutionContext): Promise<ConnectorResult> {
+    const spec = this.#spec(action.type);
+    return this.#call(spec.webhook, { event: 'execute', actionId: action.id, type: action.type, target: action.target, payload: action.payload, case: this.#case(context) });
+  }
+
+  async compensate(original: Action, context: ExecutionContext): Promise<ConnectorResult> {
+    const spec = this.#spec(original.type);
+    if (!spec.undo) throw new Error(`n8n has no undo webhook for ${original.type}`);
+    return this.#call(spec.undo, {
+      event: 'undo',
+      actionId: original.id,
+      type: original.type,
+      target: original.target,
+      payload: original.payload,
+      result: original.execution?.result ?? null,
+      case: this.#case(context),
+    });
+  }
+
+  /** Sends a signed JSON body to a URL on this n8n instance, e.g. a workflow's resume URL. */
+  async post(url: string, body: JsonObject): Promise<JsonObject> {
+    if (!this.owns(url)) throw new Error(`${url} is not on the n8n instance ${this.#base.origin}`);
+    return this.#send(new URL(url), body);
+  }
+
+  #spec(type: string): N8nActionType {
+    const spec = this.#settings.types.find((candidate) => candidate.type === type);
+    if (!spec) throw new Error(`n8n carries out no ${type}`);
+    return spec;
+  }
+
+  #case(context: ExecutionContext): JsonObject {
+    return { id: context.case.id, reference: context.case.reference };
+  }
+
+  #url(webhook: string): URL {
+    const url = new URL(webhook, this.#base);
+    if (url.origin !== this.#base.origin) throw new Error(`The webhook ${webhook} is not on the n8n instance ${this.#base.origin}`);
+    return url;
+  }
+
+  async #call(webhook: string, body: JsonObject): Promise<ConnectorResult> {
+    const answer = await this.#send(this.#url(webhook), body);
+    const summary = typeof answer.summary === 'string' && answer.summary ? answer.summary : `n8n carried out ${String(body.type)}`;
+    return { ...answer, summary };
+  }
+
+  async #send(url: URL, body: JsonObject): Promise<JsonObject> {
+    const text = JSON.stringify(body);
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', [SIGNATURE_HEADER]: signN8nBody(this.#settings.secret, text), 'x-trimtab-action-id': String(body.actionId) },
+      body: text,
+      signal: AbortSignal.timeout(this.#settings.timeoutMs ?? 30_000),
+    });
+    const answer = await response.text();
+    if (!response.ok) throw new Error(`n8n answered ${response.status} at ${url.pathname}: ${answer.slice(0, 500)}`);
+    if (!answer.trim()) return {};
+    try {
+      const parsed: unknown = JSON.parse(answer);
+      return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? (parsed as JsonObject) : { answer: parsed as JsonObject[keyof JsonObject] };
+    } catch {
+      return { answer: answer.slice(0, 2000) };
+    }
+  }
+}

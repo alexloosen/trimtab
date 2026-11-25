@@ -19,3 +19,4 @@ export function defaultCatalog(real: readonly Connector[] = []): ConnectorCatalo
   const covered = real.flatMap((connector) => connector.actionTypes.map((spec) => spec.type));
   return new ConnectorCatalog([...real, new OutboxConnector(covered)]);
 }
+export * from './n8n-connector.ts';

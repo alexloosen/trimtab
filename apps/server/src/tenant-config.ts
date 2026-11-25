@@ -56,6 +56,7 @@ const TENANT_SETTINGS = new Set([
   'TRIMTAB_PIPELINE_FILE',
   'TRIMTAB_ROLES_DIR',
   'TRIMTAB_RUNS_DIR',
+  'TRIMTAB_N8N_FILE',
 ]);
 
 /** Settings that hold secrets: only references to environment variables, never values. */

@@ -1,0 +1,23 @@
+# The action types a tenant's n8n workflows carry out (ADR 0024): copy next to the tenant's file
+# and name it there as TRIMTAB_N8N_FILE. Each workflow starts with a Webhook node, checks the
+# x-trimtab-signature header (HMAC-SHA256 of the body with the secret) and uses actionId as the
+# idempotency key; its answer is the action's result.
+baseUrl: http://localhost:5678
+secret: ${ACME_N8N_SECRET}
+timeoutSeconds: 30
+types:
+  - type: ticket.move
+    description: Move a ticket to another list.
+    target:
+      type: object
+      properties: { ticket: { type: string } }
+      required: [ticket]
+      additionalProperties: false
+    payload:
+      type: object
+      properties: { list: { type: string } }
+      required: [list]
+      additionalProperties: false
+    webhook: /webhook/trimtab-ticket-move
+    # Optional: undoes it from what the execution returned; makes the type undoable.
+    undo: /webhook/trimtab-ticket-move-undo

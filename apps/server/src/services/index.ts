@@ -9,6 +9,7 @@ import { AuditService, DEFAULT_ANCHORING_OPTIONS, type AnchoringOptions } from '
 import { ApprovalMailService, type ApprovalMailOptions } from './approval-mail-service.ts';
 import { AuthService, type AuthOptions } from './auth-service.ts';
 import { BreakerService, DEFAULT_BREAKER_OPTIONS, type BreakerOptions } from './breaker-service.ts';
+import { CallbackService, DEFAULT_CALLBACK_OPTIONS, type CallbackOptions } from './callback-service.ts';
 import { CaseService } from './case-service.ts';
 import { DEFAULT_EXECUTION_OPTIONS, ExecutionService, type ExecutionOptions } from './execution-service.ts';
 import { MessageService } from './message-service.ts';
@@ -33,6 +34,7 @@ export * from './agent-run-service.ts';
 export * from './audit-service.ts';
 export * from './auth-service.ts';
 export * from './breaker-service.ts';
+export * from './callback-service.ts';
 export * from './case-service.ts';
 export * from './execution-service.ts';
 export * from './message-service.ts';
@@ -74,6 +76,8 @@ export interface Services {
   policyChanges: PolicyChangeService;
   /** Track records, and proposing to trust what people keep approving unchanged (ADR 0020). */
   trustRamp: TrustRampService;
+  /** Calling back workflows that wait for their actions (ADR 0024). */
+  callbacks: CallbackService;
   approvals: ApprovalMailService;
   execution: ExecutionService;
   audit: AuditService;
@@ -96,6 +100,7 @@ export interface ServiceOptions {
   /** Circuit breakers watching the audit log; their rules are the policy's. */
   breakers: BreakerOptions;
   trustRamp: TrustRampOptions;
+  callbacks: CallbackOptions;
   /** Notifying approvers by mail and reading their replies; off without a mailer. */
   notifications: { mailer: Mailer | null } & ApprovalMailOptions;
 }
@@ -112,6 +117,7 @@ export const DEFAULT_AUTH_OPTIONS: AuthOptions = { sessionHours: 12 };
 /** `policy` is where every service reads the policy: in production the one stored in the database (StoredPolicy). */
 export function createServices(pool: Pool, policy: PolicySource, options: Partial<ServiceOptions> = {}): Services {
   const policyVersions = new PolicyService(pool);
+  const callbacks = new CallbackService(pool, options.callbacks ?? DEFAULT_CALLBACK_OPTIONS);
   // Policy changes are carried out by Trimtab itself, whatever the other connectors are.
   const catalog = (options.catalog ?? defaultCatalog()).with(new PolicyConnector(policyVersions));
   const execution = new ExecutionService(pool, catalog, options.execution ?? DEFAULT_EXECUTION_OPTIONS);
@@ -124,6 +130,7 @@ export function createServices(pool: Pool, policy: PolicySource, options: Partia
     queued: (action) => void approvals.notifyQueued(action),
     repeatTripped: (breaker, action) => breakers.repeatTripped(breaker, action),
     decided: (action) => trustRamp.decided(action),
+    acceptsCallback: (url) => callbacks.accepts(url),
   });
   const approvals = new ApprovalMailService(pool, actions, mailer, notificationOptions);
   const tenantId = options.tenantId ?? DEFAULT_TENANT_ID;
@@ -153,6 +160,7 @@ export function createServices(pool: Pool, policy: PolicySource, options: Partia
     policyVersions,
     policyChanges,
     trustRamp,
+    callbacks,
     approvals,
     execution,
     audit: new AuditService(pool, options.anchors ?? new MemoryAnchorSink(), options.anchoring ?? DEFAULT_ANCHORING_OPTIONS),

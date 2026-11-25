@@ -35,6 +35,8 @@ export interface ActionEvents {
   repeatTripped?: (breaker: string, action: Action) => Promise<void>;
   /** A person decided it (the trust ramp looks at the track record, ADR 0020); awaited, never throws. */
   decided?: (action: Action) => Promise<void>;
+  /** Whether a proposal may ask to be called back at this URL (ADR 0024); none may without it. */
+  acceptsCallback?: (url: string) => boolean;
 }
 
 export interface DecideActionCommand {
@@ -83,6 +85,10 @@ export class ActionService {
    */
   async propose(command: ProposeActionCommand): Promise<Action> {
     this.#catalog.validate(command);
+    // Trimtab calls only its tenant's own n8n back, never an address a proposal names (ADR 0024).
+    if (command.callbackUrl && !this.#events.acceptsCallback?.(command.callbackUrl)) {
+      throw new ValidationError('callbackUrl must be a resume URL of this tenant’s n8n instance');
+    }
     const proposal = { ...command, reversible: this.reversible(command.type) };
     const { action, tripped } = await proposeAction(this.#pool, command, async (client) => {
       const policy = await this.#policy.forDecision(client);

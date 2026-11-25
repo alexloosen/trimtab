@@ -11,6 +11,7 @@ interface ProposeActionBody {
   payload: JsonObject;
   reason: string;
   compensation?: JsonObject | null;
+  callbackUrl?: string;
 }
 
 const PROPOSE_ACTION_BODY = {
@@ -24,6 +25,8 @@ const PROPOSE_ACTION_BODY = {
     payload: { type: 'object' },
     reason: { type: 'string', minLength: 1, maxLength: 4000 },
     compensation: { type: ['object', 'null'] },
+    /** An n8n workflow's resume URL, called once the action is decided and carried out (ADR 0024). */
+    callbackUrl: { type: 'string', minLength: 1, maxLength: 2000 },
   },
 } as const;
 

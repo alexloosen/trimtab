@@ -1,0 +1,105 @@
+import type { AuditEntry, JsonObject } from '@trimtab/core';
+import { callbackUrlOf, getAction, moveAuditCursor, readAuditAfterCursor, type Pool } from '@trimtab/db';
+
+/** Where callbacks go: a tenant's n8n instance (ADR 0024). */
+export interface CallbackSender {
+  /** Whether the URL belongs to it, so a proposal may name it. */
+  owns(url: string): boolean;
+  /** Sends the signed callback. */
+  post(url: string, body: JsonObject): Promise<unknown>;
+}
+
+export interface CallbackOptions {
+  sender: CallbackSender | null;
+  pollMs: number;
+  /** A callback that fails is reported here and not tried again; the workflow can still ask with the action's id. */
+  onError: (error: unknown) => void;
+}
+
+export const DEFAULT_CALLBACK_OPTIONS: CallbackOptions = {
+  sender: null,
+  pollMs: 2000,
+  onError: (error) => console.error('Callback error:', error),
+};
+
+const READER = 'callbacks';
+
+/** Whether this entry ends what the proposer waits for: refused, rejected, carried out or failed. */
+function isFinal(entry: AuditEntry): boolean {
+  if (entry.subject.type !== 'action') return false;
+  if (entry.eventType === 'action.evaluated') return entry.payload.decision === 'deny';
+  return ['action.rejected', 'action.executed', 'action.failed'].includes(entry.eventType);
+}
+
+/**
+ * Calls back the workflows that wait for their actions (ADR 0024). It reads the audit log past a
+ * cursor, like the breakers, so a restart misses nothing; each action is reported once, when it is
+ * refused, rejected, carried out or has failed.
+ */
+export class CallbackService {
+  readonly #pool: Pool;
+  readonly #options: CallbackOptions;
+  #timer: ReturnType<typeof setInterval> | undefined;
+  #working: Promise<void> | undefined;
+
+  constructor(pool: Pool, options: CallbackOptions = DEFAULT_CALLBACK_OPTIONS) {
+    this.#pool = pool;
+    this.#options = options;
+  }
+
+  /** Whether a proposal may ask to be called back at this URL. */
+  accepts(url: string): boolean {
+    return this.#options.sender?.owns(url) ?? false;
+  }
+
+  /** Reports every final state recorded since the last pass. */
+  async runOnce(): Promise<void> {
+    const sender = this.#options.sender;
+    if (!sender) return;
+    for (;;) {
+      const entries = await readAuditAfterCursor(this.#pool, READER);
+      if (entries.length === 0) return;
+      for (const entry of entries) {
+        if (isFinal(entry)) await this.#report(sender, entry.subject.id).catch(this.#options.onError);
+        await moveAuditCursor(this.#pool, READER, entry.seq);
+      }
+    }
+  }
+
+  async #report(sender: CallbackSender, actionId: string): Promise<void> {
+    const url = await callbackUrlOf(this.#pool, actionId);
+    if (!url) return;
+    const action = await getAction(this.#pool, actionId);
+    await sender.post(url, {
+      event: 'finished',
+      actionId: action.id,
+      type: action.type,
+      status: action.status,
+      decision: action.decision ? { by: `${action.decision.by.type}:${action.decision.by.id}`, comment: action.decision.comment } : null,
+      reason: action.status === 'rejected' ? (action.decision?.comment ?? action.riskReason) : null,
+      result: action.execution?.result ?? null,
+      error: action.execution?.error ?? null,
+    });
+  }
+
+  /** Polls now and then every `pollMs`; a pass never overlaps the previous one. */
+  start(): void {
+    if (this.#timer || !this.#options.sender) return;
+    const run = () => {
+      if (this.#working) return;
+      this.#working = this.runOnce()
+        .catch(this.#options.onError)
+        .finally(() => {
+          this.#working = undefined;
+        });
+    };
+    this.#timer = setInterval(run, this.#options.pollMs);
+    run();
+  }
+
+  async stop(): Promise<void> {
+    clearInterval(this.#timer);
+    this.#timer = undefined;
+    await this.#working;
+  }
+}

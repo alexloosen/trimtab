@@ -256,12 +256,17 @@ Work packages, in this order (each ends with green CI and updated docs):
      - How it's built: one setup per tenant; `buildApp` builds and runs every tenant the same way.
      - CLI: commands with `--tenant` use that tenant's file.
      - Checked live: two tenants with their own GreenMail mailboxes; each one's mail opened a case in that tenant only.
-4. **n8n connector.** Covered by a new ADR.
+4. ✅ **n8n connector.** Covered by a new ADR.
    - Action types: a tenant can declare its own types in its configuration, with their target and payload schemas, so an external pipeline's effects (e.g. `ticket.move`, `ticket.tag`) are rated and validated like built-in ones.
    - Execution: the n8n connector carries them out by calling a webhook per type. The call is signed, and the action's id serves as idempotency key. An optional undo webhook makes a type undoable (ADR 0017).
    - Inbound: the pipeline proposes over REST or MCP with its agent token, instead of acting itself.
    - Waiting: n8n can wait for a decision without polling. Trimtab calls a resume URL that the workflow passes with the proposal once the action is decided and carried out.
    - Tests: a fake n8n.
+   - As built ([ADR 0024](decisions/0024-n8n-connector.md)):
+     - Declaring types: they go in a file `TRIMTAB_N8N_FILE` names (`tenants/example.n8n.yaml.example`), with schemas, a webhook and an optional undo webhook each. The shared secret is a `${VARIABLE}` reference.
+     - The calls: signed as `x-trimtab-signature: sha256=<hmac>`; a non-2xx answer fails the action with n8n's answer.
+     - Callbacks: `callbackUrl` must be on the tenant's own n8n. It is stored (migration 021) but left out of API answers. The `CallbackService` reports each refused, rejected, executed or failed action once, reading the audit log past a cursor.
+     - Proposals come in over REST; MCP doesn't take a callback URL.
 5. **Reports.** Covered by a new ADR, which also decides the PDF route.
    - Contents: a report per tenant and period with its agent inventory (capabilities, budgets, status) and its policy versions with proposer and approver. It also has decision statistics per tier and type (automatic, approved unchanged, amended, rejected, time to decision), incidents with postmortems, breaker trips and budget stops, and audit log integrity (entries, head hash, anchors checked).
    - Formats: HTML made for printing, and the same report as PDF.

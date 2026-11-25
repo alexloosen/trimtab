@@ -67,7 +67,7 @@ packages/core    ✅ Domain model: actions, cases, agents, users, roles, audit c
 packages/db      ✅ Postgres: migrations and one store per area (all SQL)
 packages/policy  ✅ Policy parser and evaluator (pure), with capabilities and budgets
 packages/pipeline ✅ Pipeline parser, event catalog and rule matching (pure)
-packages/connectors ✅ Connector interface, action type contracts, catalog, simulated outbox, mail (SMTP/IMAP), GitHub (git push, pull requests); later gitlab, jira, n8n
+packages/connectors ✅ Connector interface, action type contracts, catalog, simulated outbox, mail (SMTP/IMAP), GitHub (git push, pull requests), n8n webhooks; later gitlab, jira
 agents/roles/    ✅ Role definitions: tools and instructions per agent role (ADR 0010)
 pipelines/       ✅ Pipeline definitions (customer-request.yaml)
 policies/        ✅ Policy files

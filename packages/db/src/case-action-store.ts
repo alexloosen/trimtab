@@ -128,6 +128,8 @@ export interface ProposeActionInput {
   runId?: string | null;
   /** The person Trimtab proposes it for (undoing, ADR 0017); recorded as the proposal's actor. */
   requestedBy?: Actor | null;
+  /** Where to report back once it is decided and carried out (ADR 0024); kept out of the action itself. */
+  callbackUrl?: string | null;
 }
 
 /** A `repeat` circuit breaker that applies to the proposal's type (ADR 0015). */
@@ -256,8 +258,8 @@ export async function proposeAction(
       `INSERT INTO actions
          (id, case_id, agent_id, type, target, payload, reason, compensation,
           risk_tier, risk_reason, status, policy_version, decided_by_type, decided_by_id, decided_at, run_id,
-          requested_by_type, requested_by_id)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, CASE WHEN $15 THEN now() END, $16, $17, $18)
+          requested_by_type, requested_by_id, callback_url)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, CASE WHEN $15 THEN now() END, $16, $17, $18, $19)
        RETURNING *`,
       [
         randomUUID(),
@@ -278,6 +280,7 @@ export async function proposeAction(
         input.runId ?? null,
         input.requestedBy?.type ?? null,
         input.requestedBy?.id ?? null,
+        input.callbackUrl ?? null,
       ],
     );
     const action = toAction(inserted.rows[0]!);
@@ -435,6 +438,12 @@ export async function decideAction(pool: Pool, id: string, input: DecideActionIn
     });
     return action;
   });
+}
+
+/** Where to report back about an action, if its proposer asked for it (ADR 0024). */
+export async function callbackUrlOf(pool: Pool, actionId: string): Promise<string | null> {
+  const result = await pool.query<{ callback_url: string | null }>('SELECT callback_url FROM actions WHERE id = $1', [actionId]);
+  return result.rows[0]?.callback_url ?? null;
 }
 
 export async function getAction(pool: Pool, id: string): Promise<Action> {

@@ -82,6 +82,8 @@ npm run trimtab -- --tenant acme user add anna --name "Anna" --role admin
 
 `tenant add` creates the tenant and activates the policy file as its first policy. People log in with the tenant's id; each tenant has its own accounts. The console switches between the tenants a browser is logged in to. An agent's token names its tenant, so agents need nothing else. Each tenant's audit log has its own chain and anchors (`audit-anchors.acme.jsonl` beside the default file). A tenant runs for real once it has a configuration of its own ([ADR 0023](docs/decisions/0023-configuration-per-tenant.md)): `tenants/<id>.yaml`, with the names of the environment settings for its policy file, mailbox, GitHub, runner and pipeline (see [`tenants/example.yaml.example`](tenants/example.yaml.example)). Secrets are written as `${VARIABLE}` and set in the server's environment. A tenant takes nothing tenant-specific from the environment, so it never works with the default tenant's credentials. Without a file, a tenant simulates every action and starts no agents. Changes to a file take effect when the server restarts.
 
+**An existing n8n pipeline** comes under governance through the n8n connector ([ADR 0024](docs/decisions/0024-n8n-connector.md)). The tenant declares its own action types in a file that `TRIMTAB_N8N_FILE` names (see [`tenants/example.n8n.yaml.example`](tenants/example.n8n.yaml.example)): a schema for target and payload, the webhook that carries the action out, and optionally one that undoes it. The pipeline proposes over REST with its agent token instead of acting itself. Once an action is approved, Trimtab posts it to its webhook, signed with a shared secret (`x-trimtab-signature: sha256=<hmac>`) and with the action's id as idempotency key, and the workflow does the work with its own credentials. To wait without polling, the workflow sends its Wait node's resume URL as `callbackUrl`. Trimtab calls it once the action is refused, rejected, carried out or has failed. Only URLs on the tenant's own n8n are accepted.
+
 ## Policy
 
 [`policies/default.yaml`](policies/default.yaml) maps action types to risk tiers and each tier to a decision:
@@ -244,7 +246,7 @@ All routes are under `/api`. Agents authenticate with `Authorization: Bearer <to
 | `GET` | `/pipeline` · `/cases/:id/pipeline` | auditor | The pipeline; a case's stage, pause state and fired rules |
 | `POST` | `/cases/:id/pipeline/pause` · `/resume` | approver | Stop or restart the pipeline for one case |
 | `POST` | `/cases` | agent or approver | Open a case (`title`, optional `source`) |
-| `POST` | `/actions` | agent | Propose an action as the agent of the token (`caseId`, `type`, `target`, `payload`, `reason`, optional `compensation`); the policy decides at once |
+| `POST` | `/actions` | agent | Propose an action as the agent of the token (`caseId`, `type`, `target`, `payload`, `reason`, optional `compensation`, and `callbackUrl` for an n8n workflow waiting for the outcome); the policy decides at once |
 | `GET` | `/actions?status=&caseId=` · `/actions/:id` | auditor | Actions, oldest first |
 | `POST` | `/actions/:id/approve` · `/actions/:id/reject` | approver | Decide a queued action (optional `comment`) |
 | `POST` | `/actions/:id/amend` | approver | Change a queued action's `target` and/or `payload` before deciding (optional `comment`); re-checked by catalog and policy, both versions audited |

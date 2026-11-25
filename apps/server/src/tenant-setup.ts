@@ -1,9 +1,10 @@
-import { GithubApi, GitWorkspace, type ConnectorCatalog } from '@trimtab/connectors';
+import { GithubApi, GitWorkspace, type ConnectorCatalog, type N8nConnector } from '@trimtab/connectors';
 import type { Pipeline } from '@trimtab/pipeline';
 import { loadPipeline, type Config } from './config.ts';
 import { connectorsFrom } from './connectors.ts';
 import type { ImapSettings } from './mail/imap-watcher.ts';
 import { SmtpMailer, type Mailer } from './mail/mailer.ts';
+import { loadN8nSettings } from './n8n-config.ts';
 import { ClaudeCodeLauncher } from './runner/claude-code-launcher.ts';
 import { loadRoles } from './runner/roles.ts';
 import type { RunnerOptions } from './services/index.ts';
@@ -16,6 +17,8 @@ export interface TenantSetup {
   pipeline: Pipeline | null;
   mail?: { imap: ImapSettings; pollMs: number };
   github?: { api: GithubApi; pollMs: number };
+  /** Sends callbacks to the workflows that wait for their actions (ADR 0024); null without n8n. */
+  callbacks: N8nConnector | null;
   /** One line each on what is real and what is off, for the server's log. */
   summary: string[];
   /** Releases the connections the setup holds. */
@@ -23,8 +26,9 @@ export interface TenantSetup {
 }
 
 /** Builds a tenant's setup from its configuration: the default tenant's environment, or a tenant's file. */
-export async function setUpTenant(config: Config): Promise<TenantSetup> {
-  const connectors = connectorsFrom(config);
+export async function setUpTenant(config: Config, env: NodeJS.ProcessEnv = process.env): Promise<TenantSetup> {
+  const n8n = config.n8nFile ? await loadN8nSettings(config.n8nFile, env) : null;
+  const connectors = connectorsFrom(config, n8n);
   const roles = await loadRoles(config.rolesDir);
   const pipeline = config.pipelineFile ? await loadPipeline(config.pipelineFile, roles.keys()) : null;
   const mailer = config.smtp && config.mailFrom ? new SmtpMailer(config.smtp, config.mailFrom) : null;
@@ -47,6 +51,7 @@ export async function setUpTenant(config: Config): Promise<TenantSetup> {
     github: config.github
       ? { api: new GithubApi({ token: config.github.token, baseUrl: config.github.apiUrl }), pollMs: config.github.pollSeconds * 1000 }
       : undefined,
+    callbacks: connectors.n8n,
     summary: [
       connectors.real.length > 0 ? `Carried out for real: ${connectors.real.join(', ')}; everything else is simulated` : 'All connectors are simulated (outbox)',
       mailer ? `Approvers with an email address are notified from ${config.mailFrom?.address}` : 'Notifications are off (no SMTP)',
@@ -59,6 +64,7 @@ export async function setUpTenant(config: Config): Promise<TenantSetup> {
       pipeline && runner
         ? `Pipeline: ${pipeline.version}, ${pipeline.rules.length} rules`
         : `The pipeline is off (${pipeline ? 'needs TRIMTAB_RUNNER' : 'TRIMTAB_PIPELINE=off'})`,
+      n8n ? `n8n: ${n8n.types.map((spec) => spec.type).join(', ')} through ${n8n.baseUrl}` : 'n8n is off (TRIMTAB_N8N_FILE not set)',
       config.imap ? `Inbound mail: ${config.imap.user}@${config.imap.host}, every ${config.mailPollSeconds} s` : 'Inbound mail is off (TRIMTAB_IMAP_HOST not set)',
     ],
     close: () => {
