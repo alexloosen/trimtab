@@ -1,11 +1,11 @@
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify';
 import { createMcpServer, type McpOptions } from '../mcp/mcp-server.ts';
-import type { Services } from '../services/index.ts';
+import type { TenantServices } from '../tenant-services.ts';
 import { agentCallerOf, identifyCaller, requireAgent } from './auth.ts';
 
 export interface McpRoutesOptions {
-  services: Services;
+  tenants: TenantServices;
   mcp: McpOptions;
 }
 
@@ -14,11 +14,11 @@ export interface McpRoutesOptions {
  * and gets its own server and transport, so pausing an agent or rotating its token takes effect at
  * once, and nothing has to be kept between requests.
  */
-export const mcpRoutes: FastifyPluginAsync<McpRoutesOptions> = async (app, { services, mcp }) => {
-  app.addHook('onRequest', identifyCaller(services));
+export const mcpRoutes: FastifyPluginAsync<McpRoutesOptions> = async (app, { tenants, mcp }) => {
+  app.addHook('onRequest', identifyCaller(tenants));
 
   app.post('/mcp', { onRequest: requireAgent() }, async (request, reply) => {
-    const { agent, run } = agentCallerOf(request);
+    const { agent, run, services } = agentCallerOf(request);
     const server = createMcpServer(services, await services.policy.current(), agent, run, mcp);
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     reply.hijack();

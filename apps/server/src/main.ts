@@ -1,9 +1,9 @@
 import { readFile } from 'node:fs/promises';
 import { GithubApi, GitWorkspace } from '@trimtab/connectors';
-import { SERVER } from '@trimtab/core';
-import { createPool } from '@trimtab/db';
+import { DEFAULT_TENANT_ID, SERVER } from '@trimtab/core';
+import { Installation } from '@trimtab/db';
 import { buildApp } from './app.ts';
-import { describePolicyFile, loadConfig, loadPipeline } from './config.ts';
+import { anchorFileFor, describePolicyFile, loadConfig, loadPipeline } from './config.ts';
 import { connectorsFrom } from './connectors.ts';
 import { SmtpMailer } from './mail/mailer.ts';
 import { ClaudeCodeLauncher } from './runner/claude-code-launcher.ts';
@@ -11,7 +11,11 @@ import { loadRoles } from './runner/roles.ts';
 import { FileAnchorSink, PolicyService, StoredPolicy } from './services/index.ts';
 
 const config = loadConfig();
-const pool = createPool(config.databaseUrl);
+const installation = new Installation(config.databaseUrl);
+const tenantList = await installation.tenants().catch((error: unknown) => {
+  throw new Error(`The database has no tenant list yet; run npm run db:migrate first (${error instanceof Error ? error.message : String(error)})`);
+});
+const pool = installation.pool(DEFAULT_TENANT_ID);
 // The file only seeds the first version; after that the database says which policy applies (ADR 0018).
 const policyFile = await new PolicyService(pool).fromFile(await readFile(config.policyFile, 'utf8'), config.policyFile, SERVER);
 const connectors = connectorsFrom(config);
@@ -21,6 +25,8 @@ const mailer = config.smtp && config.mailFrom ? new SmtpMailer(config.smtp, conf
 const app = buildApp({
   pool,
   policy: new StoredPolicy(pool),
+  installation,
+  anchorsFor: (tenantId) => new FileAnchorSink(anchorFileFor(config.anchorFile, tenantId)),
   catalog: connectors.catalog,
   mailer,
   publicUrl: config.publicUrl,
@@ -52,7 +58,7 @@ async function shutdown(): Promise<void> {
   await app.close();
   connectors.close();
   mailer?.close();
-  await pool.end();
+  await installation.end();
 }
 
 process.once('SIGINT', () => void shutdown());
@@ -64,6 +70,7 @@ if (!['127.0.0.1', 'localhost', '::1'].includes(config.host) && !config.secureCo
 if (policyFile.kind === 'differs') app.log.warn(describePolicyFile(policyFile, config.policyFile));
 else app.log.info(describePolicyFile(policyFile, config.policyFile));
 app.log.info(`Audit anchors every ${config.anchorMinutes} min to ${config.anchorFile}`);
+app.log.info(`Tenants: ${tenantList.map((tenant) => tenant.id).join(", ")}; tenants other than default simulate every action until they are configured`);
 app.log.info(connectors.real.length > 0 ? `Carried out for real: ${connectors.real.join(', ')}; everything else is simulated` : 'All connectors are simulated (outbox)');
 app.log.info(mailer ? `Approvers with an email address are notified from ${config.mailFrom?.address}` : 'Notifications are off (no SMTP)');
 app.log.info(

@@ -37,6 +37,40 @@ export class ApiError extends Error {
   }
 }
 
+/** A tenant as the console shows it (ADR 0022). */
+export interface TenantRef {
+  id: string;
+  name: string;
+}
+
+const TENANT_KEY = 'trimtab.tenant';
+
+function storedTenant(): string {
+  try {
+    return localStorage.getItem(TENANT_KEY) || 'default';
+  } catch {
+    // Storage can be blocked; the default tenant works without it.
+    return 'default';
+  }
+}
+
+let activeTenant = storedTenant();
+
+/** The tenant every request works in; the server picks that tenant's session cookie. */
+export function activeTenantId(): string {
+  return activeTenant;
+}
+
+/** Switches the tenant requests work in, and remembers it for the next visit. */
+export function setActiveTenant(id: string): void {
+  activeTenant = id;
+  try {
+    localStorage.setItem(TENANT_KEY, id);
+  } catch {
+    // Remembering is a convenience; without storage the console asks again after a reload.
+  }
+}
+
 let onUnauthorized: () => void = () => {};
 
 /** Called whenever the API answers 401, e.g. because the session expired; the app then shows the login. */
@@ -48,7 +82,11 @@ async function request<T>(method: 'GET' | 'POST' | 'PATCH', path: string, body?:
   const response = await fetch(`/api${path}`, {
     method,
     // The server requires this header on state-changing requests from browsers (CSRF protection).
-    headers: { 'x-trimtab-request': '1', ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
+    headers: {
+      'x-trimtab-request': '1',
+      'x-trimtab-tenant': activeTenant,
+      ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+    },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const text = await response.text();
@@ -90,8 +128,11 @@ export interface AuditPage {
 }
 
 export const api = {
-  session: () => request<{ user: User }>('GET', '/auth/session'),
-  login: (userId: string, password: string) => request<{ user: User }>('POST', '/auth/login', { userId, password }),
+  session: () => request<{ user: User; tenant: TenantRef }>('GET', '/auth/session'),
+  login: (tenant: string, userId: string, password: string) =>
+    request<{ user: User; tenant: TenantRef }>('POST', '/auth/login', { ...(tenant ? { tenant } : {}), userId, password }),
+  /** The tenants this browser is logged in to. */
+  tenantSessions: () => request<{ tenant: TenantRef; user: User }[]>('GET', '/auth/tenants'),
   logout: () => request<{ ok: true }>('POST', '/auth/logout'),
   changePassword: (currentPassword: string, newPassword: string) =>
     request<{ ok: true }>('POST', '/auth/password', { currentPassword, newPassword }),

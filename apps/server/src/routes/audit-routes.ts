@@ -1,6 +1,5 @@
 import type { FastifyPluginAsync } from 'fastify';
-import type { Services } from '../services/index.ts';
-import { requireRole } from './auth.ts';
+import { requireRole, servicesOf } from './auth.ts';
 import { UUID } from './schemas.ts';
 
 interface AuditQuerystring {
@@ -20,15 +19,15 @@ const AUDIT_QUERYSTRING = {
 } as const;
 
 /** Reading and verifying the audit log (auditors and above); anchoring on demand (admins). */
-export const auditRoutes: FastifyPluginAsync<{ services: Services }> = async (api, { services }) => {
+export const auditRoutes: FastifyPluginAsync = async (api) => {
   const read = { onRequest: requireRole('auditor') };
 
   api.get<{ Querystring: AuditQuerystring }>('/audit', { ...read, schema: { querystring: AUDIT_QUERYSTRING } }, async (request) =>
-    services.audit.read(request.query),
+    servicesOf(request).audit.read(request.query),
   );
 
-  api.get('/audit/verify', read, async () => services.audit.verify());
+  api.get('/audit/verify', read, async (request) => servicesOf(request).audit.verify());
 
   /** Anchors the newest entry now instead of waiting for the schedule; null if it already is. */
-  api.post('/audit/anchor', { onRequest: requireRole('admin') }, async () => ({ anchor: await services.audit.anchorNow() }));
+  api.post('/audit/anchor', { onRequest: requireRole('admin') }, async (request) => ({ anchor: await servicesOf(request).audit.anchorNow() }));
 };

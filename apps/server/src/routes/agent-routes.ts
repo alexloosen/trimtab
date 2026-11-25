@@ -1,7 +1,6 @@
 import { actorOf, ACTOR_ID_PATTERN_SOURCE } from '@trimtab/core';
 import type { FastifyPluginAsync } from 'fastify';
-import type { Services } from '../services/index.ts';
-import { humanOf, requireRole } from './auth.ts';
+import { humanOf, requireRole, servicesOf } from './auth.ts';
 import { REASON_BODY, type ReasonBody } from './schemas.ts';
 
 const AGENT_PARAMS = {
@@ -26,22 +25,22 @@ const REGISTER_AGENT_BODY = {
 } as const;
 
 /** Everyone logged in can see agents; approvers pause and resume them; admins register them and rotate their tokens. */
-export const agentRoutes: FastifyPluginAsync<{ services: Services }> = async (api, { services }) => {
+export const agentRoutes: FastifyPluginAsync = async (api) => {
   const admin = requireRole('admin');
 
-  api.get('/agents', { onRequest: requireRole('auditor') }, async () => services.agents.list());
+  api.get('/agents', { onRequest: requireRole('auditor') }, async (request) => servicesOf(request).agents.list());
 
   api.get<{ Params: { id: string } }>('/agents/:id', { onRequest: requireRole('auditor'), schema: { params: AGENT_PARAMS } }, async (request) =>
-    services.agents.get(request.params.id),
+    servicesOf(request).agents.get(request.params.id),
   );
 
   /** How people decided on the agent's actions, per type, and where the trust ramp stands (ADR 0020). */
   api.get<{ Params: { id: string } }>('/agents/:id/track-record', { onRequest: requireRole('auditor'), schema: { params: AGENT_PARAMS } }, async (request) =>
-    services.trustRamp.trackRecords(request.params.id),
+    servicesOf(request).trustRamp.trackRecords(request.params.id),
   );
 
   api.post<{ Body: RegisterAgentBody }>('/agents', { onRequest: admin, schema: { body: REGISTER_AGENT_BODY } }, async (request, reply) => {
-    const created = await services.agents.register(request.body.id, request.body.description ?? '', actorOf(humanOf(request).user));
+    const created = await servicesOf(request).agents.register(request.body.id, request.body.description ?? '', actorOf(humanOf(request).user));
     return reply.code(201).send(created);
   });
 
@@ -53,14 +52,14 @@ export const agentRoutes: FastifyPluginAsync<{ services: Services }> = async (ap
   api.post<{ Params: { id: string }; Body: ReasonBody }>(
     '/agents/:id/pause',
     { onRequest: approver, schema: { params: AGENT_PARAMS, body: REASON_BODY } },
-    async (request) => services.switches.pauseAgent(request.params.id, request.body.reason, actorOf(humanOf(request).user)),
+    async (request) => servicesOf(request).switches.pauseAgent(request.params.id, request.body.reason, actorOf(humanOf(request).user)),
   );
 
   api.post<{ Params: { id: string } }>('/agents/:id/resume', { onRequest: approver, schema: { params: AGENT_PARAMS } }, async (request) =>
-    services.switches.resumeAgent(request.params.id, actorOf(humanOf(request).user)),
+    servicesOf(request).switches.resumeAgent(request.params.id, actorOf(humanOf(request).user)),
   );
 
   api.post<{ Params: { id: string } }>('/agents/:id/rotate', params, async (request) =>
-    services.agents.rotateToken(request.params.id, actorOf(humanOf(request).user)),
+    servicesOf(request).agents.rotateToken(request.params.id, actorOf(humanOf(request).user)),
   );
 };

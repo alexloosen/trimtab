@@ -1,6 +1,7 @@
 ﻿import {
   AuthenticationError,
   ConflictError,
+  DEFAULT_TENANT_ID,
   isActorId,
   NotFoundError,
   PermissionError,
@@ -41,9 +42,12 @@ export interface AgentWithToken {
 /** Registering agents, managing their tokens, and authenticating them. */
 export class AgentService {
   readonly #pool: Pool;
+  /** The tenant this service works in; its tokens name it (ADR 0022). */
+  readonly #tenantId: string;
 
-  constructor(pool: Pool) {
+  constructor(pool: Pool, tenantId: string = DEFAULT_TENANT_ID) {
     this.#pool = pool;
+    this.#tenantId = tenantId;
   }
 
   /**
@@ -67,7 +71,7 @@ export class AgentService {
 
   async register(id: string, description: string, by: Actor): Promise<AgentWithToken> {
     if (!isActorId(id)) throw new ValidationError(`"${id}" is not a valid agent id: use lower case letters, digits, ".", "_" or "-"`);
-    const token = newToken(TOKEN_PREFIX);
+    const token = newToken(TOKEN_PREFIX, this.#tenantId);
     const agent = await registerAgent(this.#pool, { id, description: description.trim(), tokenHash: hashToken(token), by });
     return { agent, token };
   }
@@ -82,7 +86,7 @@ export class AgentService {
 
   /** Issues a new token; the previous one stops working at once. */
   async rotateToken(id: string, by: Actor): Promise<AgentWithToken> {
-    const token = newToken(TOKEN_PREFIX);
+    const token = newToken(TOKEN_PREFIX, this.#tenantId);
     const agent = await replaceAgentToken(this.#pool, id, hashToken(token), by);
     return { agent, token };
   }

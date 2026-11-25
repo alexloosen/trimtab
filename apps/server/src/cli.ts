@@ -124,6 +124,15 @@ const COMMANDS: Record<string, Command> = {
     const id = requireId(args, 'trimtab tenant add <id> --name <name>');
     if (!options.name) throw new UsageError('trimtab tenant add <id> --name <name>');
     const tenant = await installation.createTenant({ id, name: options.name, by: CLI });
+    // Its first policy is the policy file, as the server does for the default tenant (ADR 0018).
+    const config = loadConfig();
+    const pool = installation.pool(tenant.id);
+    const policy = await createServices(pool, new StoredPolicy(pool), { tenantId: tenant.id }).policyVersions.fromFile(
+      await readFile(config.policyFile, 'utf8'),
+      config.policyFile,
+      CLI,
+    );
+    console.log(describePolicyFile(policy, config.policyFile));
     console.log(`Tenant ${tenant.id} (${tenant.name}) added. Work in it with --tenant ${tenant.id}, e.g. to add its first admin.`);
     return 0;
   },

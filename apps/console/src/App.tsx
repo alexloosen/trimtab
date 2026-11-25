@@ -1,6 +1,6 @@
 import type { User } from '@trimtab/core';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ApiError, api, setUnauthorizedHandler } from './api.ts';
+import { ApiError, api, setActiveTenant, setUnauthorizedHandler, type TenantRef } from './api.ts';
 import { ErrorNote } from './components/page.tsx';
 import { Shell } from './components/Shell.tsx';
 import { RefreshContext } from './lib/refresh.ts';
@@ -77,18 +77,31 @@ function LoggedIn({ session }: { session: SessionState }) {
   );
 }
 
-type Auth = { state: 'checking' } | { state: 'anonymous' } | { state: 'unreachable' } | { state: 'logged-in'; user: User };
+type Auth = { state: 'checking' } | { state: 'anonymous' } | { state: 'unreachable' } | { state: 'logged-in'; user: User; tenant: TenantRef };
 
 export function App() {
   const [auth, setAuth] = useState<Auth>({ state: 'checking' });
 
   useEffect(() => {
     setUnauthorizedHandler(() => setAuth({ state: 'anonymous' }));
+    loadSession();
+  }, []);
+
+  function loadSession() {
     api.session().then(
-      ({ user }) => setAuth({ state: 'logged-in', user }),
+      ({ user, tenant }) => setAuth({ state: 'logged-in', user, tenant }),
       (error: unknown) => setAuth({ state: error instanceof ApiError ? 'anonymous' : 'unreachable' }),
     );
+  }
+
+  const switchTenant = useCallback((id: string) => {
+    setActiveTenant(id);
+    window.location.hash = '#/';
+    setAuth({ state: 'checking' });
+    loadSession();
   }, []);
+
+  const addTenant = useCallback(() => setAuth({ state: 'anonymous' }), []);
 
   const logout = useCallback(async () => {
     try {
@@ -98,7 +111,10 @@ export function App() {
     }
   }, []);
 
-  const session = useMemo(() => (auth.state === 'logged-in' ? { user: auth.user, logout } : null), [auth, logout]);
+  const session = useMemo(
+    () => (auth.state === 'logged-in' ? { user: auth.user, tenant: auth.tenant, logout, switchTenant, addTenant } : null),
+    [auth, logout, switchTenant, addTenant],
+  );
 
   if (auth.state === 'checking') return null;
   if (auth.state === 'unreachable') {
@@ -110,6 +126,17 @@ export function App() {
       </div>
     );
   }
-  if (!session) return <LoginView onLogin={(user) => setAuth({ state: 'logged-in', user })} />;
-  return <LoggedIn session={session} />;
+  if (!session) {
+    return (
+      <LoginView
+        onLogin={(user, tenant) => {
+          setActiveTenant(tenant.id);
+          window.location.hash = '#/';
+          setAuth({ state: 'logged-in', user, tenant });
+        }}
+      />
+    );
+  }
+  // A new key per tenant, so no page keeps data of the tenant it was showing before.
+  return <LoggedIn key={session.tenant.id} session={session} />;
 }

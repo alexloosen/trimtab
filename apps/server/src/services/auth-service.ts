@@ -17,6 +17,8 @@ export interface Session {
 
 export interface AuthOptions {
   sessionHours: number;
+  /** The tenant whose people log in here; its session tokens name it (ADR 0022). Default: the default tenant. */
+  tenantId?: string;
 }
 
 /** Logging humans in and out. Every attempt is audited, successful or not. */
@@ -52,7 +54,7 @@ export class AuthService {
       throw new AuthenticationError('Invalid user id or password');
     }
 
-    const token = newToken(SESSION_PREFIX);
+    const token = newToken(SESSION_PREFIX, this.#options.tenantId);
     const expiresAt = new Date(Date.now() + this.#options.sessionHours * 3600_000);
     const user = await recordLoginSuccess(this.#pool, { userId, sessionTokenHash: hashToken(token), expiresAt });
     return { user, token, expiresAt };

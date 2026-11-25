@@ -1,16 +1,20 @@
-import { actorOf } from '@trimtab/core';
+import { actorOf, AuthenticationError, DEFAULT_TENANT_ID, isTenantId, NotFoundError, type User } from '@trimtab/core';
 import type { FastifyPluginAsync } from 'fastify';
 import type { Services } from '../services/index.ts';
-import { humanOf, requireRole, SESSION_COOKIE } from './auth.ts';
+import { tenantOfToken } from '../services/secrets.ts';
+import type { TenantServices } from '../tenant-services.ts';
+import { humanOf, requireRole, SESSION_COOKIE, sessionCookieOf, servicesOf } from './auth.ts';
 import { CONTACT_BODY, type ContactBody } from './user-routes.ts';
 
 export interface AuthRoutesOptions {
-  services: Services;
+  tenants: TenantServices;
   /** Send the session cookie only over HTTPS. Required when the console is reachable beyond localhost. */
   secureCookies: boolean;
 }
 
 interface LoginBody {
+  /** The tenant to log in to; the default tenant if omitted. */
+  tenant?: string;
   userId: string;
   password: string;
 }
@@ -25,6 +29,7 @@ const LOGIN_BODY = {
   required: ['userId', 'password'],
   additionalProperties: false,
   properties: {
+    tenant: { type: 'string', maxLength: 40 },
     userId: { type: 'string', minLength: 1, maxLength: 100 },
     password: { type: 'string', minLength: 1, maxLength: 1000 },
   },
@@ -40,22 +45,67 @@ const PASSWORD_BODY = {
   },
 } as const;
 
-/** Login, logout, the current session and changing one's own password. */
-export const authRoutes: FastifyPluginAsync<AuthRoutesOptions> = async (api, { services, secureCookies }) => {
+/** A tenant's services for logging in. An unknown tenant gets the same answer as a wrong password. */
+async function loginServices(tenants: TenantServices, tenant: string | undefined): Promise<Services> {
+  const tenantId = tenant?.trim().toLowerCase() || DEFAULT_TENANT_ID;
+  if (!isTenantId(tenantId)) throw new AuthenticationError('Invalid user id or password');
+  try {
+    return await tenants.get(tenantId);
+  } catch (error) {
+    if (error instanceof NotFoundError) throw new AuthenticationError('Invalid user id or password');
+    throw error;
+  }
+}
+
+/** The tenant behind a session cookie's name and token, if both agree. */
+function cookieTenant(name: string, token: string): string | null {
+  if (name !== SESSION_COOKIE && !name.startsWith(`${SESSION_COOKIE}.`)) return null;
+  const tenantId = tenantOfToken(token);
+  return tenantId !== null && sessionCookieOf(tenantId) === name ? tenantId : null;
+}
+
+/**
+ * Login, logout, the current session and changing one's own password. A person has an account per
+ * tenant and a session cookie per tenant they are logged in to (ADR 0022).
+ */
+export const authRoutes: FastifyPluginAsync<AuthRoutesOptions> = async (api, { tenants, secureCookies }) => {
   const cookieOptions = { path: '/', httpOnly: true, sameSite: 'strict', secure: secureCookies } as const;
 
   api.post<{ Body: LoginBody }>('/auth/login', { schema: { body: LOGIN_BODY } }, async (request, reply) => {
+    const services = await loginServices(tenants, request.body.tenant);
     const session = await services.auth.login(request.body.userId.trim().toLowerCase(), request.body.password);
-    reply.setCookie(SESSION_COOKIE, session.token, { ...cookieOptions, expires: session.expiresAt });
-    return { user: session.user, expiresAt: session.expiresAt.toISOString() };
+    reply.setCookie(sessionCookieOf(services.tenantId), session.token, { ...cookieOptions, expires: session.expiresAt });
+    return { user: session.user, tenant: await tenants.describe(services.tenantId), expiresAt: session.expiresAt.toISOString() };
   });
 
-  api.get('/auth/session', { onRequest: requireRole('auditor') }, async (request) => ({ user: humanOf(request).user }));
+  api.get('/auth/session', { onRequest: requireRole('auditor') }, async (request) => ({
+    user: humanOf(request).user,
+    tenant: await tenants.describe(servicesOf(request).tenantId),
+  }));
+
+  /**
+   * The tenants this browser is logged in to, with who is logged in there, for the console's tenant
+   * switcher. Only the sessions the browser holds are looked at, so it reveals no other tenant.
+   */
+  api.get('/auth/tenants', async (request) => {
+    const sessions: { tenant: { id: string; name: string }; user: User }[] = [];
+    for (const [name, token] of Object.entries(request.cookies)) {
+      const tenantId = token ? cookieTenant(name, token) : null;
+      if (!token || !tenantId) continue;
+      const services = await tenants.get(tenantId).catch((error: unknown) => {
+        if (error instanceof NotFoundError) return null;
+        throw error;
+      });
+      const user = services ? await services.auth.sessionUser(token) : null;
+      if (user) sessions.push({ tenant: await tenants.describe(tenantId), user });
+    }
+    return sessions.sort((a, b) => a.tenant.id.localeCompare(b.tenant.id));
+  });
 
   api.post('/auth/logout', { onRequest: requireRole('auditor') }, async (request, reply) => {
-    const { user, sessionToken } = humanOf(request);
+    const { user, sessionToken, services } = humanOf(request);
     await services.auth.logout(sessionToken, user);
-    reply.clearCookie(SESSION_COOKIE, cookieOptions);
+    reply.clearCookie(sessionCookieOf(services.tenantId), cookieOptions);
     return { ok: true };
   });
 
@@ -64,7 +114,7 @@ export const authRoutes: FastifyPluginAsync<AuthRoutesOptions> = async (api, { s
     { schema: { body: CONTACT_BODY }, onRequest: requireRole('auditor') },
     async (request) => {
       const { user } = humanOf(request);
-      return services.users.setContact(user.id, request.body, actorOf(user));
+      return servicesOf(request).users.setContact(user.id, request.body, actorOf(user));
     },
   );
 
@@ -73,7 +123,7 @@ export const authRoutes: FastifyPluginAsync<AuthRoutesOptions> = async (api, { s
     { schema: { body: PASSWORD_BODY }, onRequest: requireRole('auditor') },
     async (request) => {
       const { user, sessionToken } = humanOf(request);
-      await services.auth.changePassword(user, sessionToken, request.body.currentPassword, request.body.newPassword);
+      await servicesOf(request).auth.changePassword(user, sessionToken, request.body.currentPassword, request.body.newPassword);
       return { ok: true };
     },
   );

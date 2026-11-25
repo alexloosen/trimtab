@@ -71,6 +71,17 @@ On Windows, if PowerShell refuses to run `npm` ("running scripts is disabled"), 
 
 Configuration via environment variables or `.env`, see [.env.example](.env.example).
 
+## Tenants
+
+One installation can serve several organizations or teams ([ADR 0021](docs/decisions/0021-tenants-as-schemas.md), [ADR 0022](docs/decisions/0022-people-and-agents-per-tenant.md)). Each tenant has its own agents, people, policy and audit log, in a database schema of its own; a single-tenant installation is just the default tenant.
+
+```powershell
+npm run trimtab -- tenant add acme --name "Acme Corp"
+npm run trimtab -- --tenant acme user add anna --name "Anna" --role admin
+```
+
+`tenant add` creates the tenant and activates the policy file as its first policy. People log in with the tenant's id; each tenant has its own accounts. The console switches between the tenants a browser is logged in to. An agent's token names its tenant, so agents need nothing else. Each tenant's audit log has its own chain and anchors (`audit-anchors.acme.jsonl` beside the default file). For now, tenants other than the default one simulate every action and start no agents.
+
 ## Policy
 
 [`policies/default.yaml`](policies/default.yaml) maps action types to risk tiers and each tier to a decision:
@@ -220,8 +231,9 @@ All routes are under `/api`. Agents authenticate with `Authorization: Bearer <to
 | Method | Path | Who | Purpose |
 |---|---|---|---|
 | `GET` | `/health` | anyone | Liveness check |
-| `POST` | `/auth/login` · `/auth/logout` | anyone · logged in | Start or end a session (`userId`, `password`) |
-| `GET` | `/auth/session` | logged in | The current user |
+| `POST` | `/auth/login` · `/auth/logout` | anyone · logged in | Start or end a session (`userId`, `password`, optional `tenant`); browsers then name the tenant in `x-trimtab-tenant` |
+| `GET` | `/auth/session` | logged in | The current user and tenant |
+| `GET` | `/auth/tenants` | anyone | The tenants this browser is logged in to |
 | `POST` | `/auth/password` | logged in | Change one's own password (`currentPassword`, `newPassword`) |
 | `POST` | `/auth/contact` | logged in | Set one's own `email` (or `null`) and `notifyByEmail` |
 | `GET` | `/cases` · `/cases/:id` · `/cases/:id/actions` | auditor | Cases, with action counts, and their actions |

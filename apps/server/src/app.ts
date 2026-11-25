@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import fastifyCookie from '@fastify/cookie';
 import fastifyStatic from '@fastify/static';
 import type { ConnectorCatalog, GithubApi } from '@trimtab/connectors';
-import type { Pool } from '@trimtab/db';
+import type { Installation, Pool } from '@trimtab/db';
 import type { Pipeline } from '@trimtab/pipeline';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { actionRoutes } from './routes/action-routes.ts';
@@ -24,6 +24,7 @@ import { runRoutes } from './routes/run-routes.ts';
 import { switchRoutes } from './routes/switch-routes.ts';
 import { undoRoutes } from './routes/undo-routes.ts';
 import { userRoutes } from './routes/user-routes.ts';
+import { TenantServices } from './tenant-services.ts';
 import {
   createServices,
   DEFAULT_ANCHORING_OPTIONS,
@@ -33,16 +34,28 @@ import {
   DEFAULT_NOTIFICATION_OPTIONS,
   DEFAULT_PIPELINE_OPTIONS,
   DEFAULT_RUNNER_OPTIONS,
+  MemoryAnchorSink,
+  StoredPolicy,
   type RunnerOptions,
   type AnchorSink,
   type PolicySource,
+  type ServiceOptions,
+  type Services,
 } from './services/index.ts';
 import type { Mailer } from './mail/mailer.ts';
 
 export interface AppOptions {
+  /** The default tenant's pool (ADR 0021). */
   pool: Pool;
-  /** Where the policy comes from: in production the database (StoredPolicy, ADR 0018). */
+  /** Where the default tenant's policy comes from: in production the database (StoredPolicy, ADR 0018). */
   policy: PolicySource;
+  /**
+   * The installation, to serve its other tenants too (ADR 0022). Without it, only the default
+   * tenant is served.
+   */
+  installation?: Installation;
+  /** Where another tenant's audit anchors are kept; in memory if not given. */
+  anchorsFor?: (tenantId: string) => AnchorSink;
   /** The connectors that carry out actions; everything simulated by default. */
   catalog?: ConnectorCatalog;
   /**
@@ -82,24 +95,47 @@ export function buildApp(options: AppOptions): FastifyInstance {
   const sessionHours = options.sessionHours ?? DEFAULT_AUTH_OPTIONS.sessionHours;
   // Reject unknown fields instead of silently dropping them (Fastify's default).
   const app = Fastify({ logger, ajv: { customOptions: { removeAdditional: false } } });
-  const services = createServices(pool, policy, {
+  const logged = (what: string) => (error: unknown) => app.log.error(error, what);
+  // What every tenant's services share; connectors, runner, pipeline and mail are the default tenant's.
+  const common: Partial<ServiceOptions> = {
     auth: { sessionHours },
+    execution: { ...DEFAULT_EXECUTION_OPTIONS, onError: logged('Executor error') },
+    anchoring: { intervalMs: options.anchorIntervalMs ?? DEFAULT_ANCHORING_OPTIONS.intervalMs, onError: logged('Anchoring error') },
+    breakers: { ...DEFAULT_BREAKER_OPTIONS, onError: logged('Breaker error') },
+    trustRamp: { onError: logged('Trust ramp error') },
+  };
+  const services = createServices(pool, policy, {
+    ...common,
     catalog,
-    execution: { ...DEFAULT_EXECUTION_OPTIONS, onError: (error) => app.log.error(error, 'Executor error') },
     anchors,
-    anchoring: {
-      intervalMs: options.anchorIntervalMs ?? DEFAULT_ANCHORING_OPTIONS.intervalMs,
-      onError: (error) => app.log.error(error, 'Anchoring error'),
-    },
-    runner: { ...(options.runner ?? DEFAULT_RUNNER_OPTIONS), onError: (error) => app.log.error(error, 'Runner error') },
-    breakers: { ...DEFAULT_BREAKER_OPTIONS, onError: (error) => app.log.error(error, 'Breaker error') },
-    trustRamp: { onError: (error) => app.log.error(error, 'Trust ramp error') },
-    pipeline: { ...DEFAULT_PIPELINE_OPTIONS, pipeline: options.pipeline ?? null, onError: (error) => app.log.error(error, 'Pipeline error') },
+    runner: { ...(options.runner ?? DEFAULT_RUNNER_OPTIONS), onError: logged('Runner error') },
+    pipeline: { ...DEFAULT_PIPELINE_OPTIONS, pipeline: options.pipeline ?? null, onError: logged('Pipeline error') },
     notifications: {
       ...DEFAULT_NOTIFICATION_OPTIONS,
       mailer: options.mailer ?? null,
       publicUrl: options.publicUrl ?? DEFAULT_NOTIFICATION_OPTIONS.publicUrl,
-      onError: (error) => app.log.error(error, 'Notification error'),
+      onError: logged('Notification error'),
+    },
+  });
+
+  // Other tenants (ADR 0022): until they have a configuration of their own, everything they do is
+  // simulated, and they start no agents and read no mail, so no tenant acts with another's credentials.
+  const started: Services[] = [];
+  const tenants = new TenantServices({
+    default: services,
+    installation: options.installation ?? null,
+    factory: (tenantId, tenantPool) =>
+      createServices(tenantPool, new StoredPolicy(tenantPool), {
+        ...common,
+        tenantId,
+        anchors: options.anchorsFor?.(tenantId) ?? new MemoryAnchorSink(),
+      }),
+    onBuilt: (built) => {
+      if (!runBackgroundJobs) return;
+      built.execution.start();
+      built.breakers.start();
+      built.audit.startAnchoring();
+      started.push(built);
     },
   });
 
@@ -109,26 +145,26 @@ export function buildApp(options: AppOptions): FastifyInstance {
   app.register(
     async (api) => {
       // Identifies agent or human first; each route then declares whom it accepts (see routes/auth.ts).
-      api.addHook('onRequest', identifyCaller(services));
-      await api.register(metaRoutes, { services });
-      await api.register(authRoutes, { services, secureCookies });
-      await api.register(userRoutes, { services });
-      await api.register(agentRoutes, { services });
-      await api.register(caseRoutes, { services });
-      await api.register(actionRoutes, { services });
-      await api.register(runRoutes, { services });
-      await api.register(pipelineRoutes, { services });
-      await api.register(switchRoutes, { services });
-      await api.register(incidentRoutes, { services });
-      await api.register(undoRoutes, { services });
-      await api.register(executionRoutes, { services });
-      await api.register(auditRoutes, { services });
+      api.addHook('onRequest', identifyCaller(tenants));
+      await api.register(metaRoutes);
+      await api.register(authRoutes, { tenants, secureCookies });
+      await api.register(userRoutes);
+      await api.register(agentRoutes);
+      await api.register(caseRoutes);
+      await api.register(actionRoutes);
+      await api.register(runRoutes);
+      await api.register(pipelineRoutes);
+      await api.register(switchRoutes);
+      await api.register(incidentRoutes);
+      await api.register(undoRoutes);
+      await api.register(executionRoutes);
+      await api.register(auditRoutes);
     },
     { prefix: '/api' },
   );
 
   // The agents' gateway (ADR 0005): the same services, offered as MCP tools.
-  app.register(mcpRoutes, { services, mcp: options.mcp ?? DEFAULT_MCP_OPTIONS });
+  app.register(mcpRoutes, { tenants, mcp: options.mcp ?? DEFAULT_MCP_OPTIONS });
 
   if (consoleDir && existsSync(consoleDir)) {
     app.register(fastifyStatic, { root: consoleDir });
@@ -159,6 +195,8 @@ export function buildApp(options: AppOptions): FastifyInstance {
       services.audit.startAnchoring();
       mailWatcher?.start();
       pullRequestWatcher?.start();
+      // The other tenants' executors, breakers and anchoring start as their services are built.
+      await tenants.loadAll();
     });
     app.addHook('onClose', async () => {
       await mailWatcher?.stop();
@@ -170,6 +208,11 @@ export function buildApp(options: AppOptions): FastifyInstance {
       await services.execution.stop();
       // After the executor, so its last audit entries are anchored too.
       await services.audit.stopAnchoring();
+      for (const other of started) {
+        await other.breakers.stop();
+        await other.execution.stop();
+        await other.audit.stopAnchoring();
+      }
     });
   }
 

@@ -5,6 +5,7 @@ import type { GitWorkspace } from '@trimtab/connectors';
 import {
   caseReference,
   ConflictError,
+  DEFAULT_TENANT_ID,
   PermissionError,
   ValidationError,
   type Actor,
@@ -121,8 +122,19 @@ export class AgentRunService {
 
   readonly #costBudgets: () => Promise<readonly CostBudget[]>;
 
-  /** `costBudgets` reads the active policy's cost budgets, which can change while the server runs. */
-  constructor(pool: Pool, options: RunnerOptions = DEFAULT_RUNNER_OPTIONS, costBudgets: () => Promise<readonly CostBudget[]> = async () => []) {
+  readonly #tenantId: string;
+
+  /**
+   * `costBudgets` reads the active policy's cost budgets, which can change while the server runs.
+   * `tenantId`: the tenant whose agents run here; their run tokens name it (ADR 0022).
+   */
+  constructor(
+    pool: Pool,
+    options: RunnerOptions = DEFAULT_RUNNER_OPTIONS,
+    costBudgets: () => Promise<readonly CostBudget[]> = async () => [],
+    tenantId: string = DEFAULT_TENANT_ID,
+  ) {
+    this.#tenantId = tenantId;
     this.#pool = pool;
     this.#options = options;
     this.#costBudgets = costBudgets;
@@ -249,7 +261,7 @@ export class AgentRunService {
     while (launcher && !this.#stopping && this.#active.size < concurrency) {
       // Nothing starts while Trimtab is halted (a halt also cancels what was queued).
       if ((await getSwitches(this.#pool)).halt) return;
-      const token = newToken(RUN_TOKEN_PREFIX);
+      const token = newToken(RUN_TOKEN_PREFIX, this.#tenantId);
       const timeoutMs = timeoutMinutes * 60_000;
       // A minute's grace, so the agent can still check its last action when the run is about to time out.
       const run = await claimNextQueuedRun(this.#pool, { hash: hashToken(token), expiresAt: new Date(Date.now() + timeoutMs + 60_000) });

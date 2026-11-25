@@ -1,7 +1,6 @@
 import { actorOf, hasRole, PermissionError, POSTMORTEM_SECTIONS, type PostmortemText } from '@trimtab/core';
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
-import type { Services } from '../services/index.ts';
-import { humanOf, requireRole } from './auth.ts';
+import { humanOf, requireRole, servicesOf } from './auth.ts';
 import { ID_PARAMS, UUID, type IdParams } from './schemas.ts';
 
 const UUID_LIST = { type: 'array', maxItems: 100, items: UUID } as const;
@@ -68,32 +67,32 @@ const LIST_QUERY = { type: 'object', additionalProperties: false, properties: { 
  * Incidents (ADR 0015): everyone logged in reads them; approvers open, note, contain and resolve
  * them, and write their postmortems; admins propose policy changes from them (ADR 0019).
  */
-export const incidentRoutes: FastifyPluginAsync<{ services: Services }> = async (api, { services }) => {
+export const incidentRoutes: FastifyPluginAsync = async (api) => {
   const read = { onRequest: requireRole('auditor') };
   const approver = { onRequest: requireRole('approver') };
   const by = (request: FastifyRequest) => actorOf(humanOf(request).user);
 
   api.get<{ Querystring: { unresolved?: boolean } }>('/incidents', { ...read, schema: { querystring: LIST_QUERY } }, async (request) =>
-    services.incidents.list(request.query),
+    servicesOf(request).incidents.list(request.query),
   );
 
   api.get<{ Params: IdParams }>('/incidents/:id', { ...read, schema: { params: ID_PARAMS } }, async (request) =>
-    services.incidents.get(request.params.id),
+    servicesOf(request).incidents.get(request.params.id),
   );
 
   api.post<{ Body: OpenIncidentBody }>('/incidents', { ...approver, schema: { body: OPEN_INCIDENT_BODY } }, async (request, reply) => {
-    const opened = await services.incidents.open({ ...request.body, by: by(request) });
+    const opened = await servicesOf(request).incidents.open({ ...request.body, by: by(request) });
     return reply.code(201).send(opened);
   });
 
   api.post<{ Params: IdParams; Body: { text: string } }>(
     '/incidents/:id/notes',
     { ...approver, schema: { params: ID_PARAMS, body: NOTE_BODY } },
-    async (request) => services.incidents.note(request.params.id, request.body.text, by(request)),
+    async (request) => servicesOf(request).incidents.note(request.params.id, request.body.text, by(request)),
   );
 
   api.post<{ Params: IdParams }>('/incidents/:id/contain', { ...approver, schema: { params: ID_PARAMS } }, async (request) =>
-    services.incidents.contain(request.params.id, by(request)),
+    servicesOf(request).incidents.contain(request.params.id, by(request)),
   );
 
   api.post<{ Params: IdParams; Body: { resolution: string; release?: boolean } }>(
@@ -103,25 +102,25 @@ export const incidentRoutes: FastifyPluginAsync<{ services: Services }> = async 
       const { user } = humanOf(request);
       const release = request.body.release === true;
       // Lifting a halt is an admin's call, also from an incident (ADR 0014).
-      if (release && (await services.incidents.get(request.params.id)).switch?.kind === 'halt' && !hasRole(user.role, 'admin')) {
+      if (release && (await servicesOf(request).incidents.get(request.params.id)).switch?.kind === 'halt' && !hasRole(user.role, 'admin')) {
         throw new PermissionError('Lifting a halt needs the admin role; resolve without releasing it, or ask an admin');
       }
-      return services.incidents.resolve(request.params.id, request.body.resolution, release, by(request));
+      return servicesOf(request).incidents.resolve(request.params.id, request.body.resolution, release, by(request));
     },
   );
 
   api.get<{ Params: IdParams }>('/incidents/:id/postmortem/draft', { ...approver, schema: { params: ID_PARAMS } }, async (request) =>
-    services.incidents.postmortemDraft(request.params.id),
+    servicesOf(request).incidents.postmortemDraft(request.params.id),
   );
 
   api.post<{ Params: IdParams; Body: PostmortemText }>(
     '/incidents/:id/postmortem',
     { ...approver, schema: { params: ID_PARAMS, body: POSTMORTEM_BODY } },
-    async (request) => services.incidents.writePostmortem(request.params.id, request.body, by(request)),
+    async (request) => servicesOf(request).incidents.writePostmortem(request.params.id, request.body, by(request)),
   );
 
   api.get<{ Params: IdParams }>('/incidents/:id/postmortem.md', { ...read, schema: { params: ID_PARAMS } }, async (request, reply) => {
-    const { reference, markdown } = await services.incidents.postmortemMarkdown(request.params.id);
+    const { reference, markdown } = await servicesOf(request).incidents.postmortemMarkdown(request.params.id);
     return reply
       .type('text/markdown; charset=utf-8')
       .header('content-disposition', `attachment; filename="postmortem-${reference}.md"`)
@@ -131,6 +130,6 @@ export const incidentRoutes: FastifyPluginAsync<{ services: Services }> = async 
   api.post<{ Params: IdParams; Body: { source: string; summary: string } }>(
     '/incidents/:id/policy-changes',
     { onRequest: requireRole('admin'), schema: { params: ID_PARAMS, body: POLICY_CHANGE_BODY } },
-    async (request, reply) => reply.code(201).send(await services.incidents.proposePolicyChange(request.params.id, request.body, by(request))),
+    async (request, reply) => reply.code(201).send(await servicesOf(request).incidents.proposePolicyChange(request.params.id, request.body, by(request))),
   );
 };

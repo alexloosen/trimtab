@@ -291,8 +291,21 @@ h4 {
     flex-wrap: wrap;
   }
 
+  /* On a phone the tenant, the account and logging out sit in one row under the navigation. */
   .sidebar-foot {
-    display: none;
+    flex-basis: 100%;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    margin-top: 0;
+    padding: 0;
+  }
+
+  .tenant-switcher {
+    grid-auto-flow: column;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 0;
   }
 
   .topbar {
@@ -578,6 +591,37 @@ h4 {
 .code-text {
   font-family: var(--mono);
   font-size: 13px;
+}
+
+.tenant-switcher {
+  display: grid;
+  gap: 4px;
+  margin-bottom: 8px;
+}
+
+.tenant-switcher select {
+  padding: 4px 6px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+}
+
+.tenant-name {
+  font-weight: 600;
+}
+
+.link-button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  text-align: left;
+  cursor: pointer;
+}
+
+.link-button:hover {
+  text-decoration: underline;
 }
 
 .ramp-evidence {

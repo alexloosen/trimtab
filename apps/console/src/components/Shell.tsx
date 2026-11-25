@@ -44,6 +44,40 @@ export interface ShellProps {
   children: ReactNode;
 }
 
+/**
+ * Which tenant the console works in, and switching to another this browser is logged in to, or
+ * logging in to one more (ADR 0022).
+ */
+function TenantSwitcher() {
+  const { tenant, switchTenant, addTenant } = useSession();
+  const sessions = useResource('tenant-sessions', api.tenantSessions);
+  const others = (sessions.data ?? []).filter((session) => session.tenant.id !== tenant.id);
+  return (
+    <div className="tenant-switcher">
+      <label className="sr-only" htmlFor="tenant-switch">
+        Tenant
+      </label>
+      {others.length > 0 ? (
+        <select id="tenant-switch" value={tenant.id} onChange={(event) => switchTenant(event.target.value)}>
+          <option value={tenant.id}>{tenant.name}</option>
+          {others.map((session) => (
+            <option key={session.tenant.id} value={session.tenant.id}>
+              {session.tenant.name}
+            </option>
+          ))}
+        </select>
+      ) : (
+        <span className="tenant-name" id="tenant-switch">
+          {tenant.name}
+        </span>
+      )}
+      <button type="button" className="link-button small" onClick={addTenant}>
+        Log in to another tenant
+      </button>
+    </div>
+  );
+}
+
 /** The frame around every page: sidebar navigation, the logged-in user, chain status, content. */
 export function Shell({ route, version, queuedCount, incidentCount, children }: ShellProps) {
   const { user, logout } = useSession();
@@ -67,6 +101,7 @@ export function Shell({ route, version, queuedCount, incidentCount, children }: 
           <NavLink href="#/policy" label="Policy" active={route.name === 'policy'} />
         </nav>
         <div className="sidebar-foot">
+          <TenantSwitcher />
           <a className={route.name === 'account' ? 'user-link active' : 'user-link'} href="#/account">
             <span className="user-name">{user.displayName}</span>
             <span className="muted small">{user.role}</span>

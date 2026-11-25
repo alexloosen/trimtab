@@ -1,7 +1,6 @@
 import { ACTION_STATUSES, ACTION_TYPE_PATTERN_SOURCE, actorOf, type ActionStatus, type JsonObject } from '@trimtab/core';
 import type { FastifyPluginAsync } from 'fastify';
-import type { Services } from '../services/index.ts';
-import { agentCallerOf, humanOf, requireAgent, requireRole } from './auth.ts';
+import { agentCallerOf, humanOf, requireAgent, requireRole, servicesOf } from './auth.ts';
 import { ID_PARAMS, UUID, type IdParams } from './schemas.ts';
 
 /** The proposing agent is not part of the body: it is whoever the bearer token belongs to. */
@@ -75,11 +74,11 @@ const AMEND_BODY = {
 } as const;
 
 /** Agents propose; approvers amend and decide; everyone logged in can read. */
-export const actionRoutes: FastifyPluginAsync<{ services: Services }> = async (api, { services }) => {
+export const actionRoutes: FastifyPluginAsync = async (api) => {
   const read = { onRequest: requireRole('auditor') };
 
   api.get<{ Querystring: ActionsQuerystring }>('/actions', { ...read, schema: { querystring: ACTIONS_QUERYSTRING } }, async (request) =>
-    services.actions.list(request.query),
+    servicesOf(request).actions.list(request.query),
   );
 
   api.post<{ Body: ProposeActionBody }>(
@@ -88,13 +87,13 @@ export const actionRoutes: FastifyPluginAsync<{ services: Services }> = async (a
     { schema: { body: PROPOSE_ACTION_BODY }, onRequest: requireAgent() },
     async (request, reply) => {
       const { agent, run } = agentCallerOf(request);
-      const action = await services.actions.propose({ ...request.body, agentId: agent.id, runId: run?.id ?? null });
+      const action = await servicesOf(request).actions.propose({ ...request.body, agentId: agent.id, runId: run?.id ?? null });
       return reply.code(201).send(action);
     },
   );
 
   api.get<{ Params: IdParams }>('/actions/:id', { ...read, schema: { params: ID_PARAMS } }, async (request) =>
-    services.actions.get(request.params.id),
+    servicesOf(request).actions.get(request.params.id),
   );
 
   const decisionOptions = {
@@ -111,13 +110,13 @@ export const actionRoutes: FastifyPluginAsync<{ services: Services }> = async (a
     ['reject', false],
   ] as const) {
     api.post<{ Params: IdParams; Body: DecisionBody }>(`/actions/:id/${verb}`, decisionOptions, async (request) =>
-      services.actions.decide(request.params.id, { approve, by: actorOf(humanOf(request).user), comment: request.body.comment }),
+      servicesOf(request).actions.decide(request.params.id, { approve, by: actorOf(humanOf(request).user), comment: request.body.comment }),
     );
   }
 
   api.post<{ Params: IdParams; Body: AmendBody }>(
     '/actions/:id/amend',
     { onRequest: requireRole('approver'), schema: { params: ID_PARAMS, body: AMEND_BODY } },
-    async (request) => services.actions.amend(request.params.id, { ...request.body, by: actorOf(humanOf(request).user) }),
+    async (request) => servicesOf(request).actions.amend(request.params.id, { ...request.body, by: actorOf(humanOf(request).user) }),
   );
 };

@@ -1,9 +1,10 @@
 import type { User } from '@trimtab/core';
 import { useState, type FormEvent } from 'react';
-import { api } from '../api.ts';
+import { activeTenantId, api, type TenantRef } from '../api.ts';
 
-/** The only page without a session. */
-export function LoginView({ onLogin }: { onLogin: (user: User) => void }) {
+/** The only page without a session. Each tenant has its own accounts (ADR 0022). */
+export function LoginView({ onLogin }: { onLogin: (user: User, tenant: TenantRef) => void }) {
+  const [tenant, setTenant] = useState(activeTenantId() === 'default' ? '' : activeTenantId());
   const [userId, setUserId] = useState('');
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
@@ -14,8 +15,8 @@ export function LoginView({ onLogin }: { onLogin: (user: User) => void }) {
     setBusy(true);
     setError(null);
     try {
-      const { user } = await api.login(userId, password);
-      onLogin(user);
+      const session = await api.login(tenant.trim().toLowerCase(), userId, password);
+      onLogin(session.user, session.tenant);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
       setPassword('');
@@ -30,6 +31,12 @@ export function LoginView({ onLogin }: { onLogin: (user: User) => void }) {
           <span className="brand-mark" aria-hidden="true" />
           Trimtab
         </div>
+        <label className="field">
+          <span>
+            Tenant <span className="muted">(leave empty for the default one)</span>
+          </span>
+          <input autoComplete="organization" value={tenant} onChange={(e) => setTenant(e.target.value)} disabled={busy} />
+        </label>
         <label className="field">
           <span>User id</span>
           <input autoComplete="username" autoFocus value={userId} onChange={(e) => setUserId(e.target.value)} required disabled={busy} />

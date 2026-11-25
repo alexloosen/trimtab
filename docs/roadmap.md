@@ -233,11 +233,17 @@ Work packages, in this order (each ends with green CI and updated docs):
      - Advisory locks include the schema.
      - Anchors: one file per tenant beside the configured one.
      - CLI: `--tenant <id>` works on every command.
-2. **People and agents per tenant.**
+2. ✅ **People and agents per tenant.**
    - Agents and their tokens: they belong to one tenant; a token identifies the tenant.
    - People: they have a membership with a role per tenant, so one person can approve in one tenant and only read in another. A session carries the tenant it works in, and the console gets a tenant switcher.
    - Isolation: MCP, REST, mail approvals and notifications all stay within the tenant. A test calls every route as someone from the other tenant.
    - Installation admins: creating tenants and their first admin stays a CLI task.
+   - As built ([ADR 0022](decisions/0022-people-and-agents-per-tenant.md)):
+     - Deviation: a person has an account per tenant instead of one account with memberships, so role changes stay in that tenant's own audit log.
+     - Tokens of other tenants name their tenant (`tt_acme.<random>`). Browsers send `x-trimtab-tenant` and hold one session cookie per tenant; the switcher lists the tenants the browser is logged in to. Logging in to an unknown tenant gets the same answer as a wrong password.
+     - Other tenants run simulated, without runner, pipeline or mail, until package 3 configures them.
+     - `tenant add` activates the policy file as the tenant's first policy.
+     - Also fixed: on phones, the sidebar's footer (account, logout, now the tenant) was hidden; it is a row under the navigation now.
 3. **Configuration per tenant.**
    - What's per tenant: policy (versions and changes), pipeline, roles, connectors, mailbox and budgets.
    - Where it's described: one file per tenant (`tenants/<id>.yaml`) names its settings. Secrets are referenced by the name of an environment variable, never written into the file.

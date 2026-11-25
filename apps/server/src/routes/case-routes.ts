@@ -1,6 +1,6 @@
 import type { FastifyPluginAsync } from 'fastify';
-import { assertMayOpenCase, type Services } from '../services/index.ts';
-import { actorOfCaller, callerOf, requireAgentOrRole, requireRole } from './auth.ts';
+import { assertMayOpenCase } from '../services/index.ts';
+import { actorOfCaller, callerOf, requireAgentOrRole, requireRole, servicesOf } from './auth.ts';
 import { ID_PARAMS, type IdParams } from './schemas.ts';
 
 interface OpenCaseBody {
@@ -19,10 +19,10 @@ const OPEN_CASE_BODY = {
 } as const;
 
 /** Cases are opened by agents (e.g. intake on a new mail) or by approvers; everyone logged in can read them. */
-export const caseRoutes: FastifyPluginAsync<{ services: Services }> = async (api, { services }) => {
+export const caseRoutes: FastifyPluginAsync = async (api) => {
   const read = { onRequest: requireRole('auditor') };
 
-  api.get('/cases', read, async () => services.cases.list());
+  api.get('/cases', read, async (request) => servicesOf(request).cases.list());
 
   api.post<{ Body: OpenCaseBody }>(
     '/cases',
@@ -30,24 +30,24 @@ export const caseRoutes: FastifyPluginAsync<{ services: Services }> = async (api
     async (request, reply) => {
       const caller = callerOf(request);
       if (caller.kind === 'agent') assertMayOpenCase(caller.run);
-      const created = await services.cases.open({ ...request.body, openedBy: actorOfCaller(caller) });
+      const created = await servicesOf(request).cases.open({ ...request.body, openedBy: actorOfCaller(caller) });
       return reply.code(201).send(created);
     },
   );
 
   api.get<{ Params: IdParams }>('/cases/:id', { ...read, schema: { params: ID_PARAMS } }, async (request) =>
-    services.cases.get(request.params.id),
+    servicesOf(request).cases.get(request.params.id),
   );
 
   api.get<{ Params: IdParams }>('/cases/:id/actions', { ...read, schema: { params: ID_PARAMS } }, async (request) =>
-    services.cases.actionsOf(request.params.id),
+    servicesOf(request).cases.actionsOf(request.params.id),
   );
 
   api.get<{ Params: IdParams }>('/cases/:id/messages', { ...read, schema: { params: ID_PARAMS } }, async (request) =>
-    services.messages.ofCase(request.params.id),
+    servicesOf(request).messages.ofCase(request.params.id),
   );
 
   api.get<{ Params: IdParams }>('/cases/:id/pull-requests', { ...read, schema: { params: ID_PARAMS } }, async (request) =>
-    services.pullRequests.ofCase(request.params.id),
+    servicesOf(request).pullRequests.ofCase(request.params.id),
   );
 };

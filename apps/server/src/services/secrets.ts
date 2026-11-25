@@ -1,11 +1,29 @@
 import { createHash, randomBytes, scrypt, timingSafeEqual, type ScryptOptions } from 'node:crypto';
+import { DEFAULT_TENANT_ID, isTenantId } from '@trimtab/core';
 
 /**
- * Bearer tokens (agents, sessions): 32 random bytes, so a fast unsalted hash is enough to store
- * them. A prefix makes leaked tokens recognizable, e.g. for secret scanners.
+ * Bearer tokens (agents, runs, sessions): 32 random bytes, so a fast unsalted hash is enough to
+ * store them. A prefix makes leaked tokens recognizable, e.g. for secret scanners. A token of
+ * another tenant than the default one names it after the prefix (`tt_acme.<random>`), so a request
+ * finds its tenant before anything is looked up (ADR 0022); the name is no secret.
  */
-export function newToken(prefix: string): string {
-  return prefix + randomBytes(32).toString('base64url');
+export function newToken(prefix: string, tenantId: string = DEFAULT_TENANT_ID): string {
+  const tenant = tenantId === DEFAULT_TENANT_ID ? '' : `${tenantId}.`;
+  return prefix + tenant + randomBytes(32).toString('base64url');
+}
+
+/**
+ * The tenant a token was issued in: the name between its prefix (up to the first `_`) and a `.`,
+ * or the default tenant if there is none. Null for a token no tenant could have issued.
+ */
+export function tenantOfToken(token: string): string | null {
+  const underscore = token.indexOf('_');
+  if (underscore === -1) return null;
+  const rest = token.slice(underscore + 1);
+  const dot = rest.indexOf('.');
+  if (dot === -1) return DEFAULT_TENANT_ID;
+  const tenant = rest.slice(0, dot);
+  return isTenantId(tenant) && tenant !== DEFAULT_TENANT_ID ? tenant : null;
 }
 
 export function hashToken(token: string): string {

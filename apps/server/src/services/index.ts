@@ -1,4 +1,5 @@
 import { defaultCatalog, type ConnectorCatalog } from '@trimtab/connectors';
+import { DEFAULT_TENANT_ID } from '@trimtab/core';
 import type { Pool } from '@trimtab/db';
 import { ActionService } from './action-service.ts';
 import { AgentRunService, DEFAULT_RUNNER_OPTIONS, type RunnerOptions } from './agent-run-service.ts';
@@ -49,8 +50,9 @@ export * from './undo-service.ts';
 export * from './run-scope.ts';
 export * from './user-service.ts';
 
-/** Everything the adapters (REST routes, CLI, MCP) need. */
+/** Everything the adapters (REST routes, CLI, MCP) need, for one tenant (ADR 0022). */
 export interface Services {
+  tenantId: string;
   agents: AgentService;
   runs: AgentRunService;
   pipeline: PipelineService;
@@ -78,6 +80,8 @@ export interface Services {
 }
 
 export interface ServiceOptions {
+  /** The tenant these services work for; `pool` must be that tenant's (ADR 0021). Default: the default tenant. */
+  tenantId: string;
   auth: AuthOptions;
   /** The connectors that carry out actions; everything simulated by default. */
   catalog: ConnectorCatalog;
@@ -122,14 +126,16 @@ export function createServices(pool: Pool, policy: PolicySource, options: Partia
     decided: (action) => trustRamp.decided(action),
   });
   const approvals = new ApprovalMailService(pool, actions, mailer, notificationOptions);
-  const runs = new AgentRunService(pool, options.runner ?? DEFAULT_RUNNER_OPTIONS, async () => (await policy.current()).costBudgets);
+  const tenantId = options.tenantId ?? DEFAULT_TENANT_ID;
+  const runs = new AgentRunService(pool, options.runner ?? DEFAULT_RUNNER_OPTIONS, async () => (await policy.current()).costBudgets, tenantId);
   const switches = new SwitchService(pool, runs);
-  const agents = new AgentService(pool);
+  const agents = new AgentService(pool, tenantId);
   const cases = new CaseService(pool);
   const policyChanges = new PolicyChangeService(actions, agents, cases, policyVersions);
   const trustRamp: TrustRampService = new TrustRampService(pool, policy, policyVersions, policyChanges, actions, options.trustRamp ?? DEFAULT_TRUST_RAMP_OPTIONS);
   const breakers = new BreakerService(pool, policy, switches, options.breakers ?? DEFAULT_BREAKER_OPTIONS);
   return {
+    tenantId,
     agents,
     runs,
     pipeline: new PipelineService(pool, runs, switches, options.pipeline ?? DEFAULT_PIPELINE_OPTIONS),
@@ -138,7 +144,7 @@ export function createServices(pool: Pool, policy: PolicySource, options: Partia
     breakers,
     undo: new UndoService(pool, actions, agents),
     users: new UserService(pool),
-    auth: new AuthService(pool, options.auth ?? DEFAULT_AUTH_OPTIONS),
+    auth: new AuthService(pool, { ...(options.auth ?? DEFAULT_AUTH_OPTIONS), tenantId }),
     cases,
     messages: new MessageService(pool),
     pullRequests: new PullRequestService(pool),
