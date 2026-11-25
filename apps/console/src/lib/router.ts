@@ -13,7 +13,8 @@ export type Route =
   | { name: 'users' }
   | { name: 'account' }
   | { name: 'audit' }
-  | { name: 'policy' };
+  | { name: 'policy' }
+  | { name: 'reports' };
 
 export function parseRoute(hash: string): Route {
   const parts = hash.replace(/^#\/?/, '').split('/').filter(Boolean);
@@ -34,6 +35,8 @@ export function parseRoute(hash: string): Route {
       return { name: 'audit' };
     case 'policy':
       return { name: 'policy' };
+    case 'reports':
+      return { name: 'reports' };
     default:
       return { name: 'inbox' };
   }

@@ -36,7 +36,7 @@ Target architecture. What exists today is listed in the [roadmap](roadmap.md).
 - **Approval inbox:** the web console shows the queue. Each action is shown with context: case, the agent's reason, diff or mail draft, risk rationale. One click approves, rejects or edits it. A notification also goes out by email, and replying "ok" or "no" counts as the decision.
 - **Kill switch and rollback:** agents, pipelines or everything can be paused instantly. A rollback runs the compensations of a case's actions, or of a time window, in reverse order. Whatever cannot be undone is listed as a manual task.
 - **Incident manager:** an incident collects detection, containment, fix and postmortem, and ends with a proposed policy change.
-- **Reports:** evidence for auditors, insurers and works councils: agent inventory, active policies, approval statistics, incidents and audit log integrity.
+- **Reports:** evidence for auditors, insurers and works councils: agent inventory, active policies, approval statistics, incidents and audit log integrity, computed from the audit log and traceable to its entries ([ADR 0025](decisions/0025-evidence-reports.md)).
 
 ## Tech stack
 

@@ -28,6 +28,7 @@ One short record per decision a newcomer would otherwise question. Records are n
 | [0022](0022-people-and-agents-per-tenant.md) | People and agents per tenant | Accepted |
 | [0023](0023-configuration-per-tenant.md) | Configuration per tenant | Accepted |
 | [0024](0024-n8n-connector.md) | The n8n connector | Accepted |
+| [0025](0025-evidence-reports.md) | Evidence reports, as HTML and PDF | Accepted |
 
 ## Template
 

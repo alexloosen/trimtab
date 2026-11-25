@@ -104,6 +104,21 @@ async function request<T>(method: 'GET' | 'POST' | 'PATCH', path: string, body?:
   return data as T;
 }
 
+/**
+ * A report as a file (ADR 0025). Fetched with the tenant header like every request, so the console
+ * shows or saves it from a blob instead of pointing a link at the API.
+ */
+async function reportFile(from: string, to: string, format: 'html' | 'pdf'): Promise<{ blob: Blob; sha256: string }> {
+  const query = new URLSearchParams({ from, to, format });
+  const response = await fetch(`/api/reports?${query}`, { headers: { 'x-trimtab-request': '1', 'x-trimtab-tenant': activeTenant } });
+  if (!response.ok) {
+    if (response.status === 401) onUnauthorized();
+    const data = (await response.json().catch(() => null)) as { error?: string } | null;
+    throw new ApiError(response.status, data?.error ?? response.statusText);
+  }
+  return { blob: await response.blob(), sha256: response.headers.get('x-report-sha256') ?? '' };
+}
+
 export interface RunnerInfo {
   enabled: boolean;
   roles: { id: string; description: string; workspace: boolean; tools: string[]; allow: string[]; model: string | null }[];
@@ -155,6 +170,7 @@ export const api = {
   rotateAgentToken: (id: string) => request<{ agent: Agent; token: string }>('POST', `/agents/${id}/rotate`),
 
   policy: () => request<Policy>('GET', '/policy'),
+  reportFile,
   policyVersions: () => request<PolicyVersion[]>('GET', '/policy/versions'),
   policyVersion: (seq: number) => request<PolicyVersionWithSource>('GET', `/policy/versions/${seq}`),
   proposePolicyChange: (source: string, summary: string) => request<Action>('POST', '/policy/changes', { source, summary }),

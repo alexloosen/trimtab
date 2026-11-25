@@ -267,11 +267,16 @@ Work packages, in this order (each ends with green CI and updated docs):
      - The calls: signed as `x-trimtab-signature: sha256=<hmac>`; a non-2xx answer fails the action with n8n's answer.
      - Callbacks: `callbackUrl` must be on the tenant's own n8n. It is stored (migration 021) but left out of API answers. The `CallbackService` reports each refused, rejected, executed or failed action once, reading the audit log past a cursor.
      - Proposals come in over REST; MCP doesn't take a callback URL.
-5. **Reports.** Covered by a new ADR, which also decides the PDF route.
+5. ✅ **Reports.** Covered by a new ADR, which also decides the PDF route.
    - Contents: a report per tenant and period with its agent inventory (capabilities, budgets, status) and its policy versions with proposer and approver. It also has decision statistics per tier and type (automatic, approved unchanged, amended, rejected, time to decision), incidents with postmortems, breaker trips and budget stops, and audit log integrity (entries, head hash, anchors checked).
    - Formats: HTML made for printing, and the same report as PDF.
    - Traceability: every figure names the audit entries it counts. Generating a report is itself audited (`report.generated`, with the report's hash).
    - Console and API: an auditor generates reports from both.
+   - As built ([ADR 0025](decisions/0025-evidence-reports.md)):
+     - Source: the report is computed from the audit log up to the head at that moment, plus the current inventory.
+     - Traceability: figures carry their audit sequence numbers, and the printed report traces them in a last section.
+     - Formats: `GET /api/reports?from&to&format=json|html|pdf`; the PDF comes from pdfkit 0.20.2, a new dependency.
+     - The console's Reports page fetches the files itself, so the tenant header goes along, and shows the HTML in a sandboxed frame.
 6. **End to end.**
    - Setup: the existing pipeline becomes the second tenant. Its workflows propose through Trimtab instead of writing to the ticket system and GitHub themselves. These changes are made in that pipeline's own repository.
    - Recorded run: one real ticket goes through the pipeline under Trimtab's governance while the demo tenant keeps running.

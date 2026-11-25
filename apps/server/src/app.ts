@@ -21,6 +21,7 @@ import { incidentRoutes } from './routes/incident-routes.ts';
 import { mcpRoutes } from './routes/mcp-routes.ts';
 import { metaRoutes } from './routes/meta-routes.ts';
 import { pipelineRoutes } from './routes/pipeline-routes.ts';
+import { reportRoutes } from './routes/report-routes.ts';
 import { runRoutes } from './routes/run-routes.ts';
 import { switchRoutes } from './routes/switch-routes.ts';
 import { undoRoutes } from './routes/undo-routes.ts';
@@ -216,6 +217,7 @@ export function buildApp(options: AppOptions): FastifyInstance {
       await api.register(undoRoutes);
       await api.register(executionRoutes);
       await api.register(auditRoutes);
+      await api.register(reportRoutes);
     },
     { prefix: '/api' },
   );

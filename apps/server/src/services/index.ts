@@ -20,6 +20,7 @@ import { PolicyConnector } from './policy-connector.ts';
 import { PolicyService } from './policy-service.ts';
 import type { PolicySource } from './policy-source.ts';
 import { PullRequestService } from './pull-request-service.ts';
+import { ReportService } from './report-service.ts';
 import { SwitchService } from './switch-service.ts';
 import { DEFAULT_TRUST_RAMP_OPTIONS, TrustRampService, type TrustRampOptions } from './trust-ramp-service.ts';
 import { UndoService } from './undo-service.ts';
@@ -46,6 +47,7 @@ export * from './policy-connector.ts';
 export * from './policy-service.ts';
 export * from './policy-source.ts';
 export * from './pull-request-service.ts';
+export * from './report-service.ts';
 export * from './switch-service.ts';
 export * from './trust-ramp-service.ts';
 export * from './undo-service.ts';
@@ -78,6 +80,8 @@ export interface Services {
   trustRamp: TrustRampService;
   /** Calling back workflows that wait for their actions (ADR 0024). */
   callbacks: CallbackService;
+  /** Evidence for auditors (ADR 0025). */
+  reports: ReportService;
   approvals: ApprovalMailService;
   execution: ExecutionService;
   audit: AuditService;
@@ -117,6 +121,7 @@ export const DEFAULT_AUTH_OPTIONS: AuthOptions = { sessionHours: 12 };
 /** `policy` is where every service reads the policy: in production the one stored in the database (StoredPolicy). */
 export function createServices(pool: Pool, policy: PolicySource, options: Partial<ServiceOptions> = {}): Services {
   const policyVersions = new PolicyService(pool);
+  const audit = new AuditService(pool, options.anchors ?? new MemoryAnchorSink(), options.anchoring ?? DEFAULT_ANCHORING_OPTIONS);
   const callbacks = new CallbackService(pool, options.callbacks ?? DEFAULT_CALLBACK_OPTIONS);
   // Policy changes are carried out by Trimtab itself, whatever the other connectors are.
   const catalog = (options.catalog ?? defaultCatalog()).with(new PolicyConnector(policyVersions));
@@ -161,8 +166,9 @@ export function createServices(pool: Pool, policy: PolicySource, options: Partia
     policyChanges,
     trustRamp,
     callbacks,
+    reports: new ReportService(pool, tenantId, policy, audit),
     approvals,
     execution,
-    audit: new AuditService(pool, options.anchors ?? new MemoryAnchorSink(), options.anchoring ?? DEFAULT_ANCHORING_OPTIONS),
+    audit,
   };
 }

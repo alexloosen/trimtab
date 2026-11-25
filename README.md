@@ -84,6 +84,10 @@ npm run trimtab -- --tenant acme user add anna --name "Anna" --role admin
 
 **An existing n8n pipeline** comes under governance through the n8n connector ([ADR 0024](docs/decisions/0024-n8n-connector.md)). The tenant declares its own action types in a file that `TRIMTAB_N8N_FILE` names (see [`tenants/example.n8n.yaml.example`](tenants/example.n8n.yaml.example)): a schema for target and payload, the webhook that carries the action out, and optionally one that undoes it. The pipeline proposes over REST with its agent token instead of acting itself. Once an action is approved, Trimtab posts it to its webhook, signed with a shared secret (`x-trimtab-signature: sha256=<hmac>`) and with the action's id as idempotency key, and the workflow does the work with its own credentials. To wait without polling, the workflow sends its Wait node's resume URL as `callbackUrl`. Trimtab calls it once the action is refused, rejected, carried out or has failed. Only URLs on the tenant's own n8n are accepted.
 
+## Reports
+
+The **Reports** page makes a tenant's evidence for a period ([ADR 0025](docs/decisions/0025-evidence-reports.md)): its agents and what they may do, and its policy versions with who proposed and approved them. It also shows how decisions went per tier and type (on their own, refused, waited, approved unchanged, amended, rejected, time to a decision), the incidents with their postmortems, and whether the audit log is intact. It is computed from the audit log, and every figure names the audit entries it counts. Read it in the console, or download it as a printable HTML page or a PDF. Making a report is recorded in the audit log with the report's SHA-256, which the report shows too.
+
 ## Policy
 
 [`policies/default.yaml`](policies/default.yaml) maps action types to risk tiers and each tier to a decision:
@@ -272,6 +276,7 @@ All routes are under `/api`. Agents authenticate with `Authorization: Bearer <to
 | `POST` | `/users/:id/contact` | admin | Set a user's `email` and `notifyByEmail` |
 | `GET` | `/catalog` | auditor | The action types that can be executed, with their target and payload schemas |
 | `GET` | `/outbox` | auditor | What the simulated connector has done, newest first |
+| `GET` | `/reports?from=&to=&format=` | auditor | The evidence report for a period (UTC dates, both included) as `json`, `html` or `pdf`; recorded as `report.generated` with its hash |
 | `GET` | `/agents/:id/track-record` | auditor | How people decided the agent's actions, per type, and where the trust ramp stands |
 | `GET` | `/policy` | auditor | The active policy |
 | `GET` | `/policy/versions` | auditor | Every version of the policy, the active one first, with who activated it and why |

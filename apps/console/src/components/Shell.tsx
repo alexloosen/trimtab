@@ -99,6 +99,7 @@ export function Shell({ route, version, queuedCount, incidentCount, children }: 
           {can(user, 'admin') && <NavLink href="#/users" label="Users" active={route.name === 'users'} />}
           <NavLink href="#/audit" label="Audit log" active={route.name === 'audit'} />
           <NavLink href="#/policy" label="Policy" active={route.name === 'policy'} />
+          <NavLink href="#/reports" label="Reports" active={route.name === 'reports'} />
         </nav>
         <div className="sidebar-foot">
           <TenantSwitcher />

@@ -624,6 +624,19 @@ h4 {
   text-decoration: underline;
 }
 
+.report-hash code {
+  overflow-wrap: anywhere;
+}
+
+.report-frame {
+  width: 100%;
+  height: 75vh;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  /* The report is a printable page in its own colors, also in dark mode. */
+  background: #fff;
+}
+
 .ramp-evidence {
   margin: 0 0 8px;
   font-size: 14px;

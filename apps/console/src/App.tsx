@@ -19,6 +19,7 @@ import { IncidentView } from './views/IncidentView.tsx';
 import { LoginView } from './views/LoginView.tsx';
 import { OutboxView } from './views/OutboxView.tsx';
 import { PolicyView } from './views/PolicyView.tsx';
+import { ReportsView } from './views/ReportsView.tsx';
 import { UsersView } from './views/UsersView.tsx';
 
 function Page({ route, user }: { route: Route; user: User }) {
@@ -47,6 +48,8 @@ function Page({ route, user }: { route: Route; user: User }) {
       return <AuditView />;
     case 'policy':
       return <PolicyView />;
+    case 'reports':
+      return <ReportsView />;
   }
 }
 
