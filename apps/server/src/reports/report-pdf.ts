@@ -24,6 +24,7 @@ export function renderReportPdf(report: Report, sha256: string): Promise<Buffer>
     doc.moveDown(0.8).font('Helvetica-Bold').fontSize(13).fillColor('#1a1e23').text(text, MARGIN, doc.y, { width });
     doc.moveDown(0.3).font('Helvetica').fontSize(9.5);
   };
+  const subheading = (text: string) => doc.font('Helvetica-Bold').fontSize(10).fillColor('#1a1e23').text(text, MARGIN, doc.y, { width }).moveDown(0.2);
   const paragraph = (text: string, color = '#1a1e23') => doc.font('Helvetica').fontSize(9.5).fillColor(color).text(text, MARGIN, doc.y, { width }).moveDown(0.3);
 
   /** A table with columns of the given relative widths; rows that don't fit start a new page. */
@@ -78,7 +79,8 @@ export function renderReportPdf(report: Report, sha256: string): Promise<Buffer>
       agent.capabilities === null ? 'everything (the policy grants no capabilities)' : agent.capabilities.join(', ') || 'nothing',
     ]),
   );
-  table(['Budgets'], [1], [...report.budgets.actions, ...report.budgets.cost].map((line) => [line]));
+  subheading('Budgets');
+  table(['Limit'], [1], [...report.budgets.actions, ...report.budgets.cost].map((line) => [line]));
 
   heading('Policy');
   paragraph(`Active: ${report.policy.active ? `version ${report.policy.active.seq}, ${report.policy.active.version}` : 'none'}.`);
@@ -102,7 +104,8 @@ export function renderReportPdf(report: Report, sha256: string): Promise<Buffer>
     [1, 3, 1, 1, 1.3, 1.2, 1.6, 1.3, 1.3, 1.3],
     report.decisions.map((row) => [row.tier, row.type, ...DECISION_FIGURES.map(([, pick]) => String(pick(row).value)), String(row.medianMinutesToDecision ?? '—')]),
   );
-  table(['Stricter than the rule because of', 'Actions', 'Audit entries'], [3, 1, 5], report.limits.map((limit) => [limit.limitedBy, String(limit.count.value), seqRanges(limit.count.seqs)]));
+  subheading('Stricter than the rule');
+  table(['Because of', 'Actions', 'Audit entries'], [3, 1, 5], report.limits.map((limit) => [limit.limitedBy, String(limit.count.value), seqRanges(limit.count.seqs)]));
 
   heading('Incidents');
   if (report.incidents.length === 0) paragraph('None in this period.', '#5f6873');
