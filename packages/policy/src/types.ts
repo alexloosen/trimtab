@@ -7,6 +7,10 @@ export type Decision = (typeof DECISIONS)[number];
 export interface PolicyRule {
   /** Action type pattern: `*` matches one dotted segment, `**` any number of segments. */
   match: string;
+  /** Only for this agent's proposals; any agent if omitted. */
+  agent?: string;
+  /** Target field → pattern its value must match (`*` matches any characters), as in capabilities. */
+  target?: Record<string, string>;
   tier: RiskTier;
   reason: string;
   /** Overrides the decision the tier would give. Use it to forbid an action type outright. */

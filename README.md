@@ -82,7 +82,18 @@ rules:
     reason: Reaches the customer and cannot be taken back.
 ```
 
-Rules are checked top to bottom and the first match wins; a rule can override its tier's decision (e.g. `decision: deny`). Anything no rule covers falls back to `fallback`.
+Rules are checked top to bottom and the first one that applies wins; a rule can override its tier's decision (e.g. `decision: deny`). Anything no rule covers falls back to `fallback`. A rule can also apply to one agent, or to some targets only, so it must come before the general rule for its type:
+
+```yaml
+  - match: mail.send
+    agent: clarifier                # only this agent's proposals
+    target: { to: "*@example.com" } # only to these addresses ("*" matches any characters)
+    tier: T2
+    decision: allow
+    reason: Its follow-up questions to this customer were approved unchanged ten times in a row.
+```
+
+`policy check` warns about rules that never apply because an earlier rule always does.
 
 Two more sections decide per agent ([ADR 0007](docs/decisions/0007-capabilities-and-budgets.md)):
 

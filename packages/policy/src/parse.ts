@@ -62,14 +62,34 @@ function rejectUnknownKeys(record: Record<string, unknown>, allowed: readonly st
   }
 }
 
+/** Target field → value pattern, as in capabilities and scoped rules. */
+function parseTargetConstraints(raw: unknown, path: string): Record<string, string> {
+  const target: Record<string, string> = {};
+  for (const [field, pattern] of Object.entries(requireRecord(raw ?? {}, path))) {
+    if (!FIELD_PATTERN.test(field)) throw new PolicyError(`${path}.${field} is not a valid target field name`);
+    target[field] = requireString(pattern, `${path}.${field}`);
+  }
+  return target;
+}
+
 function parseRule(raw: unknown, path: string): PolicyRule {
   const record = requireRecord(raw, path);
-  rejectUnknownKeys(record, ['match', 'tier', 'reason', 'decision'], path);
+  rejectUnknownKeys(record, ['match', 'agent', 'target', 'tier', 'reason', 'decision'], path);
   const rule: PolicyRule = {
     match: requireTypePattern(record.match, `${path}.match`),
     tier: requireTier(record.tier, `${path}.tier`),
     reason: requireString(record.reason, `${path}.reason`),
   };
+  if (record.agent !== undefined) {
+    const agent = requireString(record.agent, `${path}.agent`);
+    if (!ID_PATTERN.test(agent)) throw new PolicyError(`${path}.agent "${agent}" is not a valid agent id`);
+    rule.agent = agent;
+  }
+  if (record.target !== undefined) {
+    const target = parseTargetConstraints(record.target, `${path}.target`);
+    if (Object.keys(target).length === 0) throw new PolicyError(`${path}.target must name at least one field`);
+    rule.target = target;
+  }
   if (record.decision !== undefined) rule.decision = requireDecision(record.decision, `${path}.decision`);
   return rule;
 }
@@ -81,13 +101,7 @@ function parseCapability(raw: unknown, path: string): Capability {
   const keys = Object.keys(record);
   if (keys.length !== 1) throw new PolicyError(`${path} must be an action type, or one action type mapped to target constraints`);
   const match = requireTypePattern(keys[0], path);
-  const constraints = record[keys[0]!] ?? {};
-  const target: Record<string, string> = {};
-  for (const [field, pattern] of Object.entries(requireRecord(constraints, `${path}.${match}`))) {
-    if (!FIELD_PATTERN.test(field)) throw new PolicyError(`${path}.${match}.${field} is not a valid target field name`);
-    target[field] = requireString(pattern, `${path}.${match}.${field}`);
-  }
-  return { match, target };
+  return { match, target: parseTargetConstraints(record[keys[0]!], `${path}.${match}`) };
 }
 
 function parseAgents(raw: unknown): Record<string, AgentGrant> | null {

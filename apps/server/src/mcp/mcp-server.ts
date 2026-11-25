@@ -32,8 +32,9 @@ function targetLimits(policy: Policy, agent: Agent, type: string): string {
 }
 
 function actionTool(spec: ActionTypeSpec, services: Services, policy: Policy, agent: Agent): Tool {
-  // Rated without the agent: capabilities are applied by offering only granted tools (see below).
-  const rating = evaluate(policy, { type: spec.type, reversible: services.actions.reversible(spec.type) });
+  // Rated for this agent, so rules for it apply; without a target, rules for some targets don't, so
+  // the description says what happens in general. Only granted tools are offered (see below).
+  const rating = evaluate(policy, { type: spec.type, agentId: agent.id, reversible: services.actions.reversible(spec.type) });
   const handling =
     rating.decision === 'allow'
       ? 'runs at once'

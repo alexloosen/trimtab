@@ -1,5 +1,5 @@
 import { RISK_TIERS, type PolicyVersion } from '@trimtab/core/domain';
-import type { Breaker, Capability, Policy } from '@trimtab/policy';
+import type { Breaker, Capability, Policy, PolicyRule } from '@trimtab/policy';
 import { useState } from 'react';
 import { api } from '../api.ts';
 import { TierBadge } from '../components/badges.tsx';
@@ -38,23 +38,29 @@ export function PolicyView() {
 
       <section className="section">
         <h2>Rules</h2>
-        <p className="muted small">Checked top to bottom; the first match wins. Anything no rule covers falls back to the last row.</p>
+        <p className="muted small">
+          Checked top to bottom; the first rule that applies wins. A rule can apply to one agent or to some targets only. Anything no rule covers falls
+          back to the last row.
+        </p>
         <div className="table-wrap">
           <table className="table">
             <thead>
               <tr>
                 <th>Action type</th>
+                <th>For</th>
                 <th>Tier</th>
                 <th>Decision</th>
                 <th>Reason</th>
               </tr>
             </thead>
             <tbody>
-              {data.rules.map((rule) => (
-                <tr key={rule.match}>
+              {data.rules.map((rule, i) => (
+                // Rules can share a type pattern when they apply to different agents or targets.
+                <tr key={i}>
                   <td>
                     <code>{rule.match}</code>
                   </td>
+                  <td className={rule.agent || rule.target ? undefined : 'muted'}>{ruleScope(rule)}</td>
                   <td>
                     <TierBadge tier={rule.tier} />
                   </td>
@@ -66,6 +72,7 @@ export function PolicyView() {
                 <td>
                   <em>anything else</em>
                 </td>
+                <td className="muted">anyone</td>
                 <td>
                   <TierBadge tier={data.fallback.tier} />
                 </td>
@@ -84,6 +91,13 @@ export function PolicyView() {
       <HistorySection />
     </>
   );
+}
+
+/** Whom a rule applies to: an agent, a target, both, or anyone. */
+function ruleScope(rule: PolicyRule): string {
+  const target = Object.entries(rule.target ?? {}).map(([field, pattern]) => `${field} ${pattern}`);
+  const parts = [...(rule.agent ? [rule.agent] : []), ...target];
+  return parts.length > 0 ? parts.join(', ') : 'anyone';
 }
 
 function capabilityLabel(capability: Capability): string {

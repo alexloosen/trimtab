@@ -19,6 +19,8 @@ Evaluation runs in three steps, each of which can only make the decision stricte
 
 Over MCP, an agent is offered only the tools for action types it is granted; target constraints are named in the tool description.
 
+Since phase 4, rules use the same target patterns and can name an agent (`agent`, `target`), so the rule step can rate one agent's actions differently. Capabilities still decide what an agent may propose at all, and a rule can't widen them.
+
 ## Consequences
 
 - Each role gets exactly the actions it needs, and the console shows it on the Policy page.

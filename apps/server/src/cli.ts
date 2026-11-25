@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import { ImapFlow } from 'imapflow';
+import { shadowedRules, type Policy } from '@trimtab/policy';
 import type { Actor, Agent, Role, User } from '@trimtab/core';
 import { createPool, migrate, type Pool } from '@trimtab/db';
 import { describePolicyFile, loadConfig, loadPipeline, loadPolicy, parseAddress } from './config.ts';
@@ -73,6 +74,13 @@ function printToken({ agent, token }: AgentWithToken): void {
 
 function printPassword({ user, password }: UserWithPassword): void {
   console.log(`Password for ${user.id} (shown only once; they can change it in the console):\n\n  ${password}\n`);
+}
+
+/** Warns about rules that can never apply because an earlier one always does; they are probably a mistake. */
+function printShadowedRules(policy: Policy): void {
+  for (const hidden of shadowedRules(policy)) {
+    console.warn(`Warning: rule ${hidden.index + 1} (${hidden.rule}) never applies: rule ${hidden.by} comes first and covers it.`);
+  }
 }
 
 /** `2026-11-25 09:14` (UTC) from an ISO timestamp. */
@@ -178,7 +186,9 @@ const COMMANDS: Record<string, Command> = {
   'policy propose': async ({ services, options }) => {
     if (!options.reason) throw new UsageError('trimtab policy propose --reason <text>   (proposes the policy file as a change)');
     const config = loadConfig();
-    const action = await services.policyChanges.propose({ source: await readFile(config.policyFile, 'utf8'), summary: options.reason, by: CLI });
+    const source = await readFile(config.policyFile, 'utf8');
+    printShadowedRules(checkedPolicy(source));
+    const action = await services.policyChanges.propose({ source, summary: options.reason, by: CLI });
     console.log(`Proposed ${config.policyFile} as a policy change (${action.riskTier}, ${action.status}); it waits in the console's inbox.`);
     return 0;
   },
@@ -397,6 +407,7 @@ ${mail.text.trim()}
     console.log(
       `${config.policyFile} is valid: ${policy.version}, ${policy.rules.length} rules, ${agents}, ${policy.budgets.length + policy.costBudgets.length} budgets, ${policy.breakers.length} breakers`,
     );
+    printShadowedRules(policy);
     return 0;
   }
 

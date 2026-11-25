@@ -144,10 +144,17 @@ Work packages, in this order (each ends with green CI and updated docs):
      - Execution: versions record the action that activated them (migration 019), so the history shows who proposed and who approved, and a retried execution doesn't activate twice.
      - The guard: `assertGuardsItsOwnChange` in `packages/policy` also runs on `policy check` and `policy activate`.
      - Action cards: they show a change as a diff against the version it replaces.
-3. **Rules for one agent or target.**
+3. ✅ **Rules for one agent or target.**
    - Matching: a rule can name an `agent` and target patterns besides the action type, so "the clarifier's mail to a case's customer" can be rated differently from mail in general. First match still wins.
    - Validation: `trimtab policy check` warns about rules hidden behind earlier ones.
    - ADRs: [ADR 0003](decisions/0003-policy-as-yaml.md) and [ADR 0007](decisions/0007-capabilities-and-budgets.md) are extended.
+   - As built:
+     - Syntax: `agent` names one agent id; `target` maps fields to value patterns, as in capabilities.
+     - Proposals without an agent: a rule for one agent never applies to a proposal rated without one.
+     - Audit log: evaluations record the rule with its scope, e.g. `mail.send (agent clarifier, to *@example.com)`.
+     - MCP: tool descriptions are rated for the calling agent, so rules for it show there. Rules for some targets don't, since a tool has no target yet.
+     - Shadowed rules: the check reports a rule only when an earlier one surely covers it (same pattern, `**`, or a pattern matching a literal type; the same agent or any; no further target constraint). Overlaps it can't tell are left alone. `policy check` and `policy propose` print the warnings.
+     - Console: the Policy page has a "For" column.
 4. **Track record and trust ramp.** Covered by a new ADR.
    - Statistics: kept per agent and action type since the rule that rates them last changed. They count approved unchanged, amended, rejected, failed, undone, and involved in an incident.
    - Policy section: a new `trustRamp` section names which rules may be ramped (never T3) and after how many clean approvals in a row.

@@ -1,5 +1,6 @@
-import { evaluate } from './evaluate.ts';
-import { PolicyError, type Policy } from './types.ts';
+import { evaluate, ruleLabel } from './evaluate.ts';
+import { matchesActionType } from './patterns.ts';
+import { PolicyError, type Policy, type PolicyRule } from './types.ts';
 
 /** The action type that changes the policy itself (phase 4, ADR 0019). */
 export const POLICY_CHANGE_TYPE = 'policy.change';
@@ -18,4 +19,35 @@ export function assertGuardsItsOwnChange(policy: Policy): void {
   if (rating.decision === 'allow') {
     throw new PolicyError(`${POLICY_CHANGE_TYPE} must wait for a person, but this policy lets it run on its own (rule ${rating.rule})`);
   }
+}
+
+/** A rule that can never apply, because an earlier rule always applies first. */
+export interface ShadowedRule {
+  /** Its position in `rules`, from 0. */
+  index: number;
+  rule: string;
+  /** The earlier rule that hides it. */
+  by: string;
+}
+
+/**
+ * Rules hidden behind earlier ones: the earlier rule covers every action type the later one does
+ * (the same pattern, `**`, or a pattern matching the later one's literal type), applies to at least
+ * the same agents and constrains the target no further. It errs on the side of silence: patterns
+ * whose overlap it can't tell are not reported.
+ */
+export function shadowedRules(policy: Policy): ShadowedRule[] {
+  const result: ShadowedRule[] = [];
+  policy.rules.forEach((later, index) => {
+    const by = policy.rules.slice(0, index).find((earlier) => covers(earlier, later));
+    if (by) result.push({ index, rule: ruleLabel(later), by: ruleLabel(by) });
+  });
+  return result;
+}
+
+function covers(earlier: PolicyRule, later: PolicyRule): boolean {
+  const types = earlier.match === later.match || earlier.match === '**' || (!later.match.includes('*') && matchesActionType(earlier.match, later.match));
+  if (!types) return false;
+  if (earlier.agent !== undefined && earlier.agent !== later.agent) return false;
+  return Object.entries(earlier.target ?? {}).every(([field, pattern]) => later.target?.[field] === pattern);
 }

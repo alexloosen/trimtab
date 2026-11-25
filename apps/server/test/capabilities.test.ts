@@ -124,3 +124,26 @@ test('over MCP an agent is offered only the tools its role may use', async () =>
     await app.close();
   }
 });
+
+test('a rule for one agent and target rates that agent mail to that address, and is recorded by name', async () => {
+  const policy = parsePolicy(`
+id: scoped
+tiers: { T0: allow, T1: allow, T2: queue, T3: queue }
+fallback: { tier: T3, reason: Unknown. }
+rules:
+  - { match: mail.send, agent: clarifier, target: { to: "*@example.com" }, tier: T2, decision: allow, reason: Track record. }
+  - { match: mail.send, tier: T2, reason: Reaches the customer. }
+`);
+  const scoped = createServices(context.pool, fixedPolicy(policy));
+  await api.registerAgent('clarifier');
+  await api.registerAgent('intake');
+  const mail = (agentId: string, to: string) =>
+    scoped.actions.propose({ caseId, agentId, type: 'mail.send', target: { to }, payload: { subject: 'Q', body: 'Which columns?' }, reason: 'Test.' });
+
+  const own = await mail('clarifier', 'customer@example.com');
+  assert.equal(own.status, 'approved');
+  assert.equal((await mail('clarifier', 'boss@elsewhere.org')).status, 'queued');
+  assert.equal((await mail('intake', 'customer@example.com')).status, 'queued');
+  const evaluated = (await api.auditEntries()).find((entry) => entry.eventType === 'action.evaluated' && entry.subject.id === own.id);
+  assert.equal(evaluated?.payload.rule, 'mail.send (agent clarifier, to *@example.com)');
+});
