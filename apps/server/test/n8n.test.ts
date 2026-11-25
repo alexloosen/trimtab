@@ -18,7 +18,7 @@ const SECRET = 'shared-with-the-workflows';
 /** A stand-in for n8n: records every call, checks its signature, and answers as a workflow would. */
 let fake: FastifyInstance;
 let baseUrl: string;
-const calls: { path: string; body: JsonObject; signed: boolean }[] = [];
+const calls: { path: string; body: JsonObject; signed: boolean; token: string | undefined }[] = [];
 let failNext = false;
 
 before(async () => {
@@ -27,7 +27,8 @@ before(async () => {
   fake.post('/*', async (request, reply) => {
     const raw = String(request.body);
     const body = JSON.parse(raw) as JsonObject;
-    calls.push({ path: request.url, body, signed: request.headers['x-trimtab-signature'] === signN8nBody(SECRET, raw) });
+    const token = request.headers['x-trimtab-token'];
+    calls.push({ path: request.url, body, signed: request.headers['x-trimtab-signature'] === signN8nBody(SECRET, raw), token: typeof token === 'string' ? token : undefined });
     if (failNext) {
       failNext = false;
       return reply.code(500).send('ClickUp said no');
@@ -44,6 +45,7 @@ after(() => fake.close());
 const SETTINGS = (): N8nSettings => ({
   baseUrl,
   secret: SECRET,
+  token: 'for-n8n-header-auth',
   types: [
     {
       type: 'ticket.move',
@@ -103,6 +105,7 @@ test('an approved action calls its workflow, signed and with the action id; the 
   assert.equal(calls.length, 1);
   assert.equal(calls[0]?.path, '/webhook/ticket-move');
   assert.equal(calls[0]?.signed, true);
+  assert.equal(calls[0]?.token, 'for-n8n-header-auth', 'for n8n\'s own webhook authentication');
   assert.deepEqual(
     [calls[0]?.body.event, calls[0]?.body.actionId, calls[0]?.body.target, calls[0]?.body.payload],
     ['execute', action.id, { ticket: 'CU-42' }, { list: 'Done' }],
@@ -188,7 +191,11 @@ types:
 `;
     await writeFile(file, yaml('${N8N_SECRET}'));
     const settings = await loadN8nSettings(file, { N8N_SECRET: SECRET });
-    assert.deepEqual([settings.secret, settings.types.map((spec) => spec.type), settings.timeoutMs], [SECRET, ['ticket.tag'], 30_000]);
+    assert.deepEqual([settings.secret, settings.token, settings.types.map((spec) => spec.type), settings.timeoutMs], [SECRET, undefined, ['ticket.tag'], 30_000]);
+    await writeFile(file, yaml('${N8N_SECRET}') + 'token: ${N8N_TOKEN}\n');
+    assert.equal((await loadN8nSettings(file, { N8N_SECRET: SECRET, N8N_TOKEN: 'abc' })).token, 'abc');
+    await writeFile(file, yaml('${N8N_SECRET}') + 'token: written-down\n');
+    await assert.rejects(loadN8nSettings(file, { N8N_SECRET: SECRET }), /token is a secret/);
     await assert.rejects(loadN8nSettings(file, {}), /refers to N8N_SECRET, which is not set/);
     await writeFile(file, yaml('written-down'));
     await assert.rejects(loadN8nSettings(file, {}), /secret is a secret; write it as \$\{VARIABLE\}/);

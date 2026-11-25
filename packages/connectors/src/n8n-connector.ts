@@ -15,12 +15,18 @@ export interface N8nSettings {
   baseUrl: string;
   /** Shared with the workflows, which check the signature of every call (`x-trimtab-signature`). */
   secret: string;
+  /**
+   * Sent as `x-trimtab-token` with every call, for n8n's own webhook authentication (Header Auth),
+   * which can't check a signature. Optional; the signature is sent either way.
+   */
+  token?: string;
   types: readonly N8nActionType[];
   /** How long a webhook may take to answer. */
   timeoutMs?: number;
 }
 
 const SIGNATURE_HEADER = 'x-trimtab-signature';
+const TOKEN_HEADER = 'x-trimtab-token';
 
 /** `sha256=<hex>` of the HMAC-SHA256 of the body with the shared secret, as GitHub signs webhooks. */
 export function signN8nBody(secret: string, body: string): string {
@@ -111,7 +117,12 @@ export class N8nConnector implements Connector {
     const text = JSON.stringify(body);
     const response = await fetch(url, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', [SIGNATURE_HEADER]: signN8nBody(this.#settings.secret, text), 'x-trimtab-action-id': String(body.actionId) },
+      headers: {
+        'content-type': 'application/json',
+        [SIGNATURE_HEADER]: signN8nBody(this.#settings.secret, text),
+        'x-trimtab-action-id': String(body.actionId),
+        ...(this.#settings.token ? { [TOKEN_HEADER]: this.#settings.token } : {}),
+      },
       body: text,
       signal: AbortSignal.timeout(this.#settings.timeoutMs ?? 30_000),
     });

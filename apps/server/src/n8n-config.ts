@@ -6,6 +6,15 @@ import { parse } from 'yaml';
 const REFERENCE = /^\$\{([A-Z_][A-Z0-9_]*)\}$/;
 const TYPE_FIELDS = ['type', 'description', 'target', 'payload', 'webhook', 'undo'];
 
+/** A secret from the environment, named in the file as `${VARIABLE}`; never the value itself. */
+function secretFrom(file: string, field: string, value: unknown, env: NodeJS.ProcessEnv): string {
+  const reference = REFERENCE.exec(text(value, `${file}: ${field}`));
+  if (!reference) throw new Error(`${file}: ${field} is a secret; write it as \${VARIABLE} and set that variable instead`);
+  const resolved = env[reference[1]!];
+  if (!resolved) throw new Error(`${file}: ${field} refers to ${reference[1]}, which is not set`);
+  return resolved;
+}
+
 function record(value: unknown, where: string): Record<string, unknown> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new Error(`${where} must be a mapping`);
   return value as Record<string, unknown>;
@@ -29,11 +38,9 @@ function objectSchema(value: unknown, where: string): JsonSchema {
  */
 export async function loadN8nSettings(file: string, env: NodeJS.ProcessEnv): Promise<N8nSettings> {
   const doc = record(parse(await readFile(file, 'utf8')) ?? {}, file);
-  for (const key of Object.keys(doc)) if (!['baseUrl', 'secret', 'types', 'timeoutSeconds'].includes(key)) throw new Error(`${file}: ${key} is not a known field`);
-  const reference = REFERENCE.exec(text(doc.secret, `${file}: secret`));
-  if (!reference) throw new Error(`${file}: secret is a secret; write it as \${VARIABLE} and set that variable instead`);
-  const secret = env[reference[1]!];
-  if (!secret) throw new Error(`${file}: secret refers to ${reference[1]}, which is not set`);
+  for (const key of Object.keys(doc)) if (!['baseUrl', 'secret', 'token', 'types', 'timeoutSeconds'].includes(key)) throw new Error(`${file}: ${key} is not a known field`);
+  const secret = secretFrom(file, 'secret', doc.secret, env);
+  const token = doc.token === undefined ? undefined : secretFrom(file, 'token', doc.token, env);
   if (!Array.isArray(doc.types) || doc.types.length === 0) throw new Error(`${file}: types must list at least one action type`);
   const types = doc.types.map((raw, i): N8nActionType => {
     const where = `${file}: types[${i}]`;
@@ -54,5 +61,5 @@ export async function loadN8nSettings(file: string, env: NodeJS.ProcessEnv): Pro
   if (duplicate) throw new Error(`${file}: ${duplicate.type} is listed twice`);
   const timeoutSeconds = doc.timeoutSeconds === undefined ? 30 : Number(doc.timeoutSeconds);
   if (!Number.isFinite(timeoutSeconds) || timeoutSeconds <= 0) throw new Error(`${file}: timeoutSeconds must be a positive number`);
-  return { baseUrl: text(doc.baseUrl, `${file}: baseUrl`), secret, types, timeoutMs: timeoutSeconds * 1000 };
+  return { baseUrl: text(doc.baseUrl, `${file}: baseUrl`), secret, ...(token ? { token } : {}), types, timeoutMs: timeoutSeconds * 1000 };
 }
