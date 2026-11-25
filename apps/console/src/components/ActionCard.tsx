@@ -1,4 +1,5 @@
 import type { Action, JsonObject } from '@trimtab/core';
+import { fieldsOf } from '@trimtab/core/domain';
 import { useState } from 'react';
 import { api } from '../api.ts';
 import { useRefresh } from '../lib/refresh.ts';
@@ -15,7 +16,7 @@ function text(value: unknown): string | null {
 
 /**
  * Mails are shown the way the customer would get them, policy changes as what they change;
- * everything else as target and payload.
+ * everything else as the fields of target and payload.
  */
 function ActionContent({ action }: { action: Action }) {
   if (action.type === 'policy.change' && typeof action.payload.source === 'string' && typeof action.payload.replaces === 'number') {
@@ -48,15 +49,29 @@ function ActionContent({ action }: { action: Action }) {
     <div className="action-data">
       <div>
         <h4>Target</h4>
-        <Json value={action.target} />
+        <Fields value={action.target} />
       </div>
       {Object.keys(action.payload).length > 0 && (
         <div>
           <h4>Payload</h4>
-          <Json value={action.payload} />
+          <Fields value={action.payload} />
         </div>
       )}
     </div>
+  );
+}
+
+/** Field by field, with text as written: a ticket comment in Markdown reads as one, not as escaped JSON. */
+function Fields({ value }: { value: JsonObject }) {
+  return (
+    <dl className="data-fields">
+      {fieldsOf(value).map((field) => (
+        <div key={field.name} className={field.block ? 'data-field block' : 'data-field'}>
+          <dt>{field.name}</dt>
+          <dd>{field.text}</dd>
+        </div>
+      ))}
+    </dl>
   );
 }
 

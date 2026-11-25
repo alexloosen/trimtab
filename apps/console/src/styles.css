@@ -543,8 +543,42 @@ h4 {
 
 .action-data {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
   gap: 12px;
+}
+
+.data-fields {
+  margin: 0;
+  display: grid;
+  gap: 4px;
+}
+
+.data-field {
+  display: grid;
+  grid-template-columns: minmax(80px, max-content) 1fr;
+  gap: 12px;
+  align-items: baseline;
+}
+
+.data-field dt {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.data-field dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.data-field.block {
+  grid-template-columns: 1fr;
+  gap: 4px;
+}
+
+.data-field.block dd {
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--surface-2);
+  white-space: pre-wrap;
 }
 
 .json {

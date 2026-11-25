@@ -52,6 +52,21 @@ async function proposeQueued(type = 'mail.send'): Promise<Action> {
   return action;
 }
 
+test('other action types are described field by field, not as JSON', async () => {
+  await api.registerAgent('release');
+  await services.actions.propose({
+    caseId,
+    agentId: 'release',
+    type: 'pr.merge',
+    target: { repo: 'acme/app', pr: 7 },
+    payload: { method: 'squash' },
+    reason: 'Reviewed and green.',
+  });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  const text = mailer.sent.at(-1)!.text;
+  assert.match(text, /--- What it would do ---\nTarget\npr: 7\nrepo: acme\/app\n\nPayload\nmethod: squash\n---/);
+});
+
 function codeOf(mail: SystemMail | undefined): string {
   const code = /\[Trimtab approval ([A-Z0-9]{4}-[A-Z0-9]{4})\]/.exec(mail?.subject ?? '')?.[1];
   assert.ok(code, `no code in "${mail?.subject}"`);

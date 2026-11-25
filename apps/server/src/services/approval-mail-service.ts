@@ -1,5 +1,5 @@
 import { createHash, randomInt, randomUUID } from 'node:crypto';
-import { actorOf, caseReference, hasRole, type Action, type Actor, type User } from '@trimtab/core';
+import { actorOf, caseReference, fieldsAsText, hasRole, type Action, type Actor, type User } from '@trimtab/core';
 import {
   createApprovalRequest,
   findApprovalRequestByCodeHash,
@@ -75,7 +75,8 @@ function describeAction(action: Action): string {
   if (action.type === 'mail.send' || action.type === 'mail.draft') {
     return [`To: ${String(action.target.to)}`, `Subject: ${String(action.payload.subject)}`, '', String(action.payload.body)].join('\n');
   }
-  return [`Target: ${JSON.stringify(action.target, null, 2)}`, `Payload: ${JSON.stringify(action.payload, null, 2)}`].join('\n');
+  const payload = Object.keys(action.payload).length > 0 ? ['', 'Payload', fieldsAsText(action.payload)] : [];
+  return ['Target', fieldsAsText(action.target), ...payload].join('\n');
 }
 
 /**
