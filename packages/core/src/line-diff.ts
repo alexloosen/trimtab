@@ -27,7 +27,9 @@ export function diffLines(before: string, after: string): DiffLine[] {
   while (i < a.length || j < b.length) {
     const removed = a[i];
     const added = b[j];
-    if (removed !== undefined && removed === added) {
+    // An equal line is kept as unchanged only if skipping it would lose common lines: an inserted
+    // block that repeats lines below it (a new rule above a similar one) then reads as one addition.
+    if (removed !== undefined && removed === added && common(i, j + 1) < common(i, j)) {
       lines.push({ kind: 'same', text: removed });
       i++;
       j++;

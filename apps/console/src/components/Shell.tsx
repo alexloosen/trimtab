@@ -60,7 +60,7 @@ export function Shell({ route, version, queuedCount, incidentCount, children }: 
           <NavLink href="#/" label="Inbox" active={route.name === 'inbox'} count={queuedCount} />
           <NavLink href="#/cases" label="Cases" active={route.name === 'cases' || route.name === 'case'} />
           <NavLink href="#/outbox" label="Outbox" active={route.name === 'outbox'} />
-          <NavLink href="#/agents" label="Agents" active={route.name === 'agents'} />
+          <NavLink href="#/agents" label="Agents" active={route.name === 'agents' || route.name === 'agent'} />
           <NavLink href="#/incidents" label="Incidents" active={route.name === 'incidents' || route.name === 'incident'} count={incidentCount} />
           {can(user, 'admin') && <NavLink href="#/users" label="Users" active={route.name === 'users'} />}
           <NavLink href="#/audit" label="Audit log" active={route.name === 'audit'} />

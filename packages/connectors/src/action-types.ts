@@ -15,6 +15,7 @@ const object = (properties: Record<string, JsonSchema>, required: string[] = Obj
   additionalProperties: false,
 });
 const empty: JsonSchema = object({});
+const UUID: JsonSchema = { type: 'string', pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' };
 
 /** The action types of the reference pipeline (see docs/concepts.md). */
 export const ACTION_TYPES: readonly ActionTypeSpec[] = [
@@ -115,12 +116,17 @@ export const POLICY_CHANGE: ActionTypeSpec = {
   type: 'policy.change',
   description: 'Replace the active policy with a new version.',
   target: object({ policy: text(100) }),
-  payload: object({
-    source: text(200_000),
-    /** The version it replaces; if another was activated meanwhile, the change fails instead. */
-    replaces: { type: 'integer', minimum: 1 },
-    summary: text(2000),
-  }),
+  payload: object(
+    {
+      source: text(200_000),
+      /** The version it replaces; if another was activated meanwhile, the change fails instead. */
+      replaces: { type: 'integer', minimum: 1 },
+      summary: text(2000),
+      /** Set when the trust ramp proposed it (ADR 0020): for whom, which type, and the approvals it rests on. */
+      trustRamp: object({ agent: text(100), type: text(200), evidence: { type: 'array', items: UUID, maxItems: 1000 } }),
+    },
+    ['source', 'replaces', 'summary'],
+  ),
 };
 
 /** The type that undoes `type` (ADR 0017): it names the action to undo, nothing else. */
@@ -128,7 +134,7 @@ export function undoSpec(type: string): ActionTypeSpec {
   return {
     type: undoTypeOf(type),
     description: `Undo a ${type} that was carried out, from what its execution recorded.`,
-    target: object({ actionId: { type: 'string', pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' } }),
+    target: object({ actionId: UUID }),
     payload: empty,
   };
 }

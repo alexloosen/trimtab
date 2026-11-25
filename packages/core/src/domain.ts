@@ -1,6 +1,7 @@
 import type { JsonObject } from './canonical-json.ts';
 
 export * from './line-diff.ts';
+export * from './track-record.ts';
 
 /** T0 read · T1 internal and reversible · T2 visible outside or hard to undo · T3 critical. See docs/concepts.md. */
 export const RISK_TIERS = ['T0', 'T1', 'T2', 'T3'] as const;
@@ -422,6 +423,9 @@ export const isAgentId = isActorId;
 
 /** The actor recorded for decisions the policy engine makes on its own. */
 export const POLICY_ENGINE: Actor = { type: 'system', id: 'policy-engine' };
+
+/** The actor recorded for proposals of the trust ramp (ADR 0020). */
+export const TRUST_RAMP: Actor = { type: 'system', id: 'trust-ramp' };
 
 /** The actor recorded for what the server does on its own at startup, such as activating the first policy. */
 export const SERVER: Actor = { type: 'system', id: 'server' };

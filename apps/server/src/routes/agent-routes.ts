@@ -35,6 +35,11 @@ export const agentRoutes: FastifyPluginAsync<{ services: Services }> = async (ap
     services.agents.get(request.params.id),
   );
 
+  /** How people decided on the agent's actions, per type, and where the trust ramp stands (ADR 0020). */
+  api.get<{ Params: { id: string } }>('/agents/:id/track-record', { onRequest: requireRole('auditor'), schema: { params: AGENT_PARAMS } }, async (request) =>
+    services.trustRamp.trackRecords(request.params.id),
+  );
+
   api.post<{ Body: RegisterAgentBody }>('/agents', { onRequest: admin, schema: { body: REGISTER_AGENT_BODY } }, async (request, reply) => {
     const created = await services.agents.register(request.body.id, request.body.description ?? '', actorOf(humanOf(request).user));
     return reply.code(201).send(created);

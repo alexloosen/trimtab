@@ -83,6 +83,19 @@ export type Breaker =
   /** The agent's runs cost more than `usd` within `minutes`. */
   | (BreakerBase & { when: 'cost'; usd: number; minutes: number });
 
+/**
+ * Which action types the trust ramp (ADR 0020) may propose letting through for an agent, once a
+ * person approved `after` of its actions of that type in a row without changing them.
+ */
+export interface TrustRamp {
+  /** Action type pattern, as in rules. */
+  match: string;
+  /** Clean approvals in a row before Trimtab proposes the change. */
+  after: number;
+  /** Why this kind of action may earn trust; added to the proposed rule's reason. */
+  reason: string;
+}
+
 export interface Policy {
   id: string;
   /** `<id>@<first 12 hex chars of the source's SHA-256>`; changes whenever the file changes. */
@@ -103,6 +116,7 @@ export interface Policy {
   /** Limits on the model cost of agent runs. */
   costBudgets: CostBudget[];
   breakers: Breaker[];
+  trustRamp: TrustRamp[];
 }
 
 /** An agent's recent proposals (rejected ones excluded), counted per action type and period. */

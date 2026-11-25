@@ -129,7 +129,18 @@ breakers:
 
 A `repeat` breaker is checked inside the proposal, so the action that trips it is held for a person; the others watch the audit log for rejections, failed executions and run cost. Each check can only make the decision stricter: rule, then capability, then budgets, then breakers. The policy's version is its id plus a hash of its source, and it is recorded with every decision and every trip.
 
-The file only seeds the policy ([ADR 0018](docs/decisions/0018-policy-versions-in-the-database.md)): on the first start, the server activates it as the first version, and from then on the database says which policy applies. The Policy page lists every version with who activated it, why, and what it changed. Changing the policy is itself a critical action ([ADR 0019](docs/decisions/0019-policy-changes-as-actions.md)). An admin proposes a new version on the Policy page, where an editor shows what changes as they type, or proposes the edited file with `npm run trimtab -- policy propose --reason "…"`. The change waits in the inbox as a T3 `policy.change`, with the diff against the version it replaces. Another person must approve it: whoever proposed or changed a T3 action can't approve it, but may reject it to withdraw it. Once approved, Trimtab activates the new version, and running servers apply it to the next decision without a restart. A change fails if another version was activated in the meantime. A policy that would rate `policy.change` below T3 or let it through without a person is refused, so the policy can't lower the bar for changing itself. For setup and recovery, `npm run trimtab -- policy activate --reason "…"` activates the file at once, recorded as `system:cli`. The server's log and `policy status` say when the file and the active policy differ.
+The file only seeds the policy ([ADR 0018](docs/decisions/0018-policy-versions-in-the-database.md)): on the first start, the server activates it as the first version, and from then on the database says which policy applies. The Policy page lists every version with who activated it, why, and what it changed. Changing the policy is itself a critical action ([ADR 0019](docs/decisions/0019-policy-changes-as-actions.md)). An admin proposes a new version on the Policy page, where an editor shows what changes as they type, or proposes the edited file with `npm run trimtab -- policy propose --reason "…"`. The change waits in the inbox as a T3 `policy.change`, with the diff against the version it replaces. Another person must approve it: whoever proposed or changed a T3 action can't approve it, but may reject it to withdraw it. Once approved, Trimtab activates the new version, and running servers apply it to the next decision without a restart. A change fails if another version was activated in the meantime. A policy that would rate `policy.change` below T3 or let it through without a person is refused, so the policy can't lower the bar for changing itself. **Trust ramp** ([ADR 0020](docs/decisions/0020-track-record-and-trust-ramp.md)). Each agent's page shows its track record per action type: how often people approved its actions unchanged, amended, rejected them, and how often they failed, were undone or ended up in an incident, plus the current streak of clean approvals in a row. The policy's `trustRamp` section says which types can earn trust and after how many:
+
+```yaml
+trustRamp:
+  - match: mail.send
+    after: 10
+    reason: Its mails have shown they don't need a person's check each time.
+```
+
+Once a streak is long enough, Trimtab proposes a policy change that adds a rule letting that agent's actions of that type through. The proposal shows the track record and only the new rule in its diff, and a person approves it like any other policy change. An amendment, rejection, failure, undo or incident ends a streak, and a rejected proposal comes back only after a new one. T3 actions never earn trust.
+
+For setup and recovery, `npm run trimtab -- policy activate --reason "…"` activates the file at once, recorded as `system:cli`. The server's log and `policy status` say when the file and the active policy differ.
 
 ## Agents
 
@@ -240,6 +251,7 @@ All routes are under `/api`. Agents authenticate with `Authorization: Bearer <to
 | `POST` | `/users/:id/contact` | admin | Set a user's `email` and `notifyByEmail` |
 | `GET` | `/catalog` | auditor | The action types that can be executed, with their target and payload schemas |
 | `GET` | `/outbox` | auditor | What the simulated connector has done, newest first |
+| `GET` | `/agents/:id/track-record` | auditor | How people decided the agent's actions, per type, and where the trust ramp stands |
 | `GET` | `/policy` | auditor | The active policy |
 | `GET` | `/policy/versions` | auditor | Every version of the policy, the active one first, with who activated it and why |
 | `GET` | `/policy/versions/:seq` | auditor | One version with its YAML source |

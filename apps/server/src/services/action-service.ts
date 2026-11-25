@@ -33,6 +33,8 @@ export interface ActionEvents {
   queued?: (action: Action) => void;
   /** A repeat breaker held this proposal (ADR 0015); awaited, so the agent hears back once it is stopped. */
   repeatTripped?: (breaker: string, action: Action) => Promise<void>;
+  /** A person decided it (the trust ramp looks at the track record, ADR 0020); awaited, never throws. */
+  decided?: (action: Action) => Promise<void>;
 }
 
 export interface DecideActionCommand {
@@ -125,6 +127,7 @@ export class ActionService {
     const comment = command.comment?.trim() || null;
     const action = await decideAction(this.#pool, id, { ...command, comment });
     if (action.status === 'approved') this.#events.approved?.(action);
+    await this.#events.decided?.(action);
     return action;
   }
 

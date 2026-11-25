@@ -569,6 +569,11 @@ h4 {
   font-weight: 400;
 }
 
+.ramp-evidence {
+  margin: 0 0 8px;
+  font-size: 14px;
+}
+
 .version-changes {
   margin-top: 6px;
 }

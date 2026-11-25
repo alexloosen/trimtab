@@ -19,6 +19,7 @@ import type {
   OutboxEntry,
   Role,
   Switches,
+  TrackRecordWithRamp,
   User,
   UserStatus,
 } from '@trimtab/core';
@@ -104,6 +105,8 @@ export const api = {
     request<User>('POST', `/users/${id}/contact`, contact),
 
   agents: () => request<Agent[]>('GET', '/agents'),
+  agent: (id: string) => request<Agent>('GET', `/agents/${id}`),
+  trackRecord: (id: string) => request<TrackRecordWithRamp[]>('GET', `/agents/${id}/track-record`),
   registerAgent: (id: string, description: string) => request<{ agent: Agent; token: string }>('POST', '/agents', { id, description }),
   pauseAgent: (id: string, reason: string) => request<Agent>('POST', `/agents/${id}/pause`, { reason }),
   resumeAgent: (id: string) => request<Agent>('POST', `/agents/${id}/resume`),

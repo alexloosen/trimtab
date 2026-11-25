@@ -93,6 +93,7 @@ export function buildApp(options: AppOptions): FastifyInstance {
     },
     runner: { ...(options.runner ?? DEFAULT_RUNNER_OPTIONS), onError: (error) => app.log.error(error, 'Runner error') },
     breakers: { ...DEFAULT_BREAKER_OPTIONS, onError: (error) => app.log.error(error, 'Breaker error') },
+    trustRamp: { onError: (error) => app.log.error(error, 'Trust ramp error') },
     pipeline: { ...DEFAULT_PIPELINE_OPTIONS, pipeline: options.pipeline ?? null, onError: (error) => app.log.error(error, 'Pipeline error') },
     notifications: {
       ...DEFAULT_NOTIFICATION_OPTIONS,

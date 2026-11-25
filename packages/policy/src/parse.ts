@@ -21,6 +21,7 @@ import {
   type Decision,
   type Policy,
   type PolicyRule,
+  type TrustRamp,
 } from './types.ts';
 
 const ID_PATTERN = /^[a-z0-9][a-z0-9._-]{0,99}$/;
@@ -145,6 +146,14 @@ function positiveInteger(value: unknown, path: string): number {
   return value as number;
 }
 
+function parseTrustRamp(raw: unknown, path: string): TrustRamp {
+  const record = requireRecord(raw, path);
+  rejectUnknownKeys(record, ['match', 'after', 'reason'], path);
+  const after = positiveInteger(record.after, `${path}.after`);
+  if (after < 2) throw new PolicyError(`${path}.after must be 2 or more: one approval is no track record`);
+  return { match: requireTypePattern(record.match, `${path}.match`), after, reason: requireString(record.reason, `${path}.reason`) };
+}
+
 const BREAKER_FIELDS: Record<BreakerCondition, readonly string[]> = {
   repeat: ['match', 'count', 'minutes'],
   rejections: ['match', 'count', 'of'],
@@ -196,7 +205,7 @@ export function parsePolicy(source: string): Policy {
     throw new PolicyError(`Invalid YAML: ${error instanceof Error ? error.message : String(error)}`);
   }
   if (!isRecord(doc)) throw new PolicyError('A policy must be a YAML mapping');
-  rejectUnknownKeys(doc, ['id', 'description', 'tiers', 'fallback', 'rules', 'agents', 'budgets', 'breakers'], 'policy');
+  rejectUnknownKeys(doc, ['id', 'description', 'tiers', 'fallback', 'rules', 'agents', 'budgets', 'breakers', 'trustRamp'], 'policy');
 
   const id = requireString(doc.id, 'policy.id');
   if (!ID_PATTERN.test(id)) throw new PolicyError('policy.id must be lower case letters, digits, ".", "_" or "-"');
@@ -231,6 +240,9 @@ export function parsePolicy(source: string): Policy {
   const duplicate = breakers.find((breaker, i) => breakers.findIndex((other) => other.name === breaker.name) !== i);
   if (duplicate) throw new PolicyError(`policy.breakers: the name ${duplicate.name} is used twice`);
 
+  const rawRamp = doc.trustRamp ?? [];
+  if (!Array.isArray(rawRamp)) throw new PolicyError('policy.trustRamp must be a list');
+
   // Line endings are normalized first, so a Windows checkout gets the same version as everyone else.
   const digest = createHash('sha256').update(source.replace(/\r\n/g, '\n'), 'utf8').digest('hex').slice(0, 12);
   return {
@@ -244,5 +256,6 @@ export function parsePolicy(source: string): Policy {
     budgets: budgetRecords.filter(({ record }) => record.usd === undefined).map(({ record, path }) => parseBudget(record, path)),
     costBudgets: budgetRecords.filter(({ record }) => record.usd !== undefined).map(({ record, path }) => parseCostBudget(record, path)),
     breakers,
+    trustRamp: rawRamp.map((ramp: unknown, i) => parseTrustRamp(ramp, `policy.trustRamp[${i}]`)),
   };
 }

@@ -19,7 +19,12 @@ function text(value: unknown): string | null {
  */
 function ActionContent({ action }: { action: Action }) {
   if (action.type === 'policy.change' && typeof action.payload.source === 'string' && typeof action.payload.replaces === 'number') {
-    return <PolicyChangeDiff source={action.payload.source} replaces={action.payload.replaces} />;
+    return (
+      <>
+        <TrustRampEvidence payload={action.payload} />
+        <PolicyChangeDiff source={action.payload.source} replaces={action.payload.replaces} />
+      </>
+    );
   }
   if (action.type === 'mail.send' || action.type === 'mail.draft') {
     const to = text(action.target.to);
@@ -52,6 +57,21 @@ function ActionContent({ action }: { action: Action }) {
         </div>
       )}
     </div>
+  );
+}
+
+/** For a change the trust ramp proposed (ADR 0020): whose track record it rests on. */
+function TrustRampEvidence({ payload }: { payload: JsonObject }) {
+  const ramp = payload.trustRamp;
+  if (typeof ramp !== 'object' || ramp === null || Array.isArray(ramp)) return null;
+  const agent = text(ramp.agent);
+  const evidence = Array.isArray(ramp.evidence) ? ramp.evidence.length : 0;
+  if (!agent) return null;
+  return (
+    <p className="ramp-evidence">
+      Proposed by the trust ramp: a person approved the last {evidence} <code>{text(ramp.type)}</code> of{' '}
+      <a href={`#/agents/${agent}`}>{agent}</a> without changing them. <a href={`#/agents/${agent}`}>See its track record.</a>
+    </p>
   );
 }
 

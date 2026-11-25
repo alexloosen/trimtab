@@ -156,7 +156,9 @@ export function AgentsView() {
               {agents.data.map((agent) => (
                 <tr key={agent.id}>
                   <td>
-                    <code>{agent.id}</code>
+                    <a href={`#/agents/${agent.id}`}>
+                      <code>{agent.id}</code>
+                    </a>
                   </td>
                   <td className="wide">{agent.description || <span className="muted">—</span>}</td>
                   <td>

@@ -23,6 +23,7 @@ One short record per decision a newcomer would otherwise question. Records are n
 | [0017](0017-compensations-and-rollback.md) | Compensations come from connectors; rollback per case | Accepted |
 | [0018](0018-policy-versions-in-the-database.md) | Policy versions in the database; the file seeds the first | Accepted |
 | [0019](0019-policy-changes-as-actions.md) | Policy changes are T3 actions with four eyes | Accepted |
+| [0020](0020-track-record-and-trust-ramp.md) | Track record and trust ramp | Accepted |
 
 ## Template
 

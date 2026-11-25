@@ -19,6 +19,7 @@ import { PolicyService } from './policy-service.ts';
 import type { PolicySource } from './policy-source.ts';
 import { PullRequestService } from './pull-request-service.ts';
 import { SwitchService } from './switch-service.ts';
+import { DEFAULT_TRUST_RAMP_OPTIONS, TrustRampService, type TrustRampOptions } from './trust-ramp-service.ts';
 import { UndoService } from './undo-service.ts';
 import { UserService } from './user-service.ts';
 import type { Mailer } from '../mail/mailer.ts';
@@ -43,6 +44,7 @@ export * from './policy-service.ts';
 export * from './policy-source.ts';
 export * from './pull-request-service.ts';
 export * from './switch-service.ts';
+export * from './trust-ramp-service.ts';
 export * from './undo-service.ts';
 export * from './run-scope.ts';
 export * from './user-service.ts';
@@ -68,6 +70,8 @@ export interface Services {
   policyVersions: PolicyService;
   /** Proposing policy changes, which a second person approves (ADR 0019). */
   policyChanges: PolicyChangeService;
+  /** Track records, and proposing to trust what people keep approving unchanged (ADR 0020). */
+  trustRamp: TrustRampService;
   approvals: ApprovalMailService;
   execution: ExecutionService;
   audit: AuditService;
@@ -87,6 +91,7 @@ export interface ServiceOptions {
   pipeline: PipelineOptions;
   /** Circuit breakers watching the audit log; their rules are the policy's. */
   breakers: BreakerOptions;
+  trustRamp: TrustRampOptions;
   /** Notifying approvers by mail and reading their replies; off without a mailer. */
   notifications: { mailer: Mailer | null } & ApprovalMailOptions;
 }
@@ -114,12 +119,15 @@ export function createServices(pool: Pool, policy: PolicySource, options: Partia
     approved: () => execution.kick(),
     queued: (action) => void approvals.notifyQueued(action),
     repeatTripped: (breaker, action) => breakers.repeatTripped(breaker, action),
+    decided: (action) => trustRamp.decided(action),
   });
   const approvals = new ApprovalMailService(pool, actions, mailer, notificationOptions);
   const runs = new AgentRunService(pool, options.runner ?? DEFAULT_RUNNER_OPTIONS, async () => (await policy.current()).costBudgets);
   const switches = new SwitchService(pool, runs);
   const agents = new AgentService(pool);
   const cases = new CaseService(pool);
+  const policyChanges = new PolicyChangeService(actions, agents, cases, policyVersions);
+  const trustRamp: TrustRampService = new TrustRampService(pool, policy, policyVersions, policyChanges, actions, options.trustRamp ?? DEFAULT_TRUST_RAMP_OPTIONS);
   const breakers = new BreakerService(pool, policy, switches, options.breakers ?? DEFAULT_BREAKER_OPTIONS);
   return {
     agents,
@@ -137,7 +145,8 @@ export function createServices(pool: Pool, policy: PolicySource, options: Partia
     actions,
     policy,
     policyVersions,
-    policyChanges: new PolicyChangeService(actions, agents, cases, policyVersions),
+    policyChanges,
+    trustRamp,
     approvals,
     execution,
     audit: new AuditService(pool, options.anchors ?? new MemoryAnchorSink(), options.anchoring ?? DEFAULT_ANCHORING_OPTIONS),

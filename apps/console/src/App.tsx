@@ -9,6 +9,7 @@ import { useRoute, type Route } from './lib/router.ts';
 import { can, SessionContext, type SessionState } from './lib/session.ts';
 import { AccountView } from './views/AccountView.tsx';
 import { AgentsView } from './views/AgentsView.tsx';
+import { AgentView } from './views/AgentView.tsx';
 import { AuditView } from './views/AuditView.tsx';
 import { CasesView } from './views/CasesView.tsx';
 import { CaseView } from './views/CaseView.tsx';
@@ -30,6 +31,8 @@ function Page({ route, user }: { route: Route; user: User }) {
       return <CaseView id={route.id} />;
     case 'outbox':
       return <OutboxView />;
+    case 'agent':
+      return <AgentView id={route.id} />;
     case 'agents':
       return <AgentsView />;
     case 'incidents':

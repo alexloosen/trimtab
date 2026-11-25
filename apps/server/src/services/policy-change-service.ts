@@ -14,6 +14,8 @@ export interface ProposePolicyChangeCommand {
   by: Actor;
   /** The case it belongs to, e.g. an incident's; a case of its own if omitted. */
   caseId?: string;
+  /** Set by the trust ramp (ADR 0020): whose track record the change rests on. */
+  trustRamp?: { agent: string; type: string; evidence: string[] };
 }
 
 /**
@@ -52,7 +54,7 @@ export class PolicyChangeService {
       agentId: TRIMTAB_AGENT_ID,
       type: POLICY_CHANGE_TYPE,
       target: { policy: active.policyId },
-      payload: { source: command.source, replaces: active.seq, summary },
+      payload: { source: command.source, replaces: active.seq, summary, ...(command.trustRamp ? { trustRamp: command.trustRamp } : {}) },
       reason: summary,
       requestedBy: command.by,
     });

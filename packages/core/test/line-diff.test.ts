@@ -28,3 +28,9 @@ test('from and to an empty text', () => {
 test('line endings do not count as a change', () => {
   assert.equal(render('a\r\nb\r\n', 'a\nb'), ' a\n b');
 });
+
+test('a block inserted above similar lines reads as one addition', () => {
+  const before = 'rules:\n  - match: mail.send\n    tier: T2\n';
+  const after = 'rules:\n  - match: mail.send\n    agent: clarifier\n    tier: T2\n  - match: mail.send\n    tier: T2\n';
+  assert.equal(render(before, after), ' rules:\n+  - match: mail.send\n+    agent: clarifier\n+    tier: T2\n   - match: mail.send\n     tier: T2');
+});

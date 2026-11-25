@@ -87,6 +87,7 @@ export function PolicyView() {
       <AgentsSection policy={data} />
       <BudgetsSection policy={data} />
       <BreakersSection policy={data} />
+      <TrustRampSection policy={data} />
       <ProposeChange />
       <HistorySection />
     </>
@@ -242,6 +243,42 @@ function BreakersSection({ policy }: { policy: Policy }) {
                 <td>{breakerCondition(breaker)}</td>
                 <td className="nowrap">{SCOPE_LABELS[breaker.pause]}</td>
                 <td>{breaker.reason}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
+}
+
+/** Which action types can earn trust (ADR 0020), and after how many clean approvals in a row. */
+function TrustRampSection({ policy }: { policy: Policy }) {
+  if (policy.trustRamp.length === 0) return null;
+  return (
+    <section className="section">
+      <h2>Trust ramp</h2>
+      <p className="muted small">
+        Once a person approved an agent's actions of a type this many times in a row without changing them, Trimtab proposes letting that agent's
+        actions of that type through. Another person approves the change; each agent's page shows its track record.
+      </p>
+      <div className="table-wrap">
+        <table className="table">
+          <thead>
+            <tr>
+              <th>Action type</th>
+              <th className="num">Clean approvals in a row</th>
+              <th>Why</th>
+            </tr>
+          </thead>
+          <tbody>
+            {policy.trustRamp.map((ramp) => (
+              <tr key={ramp.match}>
+                <td>
+                  <code>{ramp.match}</code>
+                </td>
+                <td className="num">{ramp.after}</td>
+                <td>{ramp.reason}</td>
               </tr>
             ))}
           </tbody>

@@ -148,3 +148,12 @@ breakers:
     usd: 5
     minutes: 60
     reason: More model cost in an hour than a whole pass through the pipeline needs.
+
+# Trust ramp (ADR 0020): when a person approved an agent's actions of a type this many times in a
+# row without changing them, and none was undone or part of an incident, Trimtab proposes a policy
+# change that lets that agent's actions of that type through. Another person approves it like any
+# policy change; breakers and budgets keep applying.
+trustRamp:
+  - match: mail.send
+    after: 10
+    reason: Its mails have shown they don't need a person's check each time.

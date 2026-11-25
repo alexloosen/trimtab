@@ -155,12 +155,19 @@ Work packages, in this order (each ends with green CI and updated docs):
      - MCP: tool descriptions are rated for the calling agent, so rules for it show there. Rules for some targets don't, since a tool has no target yet.
      - Shadowed rules: the check reports a rule only when an earlier one surely covers it (same pattern, `**`, or a pattern matching a literal type; the same agent or any; no further target constraint). Overlaps it can't tell are left alone. `policy check` and `policy propose` print the warnings.
      - Console: the Policy page has a "For" column.
-4. **Track record and trust ramp.** Covered by a new ADR.
+4. ✅ **Track record and trust ramp.** Covered by a new ADR.
    - Statistics: kept per agent and action type since the rule that rates them last changed. They count approved unchanged, amended, rejected, failed, undone, and involved in an incident.
    - Policy section: a new `trustRamp` section names which rules may be ramped (never T3) and after how many clean approvals in a row.
    - Proposals: when a streak is reached, Trimtab proposes a `policy.change` with a rule for that agent that lets the type through. The track record and the approved actions are its evidence.
    - What breaks a streak: an amendment, rejection, undo or incident restarts it. A rejected proposal comes back only after a new streak.
    - Console: a track-record page per agent, and the evidence on the proposal's card.
+   - As built ([ADR 0020](decisions/0020-track-record-and-trust-ramp.md)):
+     - Track record: computed from the decided actions, not stored. It counts only actions a person decided.
+     - Since when: the streak restarts after a refused proposal. "Since the rule last changed" was dropped: once the rule lets the actions through, people no longer decide them, so nothing new is counted anyway.
+     - What earns trust: only an action a rule sends to a person, never T3 and never one held by a budget, halt or breaker.
+     - The proposal: `system:trust-ramp` proposes it through the policy change service. The new rule is inserted as text above the rule it overrides, so the diff shows only that rule; the line diff now keeps an inserted block together.
+     - Not built: the ramp scopes the rule to the agent, not to targets, and it doesn't withdraw trust on its own. Taking trust back is a policy change.
+     - Default policy: customer mail earns trust after ten clean approvals.
 5. **Postmortems.**
    - Status: incidents go on from `resolved` to `reviewed` once their postmortem is written.
    - Template: summary, impact, timeline, cause, what helped, what didn't, and follow-ups. The timeline is drafted from the audit entries of the incident's cases, actions and runs.
