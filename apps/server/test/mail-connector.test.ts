@@ -152,7 +152,7 @@ test('a draft is saved in the Drafts folder and not sent', async () => {
 });
 
 test('the customer\'s answer to Trimtab\'s mail finds its case through the watcher', async () => {
-  const watcher = new ImapMailWatcher(IMAP, async (message) => (await services.messages.receive(message)) !== null, {
+  const watcher = new ImapMailWatcher(IMAP, async (message) => ((await services.messages.receive(message)) === null ? 'known' : 'new'), {
     pollMs: 60_000,
     onError: (e) => assert.fail(String(e)),
   });

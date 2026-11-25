@@ -5,6 +5,7 @@ import type { Action } from '@trimtab/core';
 import type { IncomingMessage } from '@trimtab/db';
 import { ImapFlow } from 'imapflow';
 import { ImapMailWatcher } from '../src/mail/imap-watcher.ts';
+import { deliverMail } from '../src/mail/deliver.ts';
 import { SmtpMailer, type Mailer, type SystemMail } from '../src/mail/mailer.ts';
 import { createServices, DEFAULT_NOTIFICATION_OPTIONS, ownWords, readDecision, type Services } from '../src/services/index.ts';
 import { apiClient, TEST_SETUP, useTestApp, fixedPolicy } from './helpers.ts';
@@ -213,11 +214,7 @@ test('end to end over GreenMail: the notification is sent over SMTP, the reply a
     notifications: { ...DEFAULT_NOTIFICATION_OPTIONS, mailer: sending, onError: (e) => assert.fail(String(e)) },
   });
   const imap = { host: '127.0.0.1', port: 3143, secure: false, user: 'support', password: 'support', mailbox: 'INBOX' };
-  const watcher = new ImapMailWatcher(
-    imap,
-    async (message) => (await live.approvals.handleReply(message)) || (await live.messages.receive(message)) !== null,
-    { pollMs: 60_000, onError: (e) => assert.fail(String(e)) },
-  );
+  const watcher = new ImapMailWatcher(imap, deliverMail(live, true), { pollMs: 60_000, onError: (e) => assert.fail(String(e)) });
   await watcher.pollOnce(); // earlier tests' mail
 
   const action = await live.actions.propose({ ...api.actionBody(caseId), agentId: 'clarifier' } as never);
@@ -251,4 +248,34 @@ test('end to end over GreenMail: the notification is sent over SMTP, the reply a
   assert.deepEqual([decided.status, decided.decision?.comment], ['approved', 'good question to ask.']);
   assert.equal((await live.messages.ofCase(caseId)).length, 0, 'the reply is not filed as customer mail');
   assert.equal((await api.verify()).ok, true);
+});
+
+test('a mailbox for approvals only leaves other mail unread and opens no case', async () => {
+  const imap = { host: '127.0.0.1', port: 3143, secure: false, user: 'support', password: 'support', mailbox: 'INBOX' };
+  const watcher = new ImapMailWatcher(imap, deliverMail(context.services, false), { pollMs: 60_000, onError: (e) => assert.fail(String(e)) });
+  await watcher.pollOnce(); // earlier tests' mail
+  const casesBefore = (await context.services.cases.list()).length;
+
+  const client = new ImapFlow({ host: '127.0.0.1', port: 3143, secure: false, auth: { user: 'support', pass: 'support' }, logger: false });
+  await client.connect();
+  const messageId = `${randomUUID()}@colleague.example`;
+  await client.append(
+    'INBOX',
+    Buffer.from([`Message-ID: <${messageId}>`, 'From: colleague@example.com', `To: ${TRIMTAB}`, 'Subject: Lunch?', '', 'Shall we?'].join('\r\n')),
+  );
+
+  assert.equal(await watcher.pollOnce(), 0);
+  assert.equal(await watcher.pollOnce(), 0, 'it is not fetched again');
+  assert.equal((await context.services.cases.list()).length, casesBefore, 'no case was opened');
+  const lock = await client.getMailboxLock('INBOX');
+  try {
+    const [found] = (await client.search({ header: { 'message-id': messageId } }, { uid: true })) || [];
+    assert.ok(found, 'the mail is still in the mailbox');
+    const fetched = await client.fetchOne(String(found), { flags: true }, { uid: true });
+    assert.ok(fetched && fetched.flags, 'its flags can be read');
+    assert.equal(fetched.flags.has('\\Seen'), false, 'and still unread for the people who share it');
+  } finally {
+    lock.release();
+    await client.logout();
+  }
 });

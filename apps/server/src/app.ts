@@ -13,6 +13,7 @@ import { identifyCaller } from './routes/auth.ts';
 import { authRoutes } from './routes/auth-routes.ts';
 import { caseRoutes } from './routes/case-routes.ts';
 import { PullRequestWatcher } from './github/pull-request-watcher.ts';
+import { deliverMail } from './mail/deliver.ts';
 import { ImapMailWatcher, type ImapSettings } from './mail/imap-watcher.ts';
 import { DEFAULT_MCP_OPTIONS, type McpOptions } from './mcp/mcp-server.ts';
 import { handleError } from './routes/errors.ts';
@@ -62,7 +63,8 @@ export interface TenantOptions {
   /** Starts runs when things happen on cases (ADR 0012), while background jobs run; needs the runner. */
   pipeline?: Pipeline | null;
   /** Inbound mail: the mailbox to watch while background jobs run, and how often. Off if not given. */
-  mail?: { imap: ImapSettings; pollMs: number };
+  /** `opensCases: false`: the mailbox only takes replies to approval notifications. */
+  mail?: { imap: ImapSettings; pollMs: number; opensCases: boolean };
   /** Pull requests opened by actions: watched for reviews and merges while background jobs run. Off if not given. */
   github?: { api: GithubApi; pollMs: number };
   /** Where audit anchors are kept; in memory if not given. */
@@ -164,12 +166,10 @@ export function buildApp(options: AppOptions): FastifyInstance {
       },
     } satisfies Partial<ServiceOptions>);
     const mailWatcher = tenant.mail
-      ? new ImapMailWatcher(
-          tenant.mail.imap,
-          // Replies to approval notifications first; everything else is customer mail.
-          async (message) => (await services.approvals.handleReply(message)) || (await services.messages.receive(message)) !== null,
-          { pollMs: tenant.mail.pollMs, onError: logged(`Mail watcher error${label}`) },
-        )
+      ? new ImapMailWatcher(tenant.mail.imap, deliverMail(services, tenant.mail.opensCases), {
+          pollMs: tenant.mail.pollMs,
+          onError: logged(`Mail watcher error${label}`),
+        })
       : null;
     const pullRequestWatcher = tenant.github
       ? new PullRequestWatcher(tenant.github.api, services.pullRequests, {

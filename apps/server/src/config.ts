@@ -25,6 +25,8 @@ export interface Config {
   /** The mailbox customer mail arrives in; null leaves inbound mail off. */
   imap: ImapSettings | null;
   mailPollSeconds: number;
+  /** Whether mail that isn't an approval reply opens or joins a case (TRIMTAB_MAIL_CASES=off: approvals only). */
+  mailOpensCases: boolean;
   /** Outgoing mail (agents' mail.send and Trimtab's notifications); null: none is sent. */
   smtp: SmtpSettings | null;
   /** Keep agents' mail simulated in the outbox although SMTP is configured (notifications still go out). */
@@ -51,10 +53,15 @@ export interface Config {
   n8nFile: string | null;
 }
 
+/** A setting that is "on" (the default) or "off". */
+function onOff(name: string, value: string | undefined): boolean {
+  const setting = value ?? 'on';
+  if (setting !== 'on' && setting !== 'off') throw new Error(`${name} must be "on" or "off", got "${setting}"`);
+  return setting === 'on';
+}
+
 function pipelineFileFrom(env: NodeJS.ProcessEnv): string | null {
-  const setting = env.TRIMTAB_PIPELINE ?? 'on';
-  if (setting === 'off') return null;
-  if (setting !== 'on') throw new Error(`TRIMTAB_PIPELINE must be "on" or "off", got "${setting}"`);
+  if (!onOff('TRIMTAB_PIPELINE', env.TRIMTAB_PIPELINE)) return null;
   return env.TRIMTAB_PIPELINE_FILE ?? `${REPO_ROOT}pipelines/customer-request.yaml`;
 }
 
@@ -149,6 +156,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     anchorMinutes: positiveNumber('TRIMTAB_ANCHOR_MINUTES', env.TRIMTAB_ANCHOR_MINUTES, 15),
     imap: imapFrom(env),
     mailPollSeconds: positiveNumber('TRIMTAB_MAIL_POLL_SECONDS', env.TRIMTAB_MAIL_POLL_SECONDS, 60),
+    mailOpensCases: onOff('TRIMTAB_MAIL_CASES', env.TRIMTAB_MAIL_CASES),
     ...outgoingMail(env),
     publicUrl: env.TRIMTAB_PUBLIC_URL ?? `http://127.0.0.1:${port}`,
     github: githubFrom(env),

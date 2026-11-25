@@ -43,7 +43,7 @@ function customerMail(messageId: string, subject: string, extraHeaders: string[]
 }
 
 test('the watcher imports new mail from the mailbox once, threading replies into their case', async () => {
-  const watcher = new ImapMailWatcher(IMAP, async (message) => (await context.services.messages.receive(message)) !== null, {
+  const watcher = new ImapMailWatcher(IMAP, async (message) => ((await context.services.messages.receive(message)) === null ? 'known' : 'new'), {
     pollMs: 60_000,
     onError: (e) => assert.fail(String(e)),
   });

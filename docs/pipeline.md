@@ -39,6 +39,8 @@ Then, in a copy of the pipeline's workflow:
 2. **Then it waits** at a Wait node ("on webhook call", POST, with a time limit). Trimtab calls the resume URL once the action is refused, rejected, carried out or has failed. The body says which, with the decision and the result.
 3. **The writes move to an executor workflow:** a Webhook node on the path the n8n file names, authenticated with the webhook token and answering through a "Respond to Webhook" node. It does what the action says with the pipeline's own credentials and answers with a `summary`. Each call names the action (`actionId`), so a retry can be recognised, and is signed (`x-trimtab-signature`) for workflows that check signatures.
 
+Approvers decide in the console, or by replying to the notification mail if Trimtab has a mailbox; a mailbox used only for that gets `TRIMTAB_MAIL_CASES=off`. A pipeline that had its own approval by mail can retire it.
+
 From inside Docker, the n8n workflows reach Trimtab at `http://host.docker.internal:<port>`. Trimtab reaches n8n at the `baseUrl` of the n8n file, and only accepts resume URLs on that instance.
 
 ## 4. Run it and check

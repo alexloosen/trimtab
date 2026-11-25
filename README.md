@@ -46,6 +46,8 @@ TRIMTAB_MAIL_POLL_SECONDS=10
 
 Then send a mail to `support@trimtab.test` over GreenMail's SMTP port `127.0.0.1:3025` (any mail client or `Send-MailMessage`); within a poll interval it appears as a case. For a real mailbox, use its IMAP host with TLS (`TRIMTAB_IMAP_SECURE=true`, port 993) and an app password.
 
+A team whose requests don't arrive by mail (e.g. an n8n pipeline working on tickets) still needs a mailbox for [approving by email reply](#approving-by-email-reply). With `TRIMTAB_MAIL_CASES=off`, Trimtab only takes the replies to its notifications from that mailbox; every other mail opens no case and stays unread for the people who share it.
+
 On Windows, if PowerShell refuses to run `npm` ("running scripts is disabled"), use `npm.cmd` or allow local scripts with `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`.
 
 | Command | Purpose |

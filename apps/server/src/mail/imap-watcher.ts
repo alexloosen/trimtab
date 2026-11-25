@@ -17,15 +17,20 @@ export interface MailWatcherOptions {
   onError: (error: unknown) => void;
 }
 
-/** Takes an incoming message; resolves true if it was new to Trimtab (stored or handled). */
-export type DeliverMail = (message: IncomingMessage) => Promise<boolean>;
+/**
+ * What became of a message: `new` to Trimtab (stored or handled), `known` already, or `left` for
+ * people, because it is none of Trimtab's business (a mailbox used for approval replies only).
+ */
+export type Delivery = 'new' | 'known' | 'left';
+
+export type DeliverMail = (message: IncomingMessage) => Promise<Delivery>;
 
 /** Marks messages Trimtab has stored, so they aren't fetched again even if a person reads them. */
 const IMPORTED = '$TrimtabImported';
 
 /**
  * Ingress for mail (ADR 0009): polls a mailbox over IMAP and hands every message not yet imported
- * to `deliver`, which decides where it goes (an approval reply, or a case's conversation). The
+ * to `deliver`, which decides where it goes (an approval reply, a case's conversation, or nowhere). The
  * Message-ID is unique in the database, so a message fetched twice (e.g. after a crash before
  * flagging) is stored once.
  */
@@ -55,8 +60,11 @@ export class ImapMailWatcher {
         for (const uid of uids) {
           const fetched = await client.fetchOne(String(uid), { source: true }, { uid: true });
           if (!fetched || !fetched.source) continue;
-          if (await this.#deliver(await parseMail(fetched.source))) imported += 1;
-          await client.messageFlagsAdd(String(uid), ['\\Seen', IMPORTED], { uid: true });
+          const delivery = await this.#deliver(await parseMail(fetched.source));
+          if (delivery === 'new') imported += 1;
+          // A message left for people stays unread, so they still notice it; the keyword keeps
+          // Trimtab from fetching it again.
+          await client.messageFlagsAdd(String(uid), delivery === 'left' ? [IMPORTED] : ['\\Seen', IMPORTED], { uid: true });
         }
       } finally {
         lock.release();

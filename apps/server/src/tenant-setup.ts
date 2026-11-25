@@ -15,7 +15,7 @@ export interface TenantSetup {
   mailer: Mailer | null;
   runner: Omit<RunnerOptions, 'onError'>;
   pipeline: Pipeline | null;
-  mail?: { imap: ImapSettings; pollMs: number };
+  mail?: { imap: ImapSettings; pollMs: number; opensCases: boolean };
   github?: { api: GithubApi; pollMs: number };
   /** Sends callbacks to the workflows that wait for their actions (ADR 0024); null without n8n. */
   callbacks: N8nConnector | null;
@@ -47,7 +47,7 @@ export async function setUpTenant(config: Config, env: NodeJS.ProcessEnv = proce
       concurrency: runner?.concurrency ?? 1,
     },
     pipeline,
-    mail: config.imap ? { imap: config.imap, pollMs: config.mailPollSeconds * 1000 } : undefined,
+    mail: config.imap ? { imap: config.imap, pollMs: config.mailPollSeconds * 1000, opensCases: config.mailOpensCases } : undefined,
     github: config.github
       ? { api: new GithubApi({ token: config.github.token, baseUrl: config.github.apiUrl }), pollMs: config.github.pollSeconds * 1000 }
       : undefined,
@@ -65,7 +65,7 @@ export async function setUpTenant(config: Config, env: NodeJS.ProcessEnv = proce
         ? `Pipeline: ${pipeline.version}, ${pipeline.rules.length} rules`
         : `The pipeline is off (${pipeline ? 'needs TRIMTAB_RUNNER' : 'TRIMTAB_PIPELINE=off'})`,
       n8n ? `n8n: ${n8n.types.map((spec) => spec.type).join(', ')} through ${n8n.baseUrl}` : 'n8n is off (TRIMTAB_N8N_FILE not set)',
-      config.imap ? `Inbound mail: ${config.imap.user}@${config.imap.host}, every ${config.mailPollSeconds} s` : 'Inbound mail is off (TRIMTAB_IMAP_HOST not set)',
+      config.imap ? `Inbound mail: ${config.imap.user}@${config.imap.host}, every ${config.mailPollSeconds} s${config.mailOpensCases ? '' : ', approval replies only'}` : 'Inbound mail is off (TRIMTAB_IMAP_HOST not set)',
     ],
     close: () => {
       connectors.close();
