@@ -1,0 +1,133 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, beforeEach, test } from 'node:test';
+import type { AgentRun, AuditEntry } from '@trimtab/core';
+import type { Policy } from '@trimtab/policy';
+import { createServices, DEFAULT_RUNNER_OPTIONS, type RunnerOptions } from '../src/services/index.ts';
+import { apiClient, fixedPolicy, TEST_SETUP, useTestApp } from './helpers.ts';
+import { ScriptedLauncher, testRole } from './scripted-launcher.ts';
+
+// A server with Claude Code and Codex, but not Gemini CLI (ADR 0028).
+const runsDir = mkdtempSync(join(tmpdir(), 'trimtab-assignments-'));
+after(() => rmSync(runsDir, { recursive: true, force: true }));
+const claude = new ScriptedLauncher('claude-code');
+const codex = new ScriptedLauncher('codex');
+const RUNNER: RunnerOptions = {
+  ...DEFAULT_RUNNER_OPTIONS,
+  launchers: [claude, codex],
+  roles: new Map([
+    ['clarifier', testRole('clarifier')],
+    ['planner', testRole('planner', { model: 'opus' })],
+  ]),
+  runsDir,
+  concurrency: 1,
+  onError: (error) => assert.fail(String(error)),
+};
+const context = useTestApp({ runner: RUNNER });
+const api = apiClient(context);
+
+interface RunnerView {
+  runtimes: { id: string; name: string; available: boolean }[];
+  roles: { id: string; defaults: { runtime: string; model: string | null }; assignment: { runtime: string; model: string | null; assigned: unknown } }[];
+}
+
+let caseId: string;
+beforeEach(async () => {
+  for (const launcher of [claude, codex]) {
+    launcher.launches.length = 0;
+    launcher.script = async () => ({ result: 'Done.' });
+  }
+  await api.registerAgent('clarifier');
+  await api.registerAgent('planner');
+  caseId = (await api.openCase()).id;
+});
+
+/** Polls until the run has ended; runs started over HTTP finish in the app's background. */
+async function finished(runId: string): Promise<AgentRun> {
+  for (let attempt = 0; attempt < 200; attempt += 1) {
+    const run = (await api.inject({ method: 'GET', url: `/api/runs/${runId}` }, 'auditor')).json<AgentRun>();
+    if (run.status !== 'queued' && run.status !== 'running') return run;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.fail(`run ${runId} did not end`);
+}
+
+const assign = (agentId: string, body: Record<string, unknown>, who: 'admin' | 'approver' = 'admin') =>
+  api.inject({ method: 'PUT', url: `/api/agents/${agentId}/assignment`, payload: { model: null, pricing: null, ...body } }, who);
+
+test('each role works as its file says until an admin assigns it another runtime and model, which is audited', async () => {
+  const before = (await api.inject({ method: 'GET', url: '/api/runner' }, 'auditor')).json<RunnerView>();
+  assert.deepEqual(
+    before.runtimes.map((runtime) => [runtime.id, runtime.available]),
+    [
+      ['claude-code', true],
+      ['codex', true],
+      ['gemini', false],
+    ],
+  );
+  assert.deepEqual(before.roles.find((role) => role.id === 'planner')?.assignment, { runtime: 'claude-code', model: 'opus', pricing: null, assigned: null });
+
+  assert.equal((await assign('planner', { runtime: 'codex' }, 'approver')).statusCode, 403, 'only admins');
+  const refused = await assign('planner', { runtime: 'gemini', model: 'gemini-2.5-pro' });
+  assert.equal(refused.statusCode, 400);
+  assert.match(refused.json<{ error: string }>().error, /Gemini CLI \(Google\) is not set up on this server; it has Claude Code \(Anthropic\), Codex CLI \(OpenAI\)/);
+  assert.equal((await assign('planner', { runtime: 'codex', model: 'gpt 5; rm -rf' })).statusCode, 400, 'not a model name');
+
+  const saved = await assign('planner', { runtime: 'codex', model: 'gpt-5-codex', pricing: { inputUsdPerMTok: 1.25, outputUsdPerMTok: 10 } });
+  assert.equal(saved.statusCode, 200, saved.body);
+  const entry = (await api.auditEntries()).filter((e: AuditEntry) => e.eventType === 'agent.assigned').at(-1);
+  assert.deepEqual(entry?.actor, { type: 'human', id: 'admin' });
+  assert.deepEqual(entry?.payload, {
+    runtime: 'codex',
+    model: 'gpt-5-codex',
+    pricing: { inputUsdPerMTok: 1.25, outputUsdPerMTok: 10 },
+    before: null,
+  });
+
+  const started = await api.inject({ method: 'POST', url: `/api/cases/${caseId}/runs`, payload: { agentId: 'planner', task: 'Plan the export.' } }, 'approver');
+  assert.equal(started.statusCode, 201, started.body);
+  const run = await finished(started.json<AgentRun>().id);
+  assert.equal(claude.launches.length, 0);
+  assert.deepEqual(
+    codex.launches.map((spec) => [spec.role.id, spec.model]),
+    [['planner', 'gpt-5-codex']],
+  );
+  assert.deepEqual([run.runtime, run.model], ['codex', 'gpt-5-codex'], 'the run records what it ran on');
+  const requested = (await api.auditEntries()).find((e: AuditEntry) => e.eventType === 'agent.run_requested' && e.subject.id === run.id);
+  assert.deepEqual([requested?.payload.runtime, requested?.payload.model], ['codex', 'gpt-5-codex']);
+
+  // Other roles keep theirs.
+  const other = await api.inject({ method: 'POST', url: `/api/cases/${caseId}/runs`, payload: { agentId: 'clarifier', task: 'Ask.' } }, 'approver');
+  await finished(other.json<AgentRun>().id);
+  assert.deepEqual(
+    claude.launches.map((spec) => [spec.role.id, spec.model]),
+    [['clarifier', null]],
+  );
+});
+
+test("under cost budgets, a runtime that reports no cost needs the model's prices, and its runs are costed from tokens", async () => {
+  const policy: Policy = { ...context.policy, costBudgets: [{ usd: 5, per: 'day', reason: 'Five dollars a day.' }] };
+  const services = createServices(context.pool, fixedPolicy(policy), { runner: RUNNER });
+  codex.script = async () => ({ result: 'Planned.', inputTokens: 200_000, outputTokens: 10_000 });
+
+  await services.runs.assign({ agentId: 'planner', runtime: 'codex', model: 'gpt-5-codex', pricing: null, by: TEST_SETUP });
+  await assert.rejects(services.runs.start({ caseId, agentId: 'planner', task: 'Plan.', by: TEST_SETUP }), {
+    name: 'ValidationError',
+    message: /planner works with Codex CLI \(OpenAI\), which reports tokens but no cost\. The policy has cost budgets/,
+  });
+
+  await services.runs.assign({
+    agentId: 'planner',
+    runtime: 'codex',
+    model: 'gpt-5-codex',
+    pricing: { inputUsdPerMTok: 1.25, outputUsdPerMTok: 10 },
+    by: TEST_SETUP,
+  });
+  const run = await services.runs.start({ caseId, agentId: 'planner', task: 'Plan.', by: TEST_SETUP });
+  await services.runs.settled();
+  const ended = await services.runs.get(run.id);
+  // 200,000 × 1.25 + 10,000 × 10, per million tokens.
+  assert.deepEqual([ended.status, ended.inputTokens, ended.outputTokens, ended.costUsd], ['succeeded', 200_000, 10_000, 0.35]);
+});

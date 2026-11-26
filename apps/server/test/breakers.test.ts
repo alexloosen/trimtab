@@ -116,7 +116,7 @@ test('executions failing three times in a row trip the failures breaker', async 
 
 test('runs costing more than the limit within the window trip the cost breaker, also for the pipeline', async () => {
   const costly = (usd: number) => async () => {
-    const run = await createRun(context.pool, { caseId, agentId: 'clarifier', task: 'Work.', workspace: null, startedBy: TEST_SETUP });
+    const run = await createRun(context.pool, { caseId, agentId: 'clarifier', task: 'Work.', workspace: null, startedBy: TEST_SETUP, runtime: 'claude-code', model: null });
     await claimNextQueuedRun(context.pool, { hash: `${run.id}`.padEnd(64, '0'), expiresAt: new Date(Date.now() + 60_000) });
     await finishRun(context.pool, run.id, { status: 'succeeded', costUsd: usd });
   };

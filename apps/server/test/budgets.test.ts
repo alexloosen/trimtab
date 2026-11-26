@@ -53,7 +53,7 @@ test("cost budgets limit each run and the agent's spending per period, and refus
   const services = createServices(context.pool, fixedPolicy(policy), {
     runner: {
       ...DEFAULT_RUNNER_OPTIONS,
-      launcher,
+      launchers: [launcher],
       roles: new Map([['clarifier', testRole('clarifier')]]),
       runsDir,
       onError: (e) => assert.fail(String(e)),
@@ -88,7 +88,7 @@ test('a pipeline that spent its daily budget pauses itself and opens an incident
   const services = createServices(context.pool, fixedPolicy(context.policy), {
     runner: {
       ...DEFAULT_RUNNER_OPTIONS,
-      launcher,
+      launchers: [launcher],
       roles: new Map([['intake', testRole('intake')]]),
       runsDir,
       onError: (e) => assert.fail(String(e)),
@@ -104,6 +104,8 @@ test('a pipeline that spent its daily budget pauses itself and opens an incident
     task: 'Work.',
     workspace: null,
     startedBy: TEST_SETUP,
+    runtime: 'claude-code',
+    model: null,
     trigger: { pipelineVersion: 'customer-request@test', rule: 'intake-new-mail' },
   });
   await claimNextQueuedRun(context.pool, { hash: 'b'.repeat(64), expiresAt: new Date(Date.now() + 60_000) });

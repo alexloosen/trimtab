@@ -5,7 +5,11 @@ import { connectorsFrom } from './connectors.ts';
 import type { ImapSettings } from './mail/imap-watcher.ts';
 import { SmtpMailer, type Mailer } from './mail/mailer.ts';
 import { loadN8nSettings } from './n8n-config.ts';
-import { ClaudeCodeLauncher } from './runner/claude-code-launcher.ts';
+import { AGENT_RUNTIMES, RUNTIME_NAMES, type AgentRuntime } from '@trimtab/core';
+import type { AgentLauncher } from './runner/agent-launcher.ts';
+import { ClaudeCodeLauncher, type LauncherSettings } from './runner/claude-code-launcher.ts';
+import { CodexLauncher } from './runner/codex-launcher.ts';
+import { GeminiLauncher } from './runner/gemini-launcher.ts';
 import { loadRoles } from './runner/roles.ts';
 import type { RunnerOptions } from './services/index.ts';
 
@@ -25,6 +29,21 @@ export interface TenantSetup {
   close(): void;
 }
 
+const LAUNCHERS: Record<AgentRuntime, (settings: LauncherSettings) => AgentLauncher> = {
+  'claude-code': (settings) => new ClaudeCodeLauncher(settings),
+  codex: (settings) => new CodexLauncher(settings),
+  gemini: (settings) => new GeminiLauncher(settings),
+};
+
+/** A launcher for every runtime the configuration names (ADR 0028). */
+function launchersFrom(runner: Config['runner']): AgentLauncher[] {
+  if (!runner) return [];
+  return AGENT_RUNTIMES.flatMap((runtime) => {
+    const program = runner.runtimes[runtime];
+    return program ? [LAUNCHERS[runtime]({ ...program, maxBudgetUsd: runner.maxBudgetUsd })] : [];
+  });
+}
+
 /** Builds a tenant's setup from its configuration: the default tenant's environment, or a tenant's file. */
 export async function setUpTenant(config: Config, env: NodeJS.ProcessEnv = process.env): Promise<TenantSetup> {
   const n8n = config.n8nFile ? await loadN8nSettings(config.n8nFile, env) : null;
@@ -37,7 +56,7 @@ export async function setUpTenant(config: Config, env: NodeJS.ProcessEnv = proce
     catalog: connectors.catalog,
     mailer,
     runner: {
-      launcher: runner ? new ClaudeCodeLauncher({ command: runner.command, commandArgs: runner.commandArgs, maxBudgetUsd: runner.maxBudgetUsd }) : null,
+      launchers: launchersFrom(runner),
       roles,
       workspace: config.github ? new GitWorkspace(config.github) : null,
       repos: config.github?.repos ?? [],
@@ -59,7 +78,10 @@ export async function setUpTenant(config: Config, env: NodeJS.ProcessEnv = proce
         ? `GitHub: ${config.github.repos.join(', ')}, working copies in ${config.github.workspaceDir}, pull requests checked every ${config.github.pollSeconds} s`
         : 'GitHub is simulated (TRIMTAB_GITHUB_TOKEN not set)',
       runner
-        ? `Agent runs: ${runner.command}, ${runner.concurrency} at a time, at most ${runner.timeoutMinutes} min${runner.maxBudgetUsd === null ? '' : ` and ${runner.maxBudgetUsd} USD`} each`
+        ? `Agent runs: ${AGENT_RUNTIMES.flatMap((runtime) => {
+            const program = runner.runtimes[runtime];
+            return program ? [`${RUNTIME_NAMES[runtime]} (${program.command})`] : [];
+          }).join(', ')}, ${runner.concurrency} at a time, at most ${runner.timeoutMinutes} min${runner.maxBudgetUsd === null ? '' : ` and ${runner.maxBudgetUsd} USD`} each`
         : 'Agent runs are off (TRIMTAB_RUNNER not set)',
       pipeline && runner
         ? `Pipeline: ${pipeline.version}, ${pipeline.rules.length} rules`

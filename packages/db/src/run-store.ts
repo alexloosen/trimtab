@@ -8,6 +8,7 @@ import {
   type Actor,
   type ActorType,
   type AgentRun,
+  type AgentRuntime,
   type FinishedRunStatus,
   type RunStatus,
 } from '@trimtab/core';
@@ -31,6 +32,11 @@ interface RunRow {
   error: string | null;
   cost_usd: string | null;
   turns: number | null;
+  runtime: AgentRuntime | null;
+  model: string | null;
+  // bigint comes back as a string.
+  input_tokens: string | null;
+  output_tokens: string | null;
   created_at: Date;
   started_at: Date | null;
   finished_at: Date | null;
@@ -41,6 +47,8 @@ function toRun(row: RunRow): AgentRun {
     id: row.id,
     caseId: row.case_id,
     agentId: row.agent_id,
+    runtime: row.runtime,
+    model: row.model,
     task: row.task,
     status: row.status,
     startedBy: { type: row.started_by_type, id: row.started_by_id },
@@ -52,6 +60,8 @@ function toRun(row: RunRow): AgentRun {
     // numeric comes back as a string, to keep its precision.
     costUsd: row.cost_usd === null ? null : Number(row.cost_usd),
     turns: row.turns,
+    inputTokens: row.input_tokens === null ? null : Number(row.input_tokens),
+    outputTokens: row.output_tokens === null ? null : Number(row.output_tokens),
     createdAt: row.created_at.toISOString(),
     startedAt: row.started_at?.toISOString() ?? null,
     finishedAt: row.finished_at?.toISOString() ?? null,
@@ -67,6 +77,9 @@ export interface CreateRunInput {
   task: string;
   workspace: { repo: string; branch: string } | null;
   startedBy: Actor;
+  /** What it runs on (ADR 0028). */
+  runtime: AgentRuntime;
+  model: string | null;
   /** Set when a pipeline rule starts the run. */
   trigger?: { pipelineVersion: string; rule: string } | null;
 }
@@ -87,8 +100,8 @@ export async function createRun(pool: Pool, input: CreateRunInput): Promise<Agen
     try {
       const inserted = await client.query<RunRow>(
         `INSERT INTO agent_runs (id, case_id, agent_id, task, started_by_type, started_by_id, workspace_repo, workspace_branch,
-                                 pipeline_version, trigger_rule)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+                                 pipeline_version, trigger_rule, runtime, model)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
          RETURNING *`,
         [
           randomUUID(),
@@ -101,6 +114,8 @@ export async function createRun(pool: Pool, input: CreateRunInput): Promise<Agen
           input.workspace?.branch ?? null,
           input.trigger?.pipelineVersion ?? null,
           input.trigger?.rule ?? null,
+          input.runtime,
+          input.model,
         ],
       );
       row = inserted.rows[0];
@@ -117,7 +132,14 @@ export async function createRun(pool: Pool, input: CreateRunInput): Promise<Agen
       eventType: 'agent.run_requested',
       subject: { type: 'agent_run', id: run.id },
       caseId: run.caseId,
-      payload: { agentId: run.agentId, taskSha256: sha256(run.task), workspace: run.workspace, trigger: run.trigger },
+      payload: {
+        agentId: run.agentId,
+        taskSha256: sha256(run.task),
+        workspace: run.workspace,
+        trigger: run.trigger,
+        runtime: run.runtime,
+        model: run.model,
+      },
     });
     return run;
   });
@@ -158,6 +180,8 @@ export interface RunOutcome {
   sessionId?: string | null;
   costUsd?: number | null;
   turns?: number | null;
+  inputTokens?: number | null;
+  outputTokens?: number | null;
 }
 
 const MAX_AUDITED_ERROR = 500;
@@ -166,10 +190,21 @@ async function finish(client: PoolClient, id: string, outcome: RunOutcome, by: A
   // The token stops working with the run: its hash is gone.
   const updated = await client.query<RunRow>(
     `UPDATE agent_runs
-        SET status = $2, finished_at = now(), token_hash = NULL, result = $3, error = $4, session_id = $5, cost_usd = $6, turns = $7
+        SET status = $2, finished_at = now(), token_hash = NULL, result = $3, error = $4, session_id = $5, cost_usd = $6, turns = $7,
+            input_tokens = $8, output_tokens = $9
       WHERE id = $1 AND status IN ('queued', 'running')
       RETURNING *`,
-    [id, outcome.status, outcome.result ?? null, outcome.error ?? null, outcome.sessionId ?? null, outcome.costUsd ?? null, outcome.turns ?? null],
+    [
+      id,
+      outcome.status,
+      outcome.result ?? null,
+      outcome.error ?? null,
+      outcome.sessionId ?? null,
+      outcome.costUsd ?? null,
+      outcome.turns ?? null,
+      outcome.inputTokens ?? null,
+      outcome.outputTokens ?? null,
+    ],
   );
   const row = updated.rows[0];
   if (!row) return null;
@@ -184,6 +219,8 @@ async function finish(client: PoolClient, id: string, outcome: RunOutcome, by: A
       status: run.status,
       costUsd: run.costUsd,
       turns: run.turns,
+      inputTokens: run.inputTokens,
+      outputTokens: run.outputTokens,
       sessionId: run.sessionId,
       resultSha256: run.result === null ? null : sha256(run.result),
       error: run.error === null ? null : run.error.slice(0, MAX_AUDITED_ERROR),

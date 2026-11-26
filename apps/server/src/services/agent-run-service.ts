@@ -7,20 +7,27 @@ import {
   ConflictError,
   DEFAULT_TENANT_ID,
   PermissionError,
+  RUNTIME_NAMES,
   ValidationError,
   type Actor,
+  type AgentAssignment,
   type AgentRun,
+  type AgentRuntime,
   type Case,
   type FinishedRunStatus,
+  type ModelPricing,
 } from '@trimtab/core';
 import {
+  assignAgent,
   claimNextQueuedRun,
   createRun,
   finishRun,
+  getAssignment,
   getCase,
   getRun,
   getSwitches,
   interruptRunningRuns,
+  listAssignments,
   listActiveRuns,
   listRunsOfCase,
   recentRunCost,
@@ -33,8 +40,8 @@ import { RUN_TOKEN_PREFIX } from './agent-service.ts';
 import { hashToken, newToken } from './secrets.ts';
 
 export interface RunnerOptions {
-  /** Starts agent processes; null turns agent runs off. */
-  launcher: AgentLauncher | null;
+  /** Start agent processes, one per runtime the server has (ADR 0028); none turns agent runs off. */
+  launchers: readonly AgentLauncher[];
   roles: ReadonlyMap<string, RoleDefinition>;
   /** Trimtab's working copies, for roles that write code; null if GitHub isn't configured. */
   workspace: GitWorkspace | null;
@@ -51,7 +58,7 @@ export interface RunnerOptions {
 }
 
 export const DEFAULT_RUNNER_OPTIONS: RunnerOptions = {
-  launcher: null,
+  launchers: [],
   roles: new Map(),
   workspace: null,
   repos: [],
@@ -83,6 +90,34 @@ const STATUS_FOR_ABORT: Record<AbortReason, FinishedRunStatus> = {
 };
 
 const MAX_TASK_LENGTH = 20_000;
+
+/** What an agent works with: an admin's assignment, or else what its role file says (ADR 0028). */
+export interface EffectiveAssignment {
+  runtime: AgentRuntime;
+  model: string | null;
+  pricing: ModelPricing | null;
+  /** Null where the role file decides. */
+  assigned: AgentAssignment | null;
+}
+
+export interface AssignCommand {
+  agentId: string;
+  runtime: AgentRuntime;
+  model: string | null;
+  pricing: ModelPricing | null;
+  by: Actor;
+}
+
+/** Model names and aliases as the runtimes take them, e.g. `opus`, `gpt-5-codex`, `gemini-2.5-pro`. */
+const MODEL_NAME = /^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,99}$/;
+
+/** Tokens times price per million: what a run cost on a runtime that reports tokens only. */
+function costOf(inputTokens: number | null, outputTokens: number | null, pricing: ModelPricing | null): number | null {
+  if (!pricing || (inputTokens === null && outputTokens === null)) return null;
+  const usd = ((inputTokens ?? 0) * pricing.inputUsdPerMTok + (outputTokens ?? 0) * pricing.outputUsdPerMTok) / 1_000_000;
+  // numeric(12, 4) in the database.
+  return Math.round(usd * 10_000) / 10_000;
+}
 
 const PERIOD_MINUTES: Record<Exclude<CostPeriod, 'run'>, number> = { hour: 60, day: 24 * 60 };
 
@@ -165,11 +200,67 @@ export class AgentRunService {
   }
 
   get enabled(): boolean {
-    return this.#options.launcher !== null;
+    return this.#options.launchers.length > 0;
+  }
+
+  /** The runtimes this server can start agents with (ADR 0028). */
+  runtimes(): AgentRuntime[] {
+    return this.#options.launchers.map((launcher) => launcher.runtime);
   }
 
   roles(): RoleDefinition[] {
     return [...this.#options.roles.values()];
+  }
+
+  /** Every role with what it works with now. */
+  async assignments(): Promise<{ role: RoleDefinition; assignment: EffectiveAssignment }[]> {
+    const stored = new Map((await listAssignments(this.#pool)).map((assignment) => [assignment.agentId, assignment]));
+    return this.roles().map((role) => ({ role, assignment: this.#effective(role, stored.get(role.id) ?? null) }));
+  }
+
+  /**
+   * Sets which runtime and model an agent works with (ADR 0028), audited as `agent.assigned`. Only
+   * runtimes this server has; runs already requested keep theirs.
+   */
+  async assign(command: AssignCommand): Promise<EffectiveAssignment> {
+    const role = this.#options.roles.get(command.agentId);
+    if (!role) throw new ValidationError(`There is no role ${command.agentId}; roles: ${[...this.#options.roles.keys()].join(', ') || 'none'}`);
+    if (!this.#launcherFor(command.runtime)) {
+      throw new ValidationError(`${RUNTIME_NAMES[command.runtime]} is not set up on this server; it has ${this.#runtimeList()}`);
+    }
+    const model = command.model?.trim() || null;
+    if (model !== null && !MODEL_NAME.test(model)) throw new ValidationError(`"${model}" is not a model name`);
+    const { pricing } = command;
+    if (pricing && ![pricing.inputUsdPerMTok, pricing.outputUsdPerMTok].every((usd) => Number.isFinite(usd) && usd >= 0 && usd < 100_000_000)) {
+      throw new ValidationError('Prices are US dollars per million tokens, zero or more');
+    }
+    const assigned = await assignAgent(this.#pool, { agentId: role.id, runtime: command.runtime, model, pricing, by: command.by });
+    return this.#effective(role, assigned);
+  }
+
+  #effective(role: RoleDefinition, assigned: AgentAssignment | null): EffectiveAssignment {
+    if (assigned) return { runtime: assigned.runtime, model: assigned.model, pricing: assigned.pricing, assigned };
+    return { runtime: role.runtime, model: role.model, pricing: null, assigned: null };
+  }
+
+  #launcherFor(runtime: AgentRuntime): AgentLauncher | undefined {
+    return this.#options.launchers.find((launcher) => launcher.runtime === runtime);
+  }
+
+  #runtimeList(): string {
+    return this.runtimes().map((runtime) => RUNTIME_NAMES[runtime]).join(', ') || 'none';
+  }
+
+  /**
+   * Cost budgets must be able to count every run (ADR 0028): a runtime that reports no price needs
+   * the assignment's pricing to turn its tokens into money.
+   */
+  async #assertCostCounts(agentId: string, launcher: AgentLauncher, assignment: EffectiveAssignment): Promise<void> {
+    if (launcher.enforcesBudget || assignment.pricing) return;
+    if ((await this.#costBudgets()).length === 0) return;
+    throw new ValidationError(
+      `${agentId} works with ${RUNTIME_NAMES[launcher.runtime]}, which reports tokens but no cost. The policy has cost budgets, so set the model's prices per million tokens on the Agents page first.`,
+    );
   }
 
   get(id: string): Promise<AgentRun> {
@@ -184,7 +275,7 @@ export class AgentRunService {
 
   /** Queues a run of the agent's role on the case and starts it if a slot is free. */
   async start(command: StartRunCommand): Promise<AgentRun> {
-    if (!this.enabled) throw new ValidationError('Agent runs are off: set TRIMTAB_RUNNER=claude-code to let Trimtab start agents');
+    if (!this.enabled) throw new ValidationError('Agent runs are off: set TRIMTAB_RUNNER (e.g. claude-code) to let Trimtab start agents');
     const { halt } = await getSwitches(this.#pool);
     if (halt) throw new PermissionError(`Trimtab is halted (${halt.reason}): no agent runs start until it is resumed`);
     const role = this.#options.roles.get(command.agentId);
@@ -193,10 +284,18 @@ export class AgentRunService {
     if (task === '') throw new ValidationError('A run needs a task');
     if (task.length > MAX_TASK_LENGTH) throw new ValidationError(`A task has at most ${MAX_TASK_LENGTH} characters`);
     const caseOfRun = await getCase(this.#pool, command.caseId);
+    const assignment = this.#effective(role, await getAssignment(this.#pool, role.id));
+    const launcher = this.#launcherFor(assignment.runtime);
+    if (!launcher) {
+      throw new ValidationError(`${role.id} works with ${RUNTIME_NAMES[assignment.runtime]}, which is not set up on this server; it has ${this.#runtimeList()}`);
+    }
+    await this.#assertCostCounts(role.id, launcher, assignment);
     await this.#assertAllowance(role.id);
     const run = await createRun(this.#pool, {
       caseId: caseOfRun.id,
       agentId: role.id,
+      runtime: assignment.runtime,
+      model: assignment.model,
       task,
       workspace: role.workspace ? this.#workspaceFor(role, caseOfRun, command.repo) : null,
       startedBy: command.by,
@@ -257,8 +356,8 @@ export class AgentRunService {
   }
 
   async #pump(): Promise<void> {
-    const { launcher, timeoutMinutes, concurrency } = this.#options;
-    while (launcher && !this.#stopping && this.#active.size < concurrency) {
+    const { timeoutMinutes, concurrency } = this.#options;
+    while (this.enabled && !this.#stopping && this.#active.size < concurrency) {
       // Nothing starts while Trimtab is halted (a halt also cancels what was queued).
       if ((await getSwitches(this.#pool)).halt) return;
       const token = newToken(RUN_TOKEN_PREFIX, this.#tenantId);
@@ -269,7 +368,7 @@ export class AgentRunService {
       const controller = new AbortController();
       this.#active.set(run.id, controller);
       // Starting the next queued run belongs to this one's work, so settled() also waits for it.
-      const execution: Promise<void> = this.#execute(launcher, run, token, controller, timeoutMs)
+      const execution: Promise<void> = this.#execute(run, token, controller, timeoutMs)
         .finally(() => this.#active.delete(run.id))
         .then(() => this.#pump())
         .catch(this.#options.onError)
@@ -278,15 +377,23 @@ export class AgentRunService {
     }
   }
 
-  async #execute(launcher: AgentLauncher, run: AgentRun, token: string, controller: AbortController, timeoutMs: number): Promise<void> {
+  async #execute(run: AgentRun, token: string, controller: AbortController, timeoutMs: number): Promise<void> {
     const timer = setTimeout(() => controller.abort('timeout' satisfies AbortReason), timeoutMs);
     // Absolute: git creates worktrees relative to the working copy, the agent starts relative to the server.
     const workDir = resolve(this.#options.runsDir, run.id);
     let launched: LaunchResult | null = null;
     let failure: string | null = null;
+    let pricing: ModelPricing | null = null;
     try {
       const role = this.#options.roles.get(run.agentId);
       if (!role) throw new Error(`Role ${run.agentId} is no longer defined`);
+      // What it was requested with; runs from before runtimes were recorded ran on Claude Code.
+      const runtime = run.runtime ?? 'claude-code';
+      const launcher = this.#launcherFor(runtime);
+      if (!launcher) throw new Error(`${RUNTIME_NAMES[runtime]} is no longer set up on this server`);
+      // The price of the model it runs with, if the assignment still names that model.
+      const assigned = await getAssignment(this.#pool, run.agentId);
+      pricing = assigned?.runtime === runtime && assigned.model === run.model ? assigned.pricing : null;
       await this.#prepare(run, workDir);
       // Stopped while it was being prepared (a kill switch, a person): the agent never starts.
       if (controller.signal.aborted) throw new Error('Stopped before the agent started');
@@ -295,6 +402,7 @@ export class AgentRunService {
       launched = await launcher.launch({
         runId: run.id,
         role,
+        model: run.model,
         prompt: promptFor(await getCase(this.#pool, run.caseId), run),
         mcpUrl: this.#options.mcpUrl,
         token,
@@ -320,8 +428,10 @@ export class AgentRunService {
         result: launched?.result ?? null,
         error: aborted === 'timeout' ? `No result after ${this.#options.timeoutMinutes} minutes` : (failure ?? launched?.error ?? null),
         sessionId: launched?.sessionId ?? null,
-        costUsd: launched?.costUsd ?? null,
+        costUsd: launched?.costUsd ?? costOf(launched?.inputTokens ?? null, launched?.outputTokens ?? null, pricing),
         turns: launched?.turns ?? null,
+        inputTokens: launched?.inputTokens ?? null,
+        outputTokens: launched?.outputTokens ?? null,
       });
     } catch (error) {
       this.#options.onError(error);

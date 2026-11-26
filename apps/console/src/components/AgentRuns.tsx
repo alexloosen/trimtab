@@ -3,6 +3,7 @@ import { isRunActive } from '@trimtab/core/domain';
 import { useState, type FormEvent } from 'react';
 import { api, type RunnerInfo } from '../api.ts';
 import { useRefresh } from '../lib/refresh.ts';
+import { WorksWith } from './AgentAssignments.tsx';
 import { ActorName, Time } from './values.tsx';
 
 const STATUS_CLASSES: Record<RunStatus, string> = {
@@ -41,6 +42,11 @@ function RunCard({ run, mayDecide }: { run: AgentRun; mayDecide: boolean }) {
       <header className="message-head">
         <span className={`badge status ${STATUS_CLASSES[run.status]}`}>{run.status.replace('_', ' ')}</span>
         <strong>{run.agentId}</strong>
+        {run.runtime && (
+          <span className="muted small">
+            <WorksWith runtime={run.runtime} model={run.model} />
+          </span>
+        )}
         {run.trigger && (
           <span className="muted small">
             rule <code>{run.trigger.rule}</code>
@@ -57,6 +63,7 @@ function RunCard({ run, mayDecide }: { run: AgentRun; mayDecide: boolean }) {
           {took && ` · ${took}`}
           {run.turns !== null && ` · ${run.turns} turns`}
           {run.costUsd !== null && ` · ${run.costUsd.toFixed(2)} USD`}
+          {run.costUsd === null && run.inputTokens !== null && ` · ${(run.inputTokens + (run.outputTokens ?? 0)).toLocaleString('en')} tokens`}
         </span>
       </header>
       <details>
@@ -112,6 +119,11 @@ function StartRunForm({ caseId, runner, onStarted }: { caseId: string; runner: R
           ))}
         </select>
       </label>
+      {role && (
+        <p className="muted small">
+          Works with <WorksWith runtime={role.assignment.runtime} model={role.assignment.model} />
+        </p>
+      )}
       {role?.workspace && <p className="hint">This role writes code in its own worktree of the repository, on the case's branch.</p>}
       <label className="field">
         <span>Task</span>

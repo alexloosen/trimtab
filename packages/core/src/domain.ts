@@ -321,11 +321,50 @@ export function isRunActive(status: RunStatus): boolean {
 }
 
 /** One time Trimtab started an agent on a case (ADR 0010). */
+/** The agent programs Trimtab can start (ADR 0028), each with its maker's models. */
+export const AGENT_RUNTIMES = ['claude-code', 'codex', 'gemini'] as const;
+export type AgentRuntime = (typeof AGENT_RUNTIMES)[number];
+
+/** How people call them. */
+export const RUNTIME_NAMES: Record<AgentRuntime, string> = {
+  'claude-code': 'Claude Code (Anthropic)',
+  codex: 'Codex CLI (OpenAI)',
+  gemini: 'Gemini CLI (Google)',
+};
+
+export function isAgentRuntime(value: string): value is AgentRuntime {
+  return (AGENT_RUNTIMES as readonly string[]).includes(value);
+}
+
+/** What a model costs, for runtimes that report tokens but no price (ADR 0028). */
+export interface ModelPricing {
+  inputUsdPerMTok: number;
+  outputUsdPerMTok: number;
+}
+
+/**
+ * Which runtime and model an agent works with (ADR 0028), as an admin set it in the console. An
+ * agent without one runs as its role file says.
+ */
+export interface AgentAssignment {
+  agentId: string;
+  runtime: AgentRuntime;
+  /** A model name or alias the runtime understands; null for the runtime's default. */
+  model: string | null;
+  pricing: ModelPricing | null;
+  assignedBy: Actor;
+  assignedAt: string;
+}
+
 export interface AgentRun {
   id: string;
   caseId: string;
   /** The agent, which is also its role: `agents/roles/<agentId>.md`. */
   agentId: string;
+  /** What it ran on, fixed when the run was requested (ADR 0028); null for runs from before that was recorded. */
+  runtime: AgentRuntime | null;
+  /** The model asked for; null for the runtime's default. */
+  model: string | null;
   /** What the run was asked to do, in addition to the role's instructions. */
   task: string;
   status: RunStatus;
@@ -339,8 +378,11 @@ export interface AgentRun {
   /** The agent's final answer. */
   result: string | null;
   error: string | null;
+  /** Reported by the runtime, or worked out from tokens and the assignment's pricing (ADR 0028). */
   costUsd: number | null;
   turns: number | null;
+  inputTokens: number | null;
+  outputTokens: number | null;
   createdAt: string;
   startedAt: string | null;
   finishedAt: string | null;

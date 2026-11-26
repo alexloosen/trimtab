@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { parsePipeline, unknownRoles, type Pipeline } from '@trimtab/pipeline';
-import { DEFAULT_TENANT_ID } from '@trimtab/core';
+import { AGENT_RUNTIMES, DEFAULT_TENANT_ID, isAgentRuntime, type AgentRuntime } from '@trimtab/core';
 import { parsePolicy, type Policy } from '@trimtab/policy';
 import type { GithubConnectorSettings, SmtpSettings } from '@trimtab/connectors';
 import type { ImapSettings } from './mail/imap-watcher.ts';
@@ -37,8 +37,16 @@ export interface Config {
   mailFrom: { address: string; name?: string } | null;
   /** IMAP folder for mail.draft (needs inbound mail configured). */
   draftsMailbox: string;
-  /** Starting agents with Claude Code (TRIMTAB_RUNNER=claude-code); null: Trimtab starts no agents. */
-  runner: { command: string; commandArgs: string[]; maxBudgetUsd: number | null; timeoutMinutes: number; concurrency: number } | null;
+  /**
+   * Starting agents (TRIMTAB_RUNNER): the runtimes this server has, each with its command (ADR 0028);
+   * null: Trimtab starts no agents.
+   */
+  runner: {
+    runtimes: Partial<Record<AgentRuntime, { command: string; commandArgs: string[] }>>;
+    maxBudgetUsd: number | null;
+    timeoutMinutes: number;
+    concurrency: number;
+  } | null;
   /** The pipeline that starts runs when things happen on cases; null if TRIMTAB_PIPELINE=off. Needs the runner. */
   pipelineFile: string | null;
   /** Role definitions, `<rolesDir>/<agent>.md`. */
@@ -65,14 +73,32 @@ function pipelineFileFrom(env: NodeJS.ProcessEnv): string | null {
   return env.TRIMTAB_PIPELINE_FILE ?? `${REPO_ROOT}pipelines/customer-request.yaml`;
 }
 
+/** The variables naming each runtime's program, and the program by default. */
+const RUNTIME_COMMANDS: Record<AgentRuntime, { variable: string; command: string }> = {
+  'claude-code': { variable: 'TRIMTAB_CLAUDE_COMMAND', command: 'claude' },
+  codex: { variable: 'TRIMTAB_CODEX_COMMAND', command: 'codex' },
+  gemini: { variable: 'TRIMTAB_GEMINI_COMMAND', command: 'gemini' },
+};
+
 function runnerFrom(env: NodeJS.ProcessEnv): Config['runner'] {
-  const runner = env.TRIMTAB_RUNNER ?? 'off';
-  if (runner === 'off') return null;
-  if (runner !== 'claude-code') throw new Error(`TRIMTAB_RUNNER must be "off" or "claude-code", got "${runner}"`);
+  const setting = env.TRIMTAB_RUNNER ?? 'off';
+  if (setting === 'off') return null;
+  const names = setting.split(',').map((name) => name.trim()).filter(Boolean);
+  const unknown = names.filter((name) => !isAgentRuntime(name));
+  if (names.length === 0 || unknown.length > 0) {
+    throw new Error(`TRIMTAB_RUNNER must be "off" or a comma-separated list of ${AGENT_RUNTIMES.join(', ')}, got "${setting}"`);
+  }
+  const runtimes: NonNullable<Config['runner']>['runtimes'] = {};
+  for (const name of names.filter(isAgentRuntime)) {
+    const { variable, command } = RUNTIME_COMMANDS[name];
+    runtimes[name] = {
+      command: env[variable] ?? command,
+      // Arguments before the program's own, e.g. a script when the command is node (the drill's scripted agent).
+      commandArgs: (env[`${variable}_ARGS`] ?? '').split(' ').filter(Boolean),
+    };
+  }
   return {
-    command: env.TRIMTAB_CLAUDE_COMMAND ?? 'claude',
-    // Arguments before Claude Code's own, e.g. a script when the command is node (the drill's scripted agent).
-    commandArgs: (env.TRIMTAB_CLAUDE_COMMAND_ARGS ?? '').split(' ').filter(Boolean),
+    runtimes,
     maxBudgetUsd: env.TRIMTAB_RUN_MAX_USD === 'none' ? null : positiveNumber('TRIMTAB_RUN_MAX_USD', env.TRIMTAB_RUN_MAX_USD, 5),
     timeoutMinutes: positiveNumber('TRIMTAB_RUN_TIMEOUT_MINUTES', env.TRIMTAB_RUN_TIMEOUT_MINUTES, 30),
     concurrency: Math.floor(positiveNumber('TRIMTAB_RUN_CONCURRENCY', env.TRIMTAB_RUN_CONCURRENCY, 2)),

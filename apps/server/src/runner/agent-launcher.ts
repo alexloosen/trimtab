@@ -1,9 +1,12 @@
+import type { AgentRuntime } from '@trimtab/core';
 import type { RoleDefinition } from './roles.ts';
 
 /** Everything a launcher needs to run an agent once (ADR 0010). */
 export interface LaunchSpec {
   runId: string;
   role: RoleDefinition;
+  /** The model the run was requested with (ADR 0028); null for the runtime's default. */
+  model: string | null;
   /** The run's task, framed with the case: sent as the first user message. */
   prompt: string;
   /** Trimtab's MCP endpoint. */
@@ -27,14 +30,28 @@ export interface LaunchResult {
   result: string | null;
   error: string | null;
   sessionId: string | null;
+  /** Null where the runtime reports no price (ADR 0028); Trimtab then works it out from tokens. */
   costUsd: number | null;
   turns: number | null;
+  inputTokens: number | null;
+  outputTokens: number | null;
 }
 
 /**
- * Starts an agent process and waits for it (a strategy: Claude Code today, the Agent SDK or another
- * agent later). Must return, or reject, once the signal aborts.
+ * Starts an agent process and waits for it (a strategy per runtime: Claude Code, Codex CLI, Gemini
+ * CLI; ADR 0028). Must return, or reject, once the signal aborts.
  */
 export interface AgentLauncher {
+  readonly runtime: AgentRuntime;
+  /**
+   * Whether the runtime stops a run itself at `maxBudgetUsd` and reports what it cost. Where it
+   * doesn't, cost budgets are checked between runs only, from tokens and the assignment's pricing.
+   */
+  readonly enforcesBudget: boolean;
   launch(spec: LaunchSpec): Promise<LaunchResult>;
+}
+
+/** The result of a run that ended before it could report anything. */
+export function failedLaunch(error: string): LaunchResult {
+  return { ok: false, result: null, error, sessionId: null, costUsd: null, turns: null, inputTokens: null, outputTokens: null };
 }

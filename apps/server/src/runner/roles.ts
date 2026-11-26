@@ -1,6 +1,6 @@
 import { readdir, readFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
-import { isActorId, ValidationError } from '@trimtab/core';
+import { AGENT_RUNTIMES, isActorId, isAgentRuntime, ValidationError, type AgentRuntime } from '@trimtab/core';
 import { parse } from 'yaml';
 
 /**
@@ -11,20 +11,25 @@ import { parse } from 'yaml';
 export interface RoleDefinition {
   id: string;
   description: string;
-  /** Appended to Claude Code's system prompt. */
+  /** Appended to Claude Code's system prompt; other runtimes get it ahead of the task. */
   instructions: string;
-  /** Built-in Claude Code tools the role has, e.g. `Read`, `Edit`, `Bash`. None by default. */
+  /**
+   * Tools the role has, in Claude Code's names, e.g. `Read`, `Edit`, `Bash`. None by default. Other
+   * runtimes map them to their own (ADR 0028).
+   */
   tools: string[];
   /** Permission rules for those tools, e.g. `Edit` or `Bash(git commit:*)`; everything else is denied. */
   allow: string[];
   /** Whether the role works in its own worktree of a repository (roles that write code). */
   workspace: boolean;
-  /** A Claude model alias or name; Claude Code's default if absent. */
+  /** What it runs on unless an admin assigned it another (ADR 0028); Claude Code if absent. */
+  runtime: AgentRuntime;
+  /** A model name or alias for that runtime; the runtime's default if absent. */
   model: string | null;
 }
 
 const FRONT_MATTER = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/;
-const KNOWN_KEYS = new Set(['description', 'tools', 'allow', 'workspace', 'model']);
+const KNOWN_KEYS = new Set(['description', 'tools', 'allow', 'workspace', 'runtime', 'model']);
 
 function stringList(value: unknown, key: string, id: string): string[] {
   if (value === undefined) return [];
@@ -48,6 +53,9 @@ export function parseRole(id: string, text: string): RoleDefinition {
     throw new ValidationError(`Role ${id}: workspace must be true or false`);
   }
   if (fields.model !== undefined && typeof fields.model !== 'string') throw new ValidationError(`Role ${id}: model must be a string`);
+  if (fields.runtime !== undefined && (typeof fields.runtime !== 'string' || !isAgentRuntime(fields.runtime))) {
+    throw new ValidationError(`Role ${id}: runtime must be one of ${AGENT_RUNTIMES.join(', ')}`);
+  }
   const instructions = (match[2] ?? '').trim();
   if (instructions === '') throw new ValidationError(`Role ${id}: instructions are missing after the front matter`);
   return {
@@ -57,6 +65,7 @@ export function parseRole(id: string, text: string): RoleDefinition {
     tools: stringList(fields.tools, 'tools', id),
     allow: stringList(fields.allow, 'allow', id),
     workspace: fields.workspace === true,
+    runtime: typeof fields.runtime === 'string' && isAgentRuntime(fields.runtime) ? fields.runtime : 'claude-code',
     model: typeof fields.model === 'string' ? fields.model : null,
   };
 }

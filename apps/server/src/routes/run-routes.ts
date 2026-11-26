@@ -1,4 +1,4 @@
-import { actorOf, AGENT_ID_PATTERN_SOURCE } from '@trimtab/core';
+import { actorOf, AGENT_ID_PATTERN_SOURCE, AGENT_RUNTIMES, RUNTIME_NAMES, type AgentRuntime, type ModelPricing } from '@trimtab/core';
 import type { FastifyPluginAsync } from 'fastify';
 import { humanOf, requireRole, servicesOf } from './auth.ts';
 import { ID_PARAMS, type IdParams } from './schemas.ts';
@@ -20,16 +20,71 @@ const START_RUN_BODY = {
   },
 } as const;
 
-/** Agent runs (ADR 0010): approvers start and cancel them; everyone logged in sees them. */
+interface AssignBody {
+  runtime: AgentRuntime;
+  model: string | null;
+  pricing: ModelPricing | null;
+}
+
+const USD_PER_MTOK = { type: 'number', minimum: 0, maximum: 1_000_000 } as const;
+
+const ASSIGN_BODY = {
+  type: 'object',
+  required: ['runtime', 'model', 'pricing'],
+  additionalProperties: false,
+  properties: {
+    runtime: { enum: AGENT_RUNTIMES },
+    model: { type: ['string', 'null'], maxLength: 100 },
+    pricing: {
+      anyOf: [
+        { type: 'null' },
+        {
+          type: 'object',
+          required: ['inputUsdPerMTok', 'outputUsdPerMTok'],
+          additionalProperties: false,
+          properties: { inputUsdPerMTok: USD_PER_MTOK, outputUsdPerMTok: USD_PER_MTOK },
+        },
+      ],
+    },
+  },
+} as const;
+
+/**
+ * Agent runs (ADR 0010): approvers start and cancel them; everyone logged in sees them. Admins set
+ * which runtime and model each agent works with (ADR 0028).
+ */
 export const runRoutes: FastifyPluginAsync = async (api) => {
   const read = { onRequest: requireRole('auditor') };
   const approver = { onRequest: requireRole('approver') };
 
   // The roles without their instructions: those are in the repository.
-  api.get('/runner', read, async (request) => ({
-    enabled: servicesOf(request).runs.enabled,
-    roles: servicesOf(request).runs.roles().map(({ id, description, workspace, tools, allow, model }) => ({ id, description, workspace, tools, allow, model })),
-  }));
+  api.get('/runner', read, async (request) => {
+    const { runs } = servicesOf(request);
+    const available = new Set(runs.runtimes());
+    return {
+      enabled: runs.enabled,
+      runtimes: AGENT_RUNTIMES.map((id) => ({ id, name: RUNTIME_NAMES[id], available: available.has(id) })),
+      roles: (await runs.assignments()).map(({ role: { id, description, workspace, tools, allow, runtime, model }, assignment }) => ({
+        id,
+        description,
+        workspace,
+        tools,
+        allow,
+        // What the role file says, and what it works with now.
+        defaults: { runtime, model },
+        assignment,
+      })),
+    };
+  });
+
+  api.put<{ Params: { id: string }; Body: AssignBody }>(
+    '/agents/:id/assignment',
+    {
+      onRequest: requireRole('admin'),
+      schema: { params: { type: 'object', required: ['id'], properties: { id: { type: 'string', pattern: AGENT_ID_PATTERN_SOURCE } } }, body: ASSIGN_BODY },
+    },
+    async (request) => servicesOf(request).runs.assign({ ...request.body, agentId: request.params.id, by: actorOf(humanOf(request).user) }),
+  );
 
   api.get<{ Params: IdParams }>('/cases/:id/runs', { ...read, schema: { params: ID_PARAMS } }, async (request) =>
     servicesOf(request).runs.ofCase(request.params.id),

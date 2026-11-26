@@ -2,7 +2,9 @@ import type {
   Action,
   ActionStatus,
   Agent,
+  AgentAssignment,
   AgentRun,
+  AgentRuntime,
   AuditAnchor,
   AuditEntry,
   Case,
@@ -13,6 +15,7 @@ import type {
   ChainStatus,
   JsonObject,
   Message,
+  ModelPricing,
   PolicyVersion,
   PolicyVersionWithSource,
   PostmortemText,
@@ -78,7 +81,7 @@ export function setUnauthorizedHandler(handler: () => void): void {
   onUnauthorized = handler;
 }
 
-async function request<T>(method: 'GET' | 'POST' | 'PATCH', path: string, body?: unknown): Promise<T> {
+async function request<T>(method: 'GET' | 'POST' | 'PATCH' | 'PUT', path: string, body?: unknown): Promise<T> {
   const response = await fetch(`/api${path}`, {
     method,
     // The server requires this header on state-changing requests from browsers (CSRF protection).
@@ -119,9 +122,27 @@ async function reportFile(from: string, to: string, format: 'html' | 'pdf'): Pro
   return { blob: await response.blob(), sha256: response.headers.get('x-report-sha256') ?? '' };
 }
 
+/** What an agent works with (ADR 0028): an admin's assignment, or its role file's runtime and model. */
+export interface EffectiveAssignment {
+  runtime: AgentRuntime;
+  model: string | null;
+  pricing: ModelPricing | null;
+  /** Null where the role file decides. */
+  assigned: AgentAssignment | null;
+}
+
 export interface RunnerInfo {
   enabled: boolean;
-  roles: { id: string; description: string; workspace: boolean; tools: string[]; allow: string[]; model: string | null }[];
+  runtimes: { id: AgentRuntime; name: string; available: boolean }[];
+  roles: {
+    id: string;
+    description: string;
+    workspace: boolean;
+    tools: string[];
+    allow: string[];
+    defaults: { runtime: AgentRuntime; model: string | null };
+    assignment: EffectiveAssignment;
+  }[];
 }
 
 /** An action type, and whether and how Trimtab can undo it once it is carried out (ADRs 0017, 0027). */
@@ -194,6 +215,8 @@ export const api = {
   startRun: (caseId: string, run: { agentId: string; task: string }) => request<AgentRun>('POST', `/cases/${caseId}/runs`, run),
   cancelRun: (id: string) => request<AgentRun>('POST', `/runs/${id}/cancel`),
   runner: () => request<RunnerInfo>('GET', '/runner'),
+  assignAgent: (agentId: string, assignment: { runtime: AgentRuntime; model: string | null; pricing: ModelPricing | null }) =>
+    request<EffectiveAssignment>('PUT', `/agents/${agentId}/assignment`, assignment),
   casePipeline: (id: string) => request<CasePipeline>('GET', `/cases/${id}/pipeline`),
   pauseCasePipeline: (caseId: string) => request<CasePipeline>('POST', `/cases/${caseId}/pipeline/pause`),
   resumeCasePipeline: (caseId: string) => request<CasePipeline>('POST', `/cases/${caseId}/pipeline/resume`),

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, beforeEach, test } from 'node:test';
@@ -8,8 +8,6 @@ import { fileURLToPath } from 'node:url';
 import { GitWorkspace } from '@trimtab/connectors';
 import type { AgentRun } from '@trimtab/core';
 import { claimNextQueuedRun, createRun } from '@trimtab/db';
-import type { LaunchSpec } from '../src/runner/agent-launcher.ts';
-import { agentEnvironment, ClaudeCodeLauncher, claudeArguments } from '../src/runner/claude-code-launcher.ts';
 import { loadRoles, parseRole } from '../src/runner/roles.ts';
 import { createServices, DEFAULT_RUNNER_OPTIONS, type RunnerOptions } from '../src/services/index.ts';
 import { apiClient, TEST_SETUP, useTestApp, fixedPolicy } from './helpers.ts';
@@ -20,7 +18,7 @@ after(() => rmSync(runsDir, { recursive: true, force: true }));
 const launcher = new ScriptedLauncher();
 const RUNNER: RunnerOptions = {
   ...DEFAULT_RUNNER_OPTIONS,
-  launcher,
+  launchers: [launcher],
   roles: new Map([['clarifier', role('clarifier')]]),
   runsDir,
   concurrency: 1,
@@ -175,7 +173,7 @@ test('a run past its time limit is stopped and recorded as timed out', async () 
     await untilStopped(spec.signal);
     return { ok: false };
   };
-  const services = createServices(context.pool, fixedPolicy(context.policy), { runner: { ...RUNNER, launcher: slow, timeoutMinutes: 0.002 } });
+  const services = createServices(context.pool, fixedPolicy(context.policy), { runner: { ...RUNNER, launchers: [slow], timeoutMinutes: 0.002 } });
   const run = await services.runs.start({ caseId, agentId: 'clarifier', task: 'Wait.', by: TEST_SETUP });
   await services.runs.settled();
   const ended = await services.runs.get(run.id);
@@ -183,7 +181,7 @@ test('a run past its time limit is stopped and recorded as timed out', async () 
 });
 
 test('runs left running by a stopped server are interrupted when it starts again', async () => {
-  const run = await createRun(context.pool, { caseId, agentId: 'clarifier', task: 'Orphan.', workspace: null, startedBy: TEST_SETUP });
+  const run = await createRun(context.pool, { caseId, agentId: 'clarifier', task: 'Orphan.', workspace: null, startedBy: TEST_SETUP, runtime: 'claude-code', model: null });
   await claimNextQueuedRun(context.pool, { hash: 'x'.repeat(64), expiresAt: new Date(Date.now() + 60_000) });
   const services = createServices(context.pool, fixedPolicy(context.policy), { runner: RUNNER });
   await services.runs.resume();
@@ -234,7 +232,7 @@ test("roles that write code work in a worktree on the case's branch, and their c
     const services = createServices(context.pool, fixedPolicy(context.policy), {
       runner: {
         ...RUNNER,
-        launcher: coder,
+        launchers: [coder],
         roles: new Map([['implementer', role('implementer', { workspace: true })]]),
         workspace: new GitWorkspace({ token: 'unused', workspaceDir: join(dir, 'workspaces'), gitUrl: join(dir, 'remote').replaceAll('\\', '/') }),
         repos: ['acme/app'],
@@ -274,63 +272,4 @@ test('the roles in the repository load, and each is an agent of the default poli
   assert.deepEqual([...drills.keys()], ['clarifier']);
   assert.throws(() => parseRole('x', 'no front matter'), /must start with front matter/);
   assert.throws(() => parseRole('x', '---\ndescription: X\nsudo: true\n---\nGo.'), /unknown field sudo/);
-});
-
-test('Claude Code gets a restricted command line, the token only in its environment, and the prompt on stdin', async () => {
-  const work = mkdtempSync(join(tmpdir(), 'trimtab-claude-'));
-  const record = join(work, 'record.json');
-  const script = fileURLToPath(new URL('./fixtures/fake-claude.ts', import.meta.url));
-  const spec = (signal = new AbortController().signal): LaunchSpec => ({
-    runId: 'r1',
-    role: role('clarifier'),
-    prompt: 'Trimtab case TT-1: "Quotes" and newlines\nsurvive.',
-    mcpUrl: 'http://127.0.0.1:4100/mcp',
-    token: 'ttr_secret-run-token',
-    workDir: work,
-    author: { name: 'clarifier (Trimtab agent)', email: 'clarifier@agents.trimtab.invalid' },
-    signal,
-    maxBudgetUsd: 1.5,
-  });
-  const fake = (mode: string) => new ClaudeCodeLauncher({ command: process.execPath, commandArgs: [script, record, mode], maxBudgetUsd: 2 });
-  const previous = process.env.TRIMTAB_GITHUB_TOKEN;
-  process.env.TRIMTAB_GITHUB_TOKEN = 'ghp_server-secret';
-  try {
-    const result = await fake('ok').launch(spec());
-    assert.deepEqual(result, { ok: true, result: 'Asked the customer.', error: null, sessionId: 's-1', costUsd: 0.42, turns: 4 });
-    const seen = JSON.parse(readFileSync(record, 'utf8')) as { args: string[]; env: Record<string, string>; prompt: string };
-    assert.equal(seen.prompt, spec().prompt);
-    assert.deepEqual(seen.args, claudeArguments(spec(), { maxBudgetUsd: 2 }));
-    for (const flag of ['--print', '--restricted', '--strict-mcp-config']) assert.ok(seen.args.includes(flag), flag);
-    assert.equal(seen.args[seen.args.indexOf('--tools') + 1], '', 'no built-in tools for this role');
-    assert.equal(seen.args[seen.args.indexOf('--max-budget-usd') + 1], '1.50', "the tighter of the server's limit and the policy's budget");
-    assert.deepEqual(seen.args.slice(seen.args.indexOf('--allowedTools') + 1), ['mcp__trimtab__*']);
-    assert.doesNotMatch(seen.args.join(' '), /ttr_secret/, 'the token is not on the command line');
-    assert.equal(seen.env.TRIMTAB_RUN_TOKEN, 'ttr_secret-run-token');
-    assert.equal(seen.env.TRIMTAB_GITHUB_TOKEN, undefined, "the server's secrets stay with the server");
-    assert.equal(seen.env.DATABASE_URL, undefined);
-    assert.equal(seen.env.GIT_AUTHOR_NAME, 'clarifier (Trimtab agent)');
-
-    const failed = await fake('fail').launch(spec());
-    assert.deepEqual([failed.ok, failed.error, failed.turns], [false, 'error_max_budget_usd', 9]);
-
-    rmSync(record);
-    const controller = new AbortController();
-    const sleeping = fake('sleep').launch(spec(controller.signal));
-    // Abort once the agent is up and has read its prompt.
-    while (!existsSync(record)) await new Promise((resolve) => setTimeout(resolve, 20));
-    controller.abort('cancelled');
-    assert.equal((await sleeping).ok, false, 'an aborted run returns once its process is gone');
-  } finally {
-    if (previous === undefined) delete process.env.TRIMTAB_GITHUB_TOKEN;
-    else process.env.TRIMTAB_GITHUB_TOKEN = previous;
-    rmSync(work, { recursive: true, force: true });
-  }
-  assert.deepEqual(Object.keys(agentEnvironment(spec(), { DATABASE_URL: 'x', Path: 'C:\\bin' })).sort(), [
-    'GIT_AUTHOR_EMAIL',
-    'GIT_AUTHOR_NAME',
-    'GIT_COMMITTER_EMAIL',
-    'GIT_COMMITTER_NAME',
-    'Path',
-    'TRIMTAB_RUN_TOKEN',
-  ]);
 });

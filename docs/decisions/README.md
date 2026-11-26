@@ -13,7 +13,7 @@ One short record per decision a newcomer would otherwise question. Records are n
 | [0007](0007-capabilities-and-budgets.md) | Capabilities and budgets in the policy | Accepted, budgets superseded in part by 0016 |
 | [0008](0008-audit-anchoring.md) | Anchor the audit log outside its database | Accepted |
 | [0009](0009-inbound-mail-and-conversations.md) | Inbound mail opens and continues cases | Accepted |
-| [0010](0010-agent-runner-and-run-tokens.md) | Trimtab starts agents itself, each run with its own token | Accepted |
+| [0010](0010-agent-runner-and-run-tokens.md) | Trimtab starts agents itself, each run with its own token | Accepted, extended by 0028 |
 | [0011](0011-human-decisions-outside-the-console.md) | Editing before approving, and approving by email reply | Accepted |
 | [0012](0012-pipelines-as-event-rules.md) | Pipelines as event rules that start agent runs | Accepted |
 | [0013](0013-github-connector-and-pull-request-tracking.md) | GitHub connector and pull request tracking | Accepted |
@@ -31,6 +31,7 @@ One short record per decision a newcomer would otherwise question. Records are n
 | [0025](0025-evidence-reports.md) | Evidence reports, as HTML and PDF | Accepted |
 | [0026](0026-cases-for-things-in-other-systems.md) | Cases for things in other systems | Accepted |
 | [0027](0027-undo-every-step-and-link-its-commits.md) | Every step can be undone, and links the commits it made | Accepted, extends 0017 |
+| [0028](0028-runtimes-and-models-per-role.md) | Agents on Claude Code, Codex CLI or Gemini CLI, chosen per role | Accepted, extends 0010 |
 
 ## Template
 

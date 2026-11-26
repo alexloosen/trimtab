@@ -25,7 +25,7 @@ function engine(pipeline: Pipeline = SHIPPED): Services {
   return createServices(context.pool, fixedPolicy(context.policy), {
     runner: {
       ...DEFAULT_RUNNER_OPTIONS,
-      launcher,
+      launchers: [launcher],
       roles: new Map(['intake', 'clarifier', 'planner'].map((id) => [id, testRole(id)])),
       runsDir,
       onError: (error) => assert.fail(String(error)),

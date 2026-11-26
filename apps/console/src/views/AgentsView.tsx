@@ -1,6 +1,7 @@
 import type { Agent } from '@trimtab/core';
 import { useState, type FormEvent } from 'react';
 import { api } from '../api.ts';
+import { AgentAssignments } from '../components/AgentAssignments.tsx';
 import { AgentStatusBadge } from '../components/badges.tsx';
 import { Empty, ErrorNote, PageHeader } from '../components/page.tsx';
 import { SecretNotice } from '../components/SecretNotice.tsx';
@@ -121,6 +122,7 @@ export function AgentsView() {
   const mayPause = can(user, 'approver');
   const { version, bump } = useRefresh();
   const agents = useResource(`agents:${version}`, api.agents, 10000);
+  const runner = useResource(`runner:${version}`, api.runner);
   const [secret, setSecret] = useState<Secret | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -187,6 +189,17 @@ export function AgentsView() {
             </tbody>
           </table>
         </div>
+      )}
+      {runner.data && runner.data.roles.length > 0 && (
+        <section className="section">
+          <h2>Who works on what</h2>
+          <p className="muted small">
+            Each role is a task of the pipeline. Trimtab starts it with the runtime and model chosen here: Claude Code, OpenAI's Codex CLI or
+            Google's Gemini CLI. Whatever runs it, it acts only through Trimtab, under the same policy.
+            {isAdmin ? ' Changes are recorded in the audit log and apply to the next run.' : ' Admins change this.'}
+          </p>
+          <AgentAssignments runner={runner.data} mayAssign={isAdmin} />
+        </section>
       )}
       {isAdmin && (
         <section className="section">

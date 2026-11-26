@@ -1,5 +1,5 @@
 import type { Action, AuditEntry, JsonObject } from '@trimtab/core';
-import { commitsIn } from '@trimtab/core/domain';
+import { commitsIn, isAgentRuntime, RUNTIME_NAMES } from '@trimtab/core/domain';
 import { Commits } from './Commits.tsx';
 import { ActorName, Hash, Time } from './values.tsx';
 
@@ -12,6 +12,13 @@ function commitsOf(entry: AuditEntry) {
 
 function pullRequest(entry: AuditEntry): string {
   return `${String(entry.payload.repo)}#${String(entry.payload.number)}`;
+}
+
+/** " with Codex CLI (OpenAI), gpt-5-codex", from an entry that records what a run works with (ADR 0028). */
+function worksWith(entry: AuditEntry): string {
+  const { runtime, model } = entry.payload;
+  if (typeof runtime !== 'string' || !isAgentRuntime(runtime)) return '';
+  return ` with ${RUNTIME_NAMES[runtime]}${typeof model === 'string' ? `, ${model}` : ''}`;
 }
 
 function viaEmail(entry: AuditEntry): string {
@@ -54,7 +61,7 @@ export function describeEntry(entry: AuditEntry, actions: Map<string, Action>): 
       return `could not execute ${type}: ${String(entry.payload.error)}`;
     case 'agent.run_requested': {
       const trigger = entry.payload.trigger as { rule?: unknown } | null | undefined;
-      return `asked agent ${String(entry.payload.agentId)} to work on the case${trigger ? ` (rule ${String(trigger.rule)})` : ''}`;
+      return `asked agent ${String(entry.payload.agentId)} to work on the case${worksWith(entry)}${trigger ? ` (rule ${String(trigger.rule)})` : ''}`;
     }
     case 'pipeline.paused':
       return 'paused the case’s pipeline';
@@ -78,6 +85,8 @@ export function describeEntry(entry: AuditEntry, actions: Map<string, Action>): 
       return `saw ${pullRequest(entry)} closed without merging`;
     case 'agent.registered':
       return `registered agent ${entry.subject.id}`;
+    case 'agent.assigned':
+      return `set agent ${entry.subject.id} to work${worksWith(entry)}`;
     case 'agent.paused':
       return `paused agent ${entry.subject.id}`;
     case 'agent.resumed':

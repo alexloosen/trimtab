@@ -9,6 +9,7 @@ export * from './message-store.ts';
 export * from './approval-store.ts';
 export * from './pull-request-store.ts';
 export * from './run-store.ts';
+export * from './assignment-store.ts';
 export * from './pipeline-store.ts';
 export * from './admin.ts';
 export * from './switch-store.ts';

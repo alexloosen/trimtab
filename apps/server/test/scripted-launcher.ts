@@ -1,21 +1,30 @@
+import type { AgentRuntime } from '@trimtab/core';
 import type { AgentLauncher, LaunchResult, LaunchSpec } from '../src/runner/agent-launcher.ts';
 import type { RoleDefinition } from '../src/runner/roles.ts';
 
 /** A launcher whose agent is a function: it gets the spec, acts with the token, and returns the outcome. */
 export class ScriptedLauncher implements AgentLauncher {
+  readonly runtime: AgentRuntime;
+  readonly enforcesBudget: boolean;
   readonly launches: LaunchSpec[] = [];
   script: (spec: LaunchSpec) => Promise<Partial<LaunchResult>> = async () => ({ result: 'Done.' });
+
+  /** Claude Code by default, which reports its cost; others report tokens only (ADR 0028). */
+  constructor(runtime: AgentRuntime = 'claude-code', enforcesBudget = runtime === 'claude-code') {
+    this.runtime = runtime;
+    this.enforcesBudget = enforcesBudget;
+  }
 
   async launch(spec: LaunchSpec): Promise<LaunchResult> {
     this.launches.push(spec);
     const outcome = await this.script(spec);
-    return { ok: true, result: null, error: null, sessionId: null, costUsd: null, turns: null, ...outcome };
+    return { ok: true, result: null, error: null, sessionId: null, costUsd: null, turns: null, inputTokens: null, outputTokens: null, ...outcome };
   }
 }
 
 /** A role without tools, for tests. */
 export function testRole(id: string, extra: Partial<RoleDefinition> = {}): RoleDefinition {
-  return { id, description: `Test role ${id}`, instructions: `You are ${id}.`, tools: [], allow: [], workspace: false, model: null, ...extra };
+  return { id, description: `Test role ${id}`, instructions: `You are ${id}.`, tools: [], allow: [], workspace: false, runtime: 'claude-code', model: null, ...extra };
 }
 
 /** Lets a test hold a scripted agent in the middle of its run. */

@@ -17,7 +17,7 @@ The name comes from the trim tab, the small flap on a rudder that keeps a large 
 
 | Concept | Meaning |
 |---|---|
-| **Agent** | A role with an identity, e.g. `intake`, `planner`, `implementer`. It has a model, tools, permissions and a budget. |
+| **Agent** | A role with an identity, e.g. `intake`, `planner`, `implementer`. It has a runtime and model (Claude, a ChatGPT model through Codex CLI, or Gemini), tools, permissions and a budget. |
 | **Capability** | An allowed action type, scoped to resources, e.g. `mail.send` only to the sender of an open case, or `git.push` only to `agent/*`. |
 | **Budget** | Limits per agent or pipeline: tokens/cost, actions per hour, external messages per day, concurrent runs. |
 | **Action** | Every external effect is an action with type, target, payload, reason, trigger and **compensation**. The compensation undoes the action where that is possible. |

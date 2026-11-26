@@ -39,7 +39,7 @@ beforeEach(async () => {
   services = createServices(context.pool, fixedPolicy(context.policy), {
     runner: {
       ...DEFAULT_RUNNER_OPTIONS,
-      launcher,
+      launchers: [launcher],
       roles: new Map(['intake', 'clarifier'].map((id) => [id, testRole(id)])),
       runsDir,
       onError: (error) => assert.fail(String(error)),

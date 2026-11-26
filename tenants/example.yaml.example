@@ -20,7 +20,7 @@ TRIMTAB_MAIL_FROM: Acme Support <support@acme.example>
 # TRIMTAB_GITHUB_REPOS: acme/app
 
 # Agents Trimtab starts for it, and the pipeline that decides which.
-# TRIMTAB_RUNNER: claude-code
+# TRIMTAB_RUNNER: claude-code,codex
 # TRIMTAB_RUN_MAX_USD: 3
 # TRIMTAB_PIPELINE: on
 # TRIMTAB_PIPELINE_FILE: pipelines/customer-request.yaml
