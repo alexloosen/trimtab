@@ -156,3 +156,27 @@ test('whoever changed a critical action before the decision cannot approve it ei
   assert.equal((await api.inject({ method: 'POST', url: `/api/actions/${deploy.id}/approve`, payload: {} }, 'approver')).statusCode, 403);
   assert.equal((await api.inject({ method: 'POST', url: `/api/actions/${deploy.id}/approve`, payload: {} }, 'admin')).statusCode, 200);
 });
+
+test('undoing a policy change activates the version it replaced again, as T3 with four eyes', async () => {
+  const before = await services.policyVersions.active();
+  const change = await propose();
+  await decide(change, 'approver');
+  await services.execution.drain();
+  const changed = await services.policyVersions.active();
+  assert.notEqual(changed?.version, before?.version);
+
+  const undo = await inject('POST', `/api/actions/${change.id}/undo`, 'admin', { reason: 'The old wording was clearer.' });
+  assert.equal(undo.statusCode, 201, undo.body);
+  const proposed = undo.json<Action>();
+  assert.deepEqual([proposed.type, proposed.riskTier, proposed.status], ['policy.change.undo', 'T3', 'queued']);
+  assert.equal((await decide(proposed, 'admin')).statusCode, 403, 'whoever asked for it cannot approve it');
+  assert.equal((await decide(proposed, 'approver')).statusCode, 200);
+  await services.execution.drain();
+
+  const undone = await services.actions.get(proposed.id);
+  assert.equal(undone.status, 'executed', JSON.stringify(undone.execution));
+  const active = await services.policyVersions.active();
+  assert.equal(active?.version, before?.version, 'the policy is the one before the change');
+  assert.equal(active?.seq, (changed?.seq ?? 0) + 1, 'as a new version: the history keeps both');
+  assert.equal(active?.reason, `Undoes policy version ${changed?.seq}: The old wording was clearer.`);
+});

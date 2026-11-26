@@ -1,7 +1,7 @@
-import type { Action } from '@trimtab/core';
+import type { Action, CommitRef, JsonObject } from '@trimtab/core';
 import { actionType } from './action-types.ts';
-import type { ActionTypeSpec, Connector, ConnectorResult, ExecutionContext } from './connector.ts';
-import { GitWorkspace } from './git-workspace.ts';
+import type { ActionTypeSpec, Connector, ConnectorResult, ExecutionContext, UndoMethod } from './connector.ts';
+import { GitWorkspace, type CommitInfo } from './git-workspace.ts';
 import { GithubApi } from './github-api.ts';
 
 export interface GithubConnectorSettings {
@@ -22,6 +22,11 @@ export function actionMarker(actionId: string): string {
   return `<!-- trimtab-action:${actionId} -->`;
 }
 
+/** Ends the message of a commit that reverts a merge, so a retry finds it instead of reverting twice. */
+export function revertMarker(actionId: string): string {
+  return `Trimtab-Reverts-Action: ${actionId}`;
+}
+
 /** Finds the marker; its first group is the action's id. */
 export const ACTION_MARKER = /<!-- trimtab-action:([0-9a-f-]{36}) -->/;
 
@@ -34,8 +39,13 @@ const REPO_NAME = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 export class GithubConnector implements Connector {
   readonly id = 'github';
   readonly actionTypes: readonly ActionTypeSpec[] = ['git.push', 'pr.open', 'pr.comment', 'pr.merge'].map(actionType);
-  /** A merge is undone by a revert commit, which is new work for a person, not a compensation. */
-  readonly undoableTypes = ['git.push', 'pr.open', 'pr.comment'] as const;
+  readonly undo: readonly UndoMethod[] = [
+    { type: 'git.push', how: 'Puts the branch back where it was, or deletes it if the push created it', restores: true },
+    { type: 'pr.open', how: 'Closes the pull request', restores: true },
+    { type: 'pr.comment', how: 'Deletes the comment', restores: true },
+    // The merge stays in the history, and whoever pulled or deployed in between saw it: a counter-action.
+    { type: 'pr.merge', how: 'Pushes a commit to the base branch that reverts the merge', restores: false },
+  ];
   readonly #settings: GithubConnectorSettings;
   readonly #api: GithubApi;
   readonly #workspace: GitWorkspace;
@@ -46,7 +56,7 @@ export class GithubConnector implements Connector {
     this.#workspace = new GitWorkspace(settings);
   }
 
-  async compensate(original: Action): Promise<ConnectorResult> {
+  async compensate(original: Action, _context: ExecutionContext, undo: Action): Promise<ConnectorResult> {
     const repo = this.#allowedRepo(String(original.target.repo));
     const result = original.execution?.result ?? {};
     switch (original.type) {
@@ -58,6 +68,8 @@ export class GithubConnector implements Connector {
         const what = previous ? `back to ${previous.slice(0, 7)}` : 'deleted';
         return { summary: `${repo}:${branch} ${what}${reverted ? '' : ' already'}`, branch, restored: previous };
       }
+      case 'pr.merge':
+        return this.#revertMerge(repo, original, undo);
       case 'pr.open': {
         const number = Number(result.number);
         if (!Number.isInteger(number)) throw new Error('The pull request was never opened, so there is nothing to close');
@@ -99,6 +111,34 @@ export class GithubConnector implements Connector {
     return repo;
   }
 
+  /** The commit as the timeline links it (ADR 0027). */
+  #commitRef(repo: string, commit: CommitInfo): CommitRef & JsonObject {
+    // Only a web host has commit pages; in tests the remote is a local directory.
+    const web = /^https?:\/\//.test(this.#settings.gitUrl) ? this.#settings.gitUrl : null;
+    return { repo, ...commit, url: web ? `${web}/${repo}/commit/${commit.sha}` : null };
+  }
+
+  async #revertMerge(repo: string, original: Action, undo: Action): Promise<ConnectorResult> {
+    const result = original.execution?.result ?? {};
+    const sha = result.sha;
+    const base = result.base;
+    if (typeof sha !== 'string' || typeof base !== 'string') {
+      throw new Error(`The merge of ${repo}#${String(original.target.pr)} recorded no commit and base branch; revert it by hand`);
+    }
+    const method = typeof result.method === 'string' ? result.method : 'merge';
+    const commits = typeof result.pullCommits === 'number' ? result.pullCommits : 1;
+    const pr = String(original.target.pr);
+    const reverted = await this.#workspace.revertMerge(
+      repo,
+      { base, sha, method, commits },
+      `Revert "${repo}#${pr}"\n\nUndoes the merge of #${pr} (${sha.slice(0, 7)}), as asked in Trimtab: ${undo.reason}`,
+      revertMarker(original.id),
+    );
+    const commit = this.#commitRef(repo, await this.#workspace.commitOnRemote(repo, base, reverted.commit));
+    const summary = `Reverted ${repo}#${pr} on ${base} with ${reverted.commit.slice(0, 7)}${reverted.already ? ' (pushed before a retry)' : ''}`;
+    return { summary, repo, commit: reverted.commit, commits: [commit] };
+  }
+
   async #push(repo: string, branch: string, commit: string): Promise<ConnectorResult> {
     const git = (args: string[]) => this.#workspace.git(repo, args);
     await git(['check-ref-format', '--branch', branch]).catch(() => {
@@ -113,9 +153,11 @@ export class GithubConnector implements Connector {
     const before = (await git(['ls-remote', remote, ref])).split(/\s/)[0] || null;
     const summary = `Pushed ${commit.slice(0, 7)} to ${repo}:${branch}`;
     if (before === commit) return { summary: `${summary} (already there)`, commit, branch };
+    // Read before pushing: afterwards the remote's default branch may be the one just pushed.
+    const commits = (await this.#workspace.commitsSince(repo, commit, before)).map((info) => this.#commitRef(repo, info));
     // No --force: a branch that moved elsewhere makes the push fail instead of losing commits.
     await git(['push', '--porcelain', remote, `${commit}:${ref}`]);
-    return { summary, commit, branch, previous: before };
+    return { summary, repo, commit, branch, previous: before, commits };
   }
 
   async #open(action: Action, repo: string, context: ExecutionContext): Promise<ConnectorResult> {
@@ -153,6 +195,14 @@ export class GithubConnector implements Connector {
     // pr.open opens drafts, and GitHub refuses to merge one. Approving the merge makes it ready.
     if (pull.draft) await this.#api.markReadyForReview(pull);
     const merged = await this.#api.mergePull(repo, pr, method);
-    return { summary: `Merged ${repo}#${pr} (${method})`, url: pull.html_url, sha: merged.sha };
+    const base = pull.base.ref;
+    // What undoing needs (ADR 0027): the commit on base, the method, and for a rebase how many commits it put there.
+    const recorded = { summary: `Merged ${repo}#${pr} (${method})`, url: pull.html_url, repo, sha: merged.sha, base, method, pullCommits: pull.commits ?? 1 };
+    try {
+      return { ...recorded, commits: [this.#commitRef(repo, await this.#workspace.commitOnRemote(repo, base, merged.sha))] };
+    } catch (error) {
+      // The merge happened; only the link to its commit is missing, which is no reason to fail the action.
+      return { ...recorded, commitsNotLinked: error instanceof Error ? error.message : String(error) };
+    }
   }
 }

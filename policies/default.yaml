@@ -16,6 +16,18 @@ fallback:
   reason: No rule covers this action type, so it is treated as critical until one does.
 
 rules:
+  # Undoing what reached people (ADR 0027) is a counter-action of its own: a
+  # retraction mail or a revert commit on the base branch. Rated like the
+  # original, before the general undo rule below.
+  - match: mail.send.undo
+    tier: T2
+    reason: Sends a retraction to the recipient of the mail.
+  - match: pr.merge.undo
+    tier: T2
+    reason: Pushes a commit to the base branch that reverts the merge.
+  - match: policy.change.undo
+    tier: T3
+    reason: Changes what every agent is allowed to do, back to the version before.
   - match: "**.undo"
     tier: T1
     reason: Undoes an internal action Trimtab carried out; a person asked for it.

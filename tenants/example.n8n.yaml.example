@@ -19,5 +19,10 @@ types:
       required: [list]
       additionalProperties: false
     webhook: /webhook/trimtab-ticket-move
-    # Optional: undoes it from what the execution returned; makes the type undoable.
+    # Optional: undoes it from what the execution returned; makes the type undoable (ADR 0027).
     undo: /webhook/trimtab-ticket-move-undo
+    # Optional: what undoing does, shown before a person asks for it, and whether it puts things back
+    # as they were (true, the default) or only answers the action, e.g. with a comment.
+    undoHow: Moves the ticket back to the list it came from
+    undoRestores: true
+    # A type that only reads would say readOnly: true instead: there is nothing to undo.

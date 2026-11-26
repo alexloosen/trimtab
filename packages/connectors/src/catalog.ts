@@ -1,7 +1,7 @@
 import { undoTypeOf, ValidationError, type JsonObject } from '@trimtab/core';
 import AjvModule, { type ErrorObject, type ValidateFunction } from 'ajv';
 import { undoSpec } from './action-types.ts';
-import type { ActionTypeSpec, Connector } from './connector.ts';
+import type { ActionTypeSpec, Connector, UndoMethod } from './connector.ts';
 
 // Ajv is CommonJS; under Node's ESM interop its class is the default export's `default`.
 const Ajv = AjvModule.default;
@@ -9,6 +9,8 @@ const Ajv = AjvModule.default;
 interface Entry {
   spec: ActionTypeSpec;
   connector: Connector;
+  /** How the connector undoes it, for types it can undo. */
+  undo: UndoMethod | null;
   validateTarget: ValidateFunction;
   validatePayload: ValidateFunction;
 }
@@ -36,13 +38,18 @@ export class ConnectorCatalog {
     this.#connectors = connectors;
     const ajv = new Ajv({ allErrors: true, strict: true });
     for (const connector of connectors) {
-      const undoable = (connector.undoableTypes ?? []).filter((type) => connector.actionTypes.some((spec) => spec.type === type));
-      for (const spec of [...connector.actionTypes, ...undoable.map(undoSpec)]) {
+      const methods = (connector.undo ?? []).filter((method) => connector.actionTypes.some((spec) => spec.type === method.type));
+      const offered = [
+        ...connector.actionTypes.map((spec) => ({ spec, undo: methods.find((method) => method.type === spec.type) ?? null })),
+        ...methods.map((method) => ({ spec: undoSpec(method), undo: null })),
+      ];
+      for (const { spec, undo } of offered) {
         const existing = this.#entries.get(spec.type);
         if (existing) throw new Error(`Action type ${spec.type} is offered by both ${existing.connector.id} and ${connector.id}`);
         this.#entries.set(spec.type, {
           spec,
           connector,
+          undo,
           validateTarget: ajv.compile(spec.target),
           validatePayload: ajv.compile(spec.payload),
         });
@@ -63,6 +70,21 @@ export class ConnectorCatalog {
   /** Whether Trimtab can undo actions of this type once they are carried out (ADR 0017). */
   canUndo(type: string): boolean {
     return this.#entries.has(undoTypeOf(type));
+  }
+
+  /** How actions of this type are undone; null if they can't be (or are reads, see isReadOnly). */
+  undoMethod(type: string): UndoMethod | null {
+    return this.#entries.get(type)?.undo ?? null;
+  }
+
+  /** Whether undoing this type puts things back as they were, for the policy's rule that T1 means reversible. */
+  restores(type: string): boolean {
+    return this.undoMethod(type)?.restores === true;
+  }
+
+  /** Whether the type only reads, so there is nothing to undo. */
+  isReadOnly(type: string): boolean {
+    return this.#entries.get(type)?.spec.readOnly === true;
   }
 
   connectorFor(type: string): Connector {

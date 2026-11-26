@@ -4,7 +4,7 @@ import type { JsonSchema, N8nActionType, N8nSettings } from '@trimtab/connectors
 import { parse } from 'yaml';
 
 const REFERENCE = /^\$\{([A-Z_][A-Z0-9_]*)\}$/;
-const TYPE_FIELDS = ['type', 'description', 'target', 'payload', 'webhook', 'undo'];
+const TYPE_FIELDS = ['type', 'description', 'target', 'payload', 'webhook', 'undo', 'undoHow', 'undoRestores', 'readOnly'];
 
 /** A secret from the environment, named in the file as `${VARIABLE}`; never the value itself. */
 function secretFrom(file: string, field: string, value: unknown, env: NodeJS.ProcessEnv): string {
@@ -18,6 +18,11 @@ function secretFrom(file: string, field: string, value: unknown, env: NodeJS.Pro
 function record(value: unknown, where: string): Record<string, unknown> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new Error(`${where} must be a mapping`);
   return value as Record<string, unknown>;
+}
+
+function flag(value: unknown, where: string): boolean | undefined {
+  if (value !== undefined && typeof value !== 'boolean') throw new Error(`${where} must be true or false`);
+  return value;
 }
 
 function text(value: unknown, where: string): string {
@@ -48,6 +53,11 @@ export async function loadN8nSettings(file: string, env: NodeJS.ProcessEnv): Pro
     for (const key of Object.keys(spec)) if (!TYPE_FIELDS.includes(key)) throw new Error(`${where}.${key} is not a known field`);
     const type = text(spec.type, `${where}.type`);
     if (!isActionType(type)) throw new Error(`${where}.type "${type}" is not an action type like ticket.move`);
+    if (spec.undo === undefined && (spec.undoHow !== undefined || spec.undoRestores !== undefined)) {
+      throw new Error(`${where}: undoHow and undoRestores describe the undo webhook, so they need undo`);
+    }
+    const readOnly = flag(spec.readOnly, `${where}.readOnly`);
+    const undoRestores = flag(spec.undoRestores, `${where}.undoRestores`);
     return {
       type,
       description: text(spec.description, `${where}.description`),
@@ -55,6 +65,9 @@ export async function loadN8nSettings(file: string, env: NodeJS.ProcessEnv): Pro
       payload: objectSchema(spec.payload, `${where}.payload`),
       webhook: text(spec.webhook, `${where}.webhook`),
       ...(spec.undo === undefined ? {} : { undo: text(spec.undo, `${where}.undo`) }),
+      ...(spec.undoHow === undefined ? {} : { undoHow: text(spec.undoHow, `${where}.undoHow`) }),
+      ...(undoRestores === undefined ? {} : { undoRestores }),
+      ...(readOnly === undefined ? {} : { readOnly }),
     };
   });
   const duplicate = types.find((spec, i) => types.findIndex((other) => other.type === spec.type) !== i);

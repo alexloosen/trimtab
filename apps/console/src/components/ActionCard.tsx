@@ -104,11 +104,14 @@ function TrustRampEvidence({ payload }: { payload: JsonObject }) {
  */
 function Reversibility({ type, suggestion }: { type: string; suggestion: JsonObject | null }) {
   const catalog = useResource('catalog', api.catalog);
-  const undoable = catalog.data?.find((entry) => entry.type === type)?.undoable;
-  if (undoable === undefined) return null;
+  const entry = catalog.data?.find((candidate) => candidate.type === type);
+  if (!entry || entry.readOnly) return null;
+  const { undo } = entry;
   return (
-    <p className={undoable ? 'reversibility' : 'reversibility irreversible'}>
-      {undoable ? 'Trimtab can undo this once it is carried out.' : 'Trimtab cannot undo this once it is carried out.'}
+    <p className={undo?.restores ? 'reversibility' : 'reversibility irreversible'}>
+      {!undo && 'Trimtab cannot undo this once it is carried out.'}
+      {undo?.restores && `Trimtab can undo this once it is carried out: ${undo.how.charAt(0).toLowerCase()}${undo.how.slice(1)}.`}
+      {undo && !undo.restores && `This can't be taken back once it is carried out, only answered: undoing ${undo.how.charAt(0).toLowerCase()}${undo.how.slice(1)}.`}
       {suggestion && (
         <>
           {' '}

@@ -11,6 +11,22 @@ export interface ActionTypeSpec {
   description: string;
   target: JsonSchema;
   payload: JsonSchema;
+  /** A read: it changes nothing, so there is nothing to undo (ADR 0027). */
+  readOnly?: boolean;
+}
+
+/** How a connector undoes one of its action types (ADRs 0017, 0027). */
+export interface UndoMethod {
+  type: string;
+  /** What undoing does, shown before a person asks for it, e.g. "Deletes the comment". */
+  how: string;
+  /**
+   * Whether undoing puts things back as they were. False for a counter-action that leaves a trace,
+   * such as a retraction mail or a revert commit: the policy counts those types as irreversible.
+   */
+  restores: boolean;
+  /** What a person may add when undoing, e.g. the text of a retraction; nothing if absent. */
+  payload?: JsonSchema;
 }
 
 /** A mail a connector sent, to be filed into the case's conversation. */
@@ -71,13 +87,14 @@ export interface Connector {
    * `summary`, one line saying what happened. Throws on failure.
    */
   execute(action: Action, context: ExecutionContext): Promise<ConnectorResult>;
-  /** Types this connector can undo (ADR 0017); the catalog offers a `<type>.undo` type for each. */
-  undoableTypes?: readonly string[];
+  /** How it undoes its types (ADRs 0017, 0027); the catalog offers a `<type>.undo` type for each. */
+  undo?: readonly UndoMethod[];
   /**
    * Undoes an action it carried out, from what its execution recorded (`original.execution.result`).
-   * Throws, with the reason, if it can't (e.g. a branch moved on since); must be idempotent like execute.
+   * `undo` is the undo action, with what the person added. Throws, with the reason, if it can't
+   * (e.g. a branch moved on since); must be idempotent per undo action, like execute.
    */
-  compensate?(original: Action, context: ExecutionContext): Promise<ConnectorResult>;
+  compensate?(original: Action, context: ExecutionContext, undo: Action): Promise<ConnectorResult>;
 }
 
 export interface ConnectorResult extends JsonObject {

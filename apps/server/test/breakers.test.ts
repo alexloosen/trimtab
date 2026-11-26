@@ -20,7 +20,7 @@ const brokenTickets: Connector = {
     throw new Error('The ticket system answered 503');
   },
   // It could delete a ticket, so creating one stays T1 and runs on its own (ADR 0017).
-  undoableTypes: ['ticket.create'],
+  undo: [{ type: 'ticket.create', how: 'Deletes the ticket', restores: true }],
   compensate: async () => ({ summary: 'Deleted the ticket.' }),
 };
 

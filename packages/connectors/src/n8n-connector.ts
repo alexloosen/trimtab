@@ -1,6 +1,6 @@
 import { createHmac } from 'node:crypto';
 import type { Action, JsonObject, JsonValue } from '@trimtab/core';
-import type { ActionTypeSpec, Connector, ConnectorResult, ExecutionContext, OpenedPullRequest } from './connector.ts';
+import type { ActionTypeSpec, Connector, ConnectorResult, ExecutionContext, OpenedPullRequest, UndoMethod } from './connector.ts';
 
 /** One action type an n8n workflow carries out (ADR 0024). */
 export interface N8nActionType extends ActionTypeSpec {
@@ -8,6 +8,10 @@ export interface N8nActionType extends ActionTypeSpec {
   webhook: string;
   /** A webhook that undoes it, from what its execution returned; without one, it can't be undone. */
   undo?: string;
+  /** What the undo webhook does, shown before a person asks for it; "Runs the n8n undo workflow" if absent. */
+  undoHow?: string;
+  /** Whether undoing puts things back as they were (the default), or is a counter-action that leaves a trace (ADR 0027). */
+  undoRestores?: boolean;
 }
 
 export interface N8nSettings {
@@ -57,15 +61,23 @@ export function signN8nBody(secret: string, body: string): string {
 export class N8nConnector implements Connector {
   readonly id = 'n8n';
   readonly actionTypes: readonly ActionTypeSpec[];
-  readonly undoableTypes: readonly string[];
+  readonly undo: readonly UndoMethod[];
   readonly #settings: N8nSettings;
   readonly #base: URL;
 
   constructor(settings: N8nSettings) {
     this.#settings = settings;
     this.#base = new URL(settings.baseUrl);
-    this.actionTypes = settings.types.map(({ type, description, target, payload }) => ({ type, description, target, payload }));
-    this.undoableTypes = settings.types.filter((spec) => spec.undo).map((spec) => spec.type);
+    this.actionTypes = settings.types.map(({ type, description, target, payload, readOnly }) => ({
+      type,
+      description,
+      target,
+      payload,
+      ...(readOnly === undefined ? {} : { readOnly }),
+    }));
+    this.undo = settings.types
+      .filter((spec) => spec.undo)
+      .map((spec) => ({ type: spec.type, how: spec.undoHow ?? 'Runs the n8n undo workflow', restores: spec.undoRestores ?? true }));
     for (const spec of settings.types) {
       this.#url(spec.webhook);
       if (spec.undo) this.#url(spec.undo);
@@ -104,12 +116,15 @@ export class N8nConnector implements Connector {
     return result;
   }
 
-  async compensate(original: Action, context: ExecutionContext): Promise<ConnectorResult> {
+  async compensate(original: Action, context: ExecutionContext, undo: Action): Promise<ConnectorResult> {
     const spec = this.#spec(original.type);
     if (!spec.undo) throw new Error(`n8n has no undo webhook for ${original.type}`);
     return this.#call(spec.undo, {
       event: 'undo',
       actionId: original.id,
+      // The idempotency key of the undo itself: an undo that failed can be asked for again.
+      undoActionId: undo.id,
+      reason: undo.reason,
       type: original.type,
       target: original.target,
       payload: original.payload,

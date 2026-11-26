@@ -156,6 +156,11 @@ test('a policy may not let its own change through below T3 or without a person',
   assert.doesNotThrow(() => assertGuardsItsOwnChange(refused));
 });
 
+test('undoing a policy change is a policy change too: a general undo rule may not let it through', () => {
+  const general = parsePolicy(MINIMAL.replace('rules:', 'rules:\n  - { match: "**.undo", tier: T1, reason: A person asked for it. }'));
+  assert.throws(() => assertGuardsItsOwnChange(general), /policy.change.undo must stay T3, but this policy rates it T2/);
+});
+
 test('the shipped default policy guards its own change', async () => {
   const shipped = parsePolicy(await readFile(new URL('../../../policies/default.yaml', import.meta.url), 'utf8'));
   assert.doesNotThrow(() => assertGuardsItsOwnChange(shipped));

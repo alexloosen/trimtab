@@ -23,6 +23,9 @@ rules:
   - match: ticket.create
     tier: T2
     reason: Tickets wait here, so the undo test has something undoable that a person approves.
+  - match: policy.change.undo
+    tier: T3
+    reason: Changes what every agent may do.
   - match: "**.undo"
     tier: T1
     reason: Undoes an internal action.

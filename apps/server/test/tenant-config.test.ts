@@ -74,7 +74,7 @@ test('each tenant carries out its actions with its own connectors', async () => 
       return { summary: 'Filed in Acme’s tracker' };
     },
     // Undoable, so the policy keeps ticket.create at T1 and it runs on its own (ADR 0017).
-    undoableTypes: ['ticket.create'],
+    undo: [{ type: 'ticket.create', how: 'Removes the ticket', restores: true }],
     compensate: async () => ({ summary: 'Removed from Acme’s tracker' }),
   };
   const app = buildApp({

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, beforeEach, test } from 'node:test';
 import { defaultCatalog, GitWorkspace, GithubApi, GithubConnector } from '@trimtab/connectors';
-import type { Action, JsonObject } from '@trimtab/core';
+import { commitsIn, type Action, type JsonObject } from '@trimtab/core';
 import { loadConfig } from '../src/config.ts';
 import { resetDemo } from '../src/demo-reset.ts';
 import { PullRequestWatcher } from '../src/github/pull-request-watcher.ts';
@@ -68,6 +68,7 @@ beforeEach(async () => {
   github.reviewComments.clear();
   github.reviews.clear();
   github.requests.length = 0;
+  github.gitRoot = null;
 
   const connector = new GithubConnector({
     token: FAKE_GITHUB_TOKEN,
@@ -286,5 +287,88 @@ test('undoing on GitHub: a push goes back or away, a pull request closes, a comm
   assert.equal((await undo(opened)).execution?.result?.summary, 'Closed acme/app#1');
   assert.equal(github.pulls.get(REPO)?.[0]?.state, 'closed');
 
-  assert.equal(services.actions.catalog.canUndo('pr.merge'), false, 'a merge is undone by a revert commit, new work for a person');
+  assert.equal(services.actions.catalog.canUndo('pr.merge'), true);
+  assert.equal(services.actions.reversible('pr.merge'), false, 'a revert commit answers a merge; the merge stays in the history');
+});
+
+test('a push records the commits it brought to the branch, newest first, for the timeline to link', async () => {
+  const first = commit('feature.txt', 'one');
+  const second = commit('feature.txt', 'two');
+  const created = await carryOut('git.push', { repo: REPO, branch: 'agent/fix' }, { commit: second });
+  const commits = commitsIn(created.execution?.result);
+  assert.deepEqual(
+    commits.map((c) => [c.repo, c.sha, c.subject, c.author, c.url]),
+    [
+      [REPO, second, 'Change feature.txt', 'Implementer', null],
+      [REPO, first, 'Change feature.txt', 'Implementer', null],
+    ],
+    'what is not on main yet; no web address for a local remote',
+  );
+  assert.ok(commits.every((c) => c.committedAt !== null));
+
+  const third = commit('other.txt', 'three');
+  const advanced = await carryOut('git.push', { repo: REPO, branch: 'agent/fix' }, { commit: third });
+  assert.deepEqual(
+    commitsIn(advanced.execution?.result).map((c) => c.sha),
+    [third],
+    'only what the branch did not have',
+  );
+});
+
+test('undoing a merge pushes a revert onto base; a retry finds it, and a revert that conflicts fails with the reason', async () => {
+  github.gitRoot = remoteRoot;
+  const remote = join(remoteRoot, 'acme', 'app.git');
+  const approver = { type: 'human' as const, id: 'approver' };
+  const undo = async (action: { id: string }) => {
+    const proposed = await services.undo.undo(action.id, 'It broke the export.', approver);
+    // The shipped policy rates a revert on base like the merge: T2, a person approves it.
+    if (proposed.status === 'queued') await services.actions.decide(proposed.id, { approve: true, by: { type: 'human', id: 'second-approver' } });
+    await services.execution.drain();
+    return services.actions.get(proposed.id);
+  };
+  const before = remoteHead('main');
+  const fix = commit('feature.txt', 'fixed');
+  await carryOut('git.push', { repo: REPO, branch: 'agent/fix' }, { commit: fix });
+  await carryOut('pr.open', { repo: REPO, base: 'main', head: 'agent/fix' }, { title: 'Fix' });
+  const merged = await carryOut('pr.merge', { repo: REPO, pr: 1 }, { method: 'merge' });
+  assert.equal(merged.status, 'executed', JSON.stringify(merged.execution));
+  const mergeCommit = remoteHead('main');
+  assert.deepEqual(
+    commitsIn(merged.execution?.result).map((c) => [c.sha, c.subject]),
+    [[mergeCommit, 'Merge pull request #1']],
+  );
+
+  const reverted = await undo(merged);
+  assert.equal(reverted.status, 'executed', JSON.stringify(reverted.execution));
+  const revert = String(remoteHead('main'));
+  assert.equal(reverted.execution?.result?.summary, `Reverted acme/app#1 on main with ${revert.slice(0, 7)}`);
+  assert.equal(git(remote, 'rev-parse', `${revert}^`), mergeCommit, 'on top of the merge, not instead of it');
+  assert.equal(git(remote, 'rev-parse', `${revert}^{tree}`), git(remote, 'rev-parse', `${before}^{tree}`), 'the code is as before the merge');
+  assert.ok(git(remote, 'log', '-1', '--format=%B', revert).includes(`Trimtab-Reverts-Action: ${merged.id}`));
+  assert.deepEqual(
+    commitsIn(reverted.execution?.result).map((c) => c.sha),
+    [revert],
+  );
+
+  // Carried out again, as after a crash: the revert is found, not made twice.
+  const again = await services.actions.catalog.connectorFor('pr.merge.undo').compensate?.(merged, {} as never, reverted);
+  assert.match(String(again?.summary), /\(pushed before a retry\)$/);
+  assert.equal(remoteHead('main'), revert);
+
+  // A second pull request, squashed, and a change to the same line on main after it was merged.
+  git(workingCopy, 'fetch', '-q', remote, 'main');
+  git(workingCopy, 'checkout', '-q', '-B', 'agent/next', 'FETCH_HEAD');
+  const next = commit('feature.txt', 'next', 'agent/next');
+  await carryOut('git.push', { repo: REPO, branch: 'agent/next' }, { commit: next });
+  await carryOut('pr.open', { repo: REPO, base: 'main', head: 'agent/next' }, { title: 'Next' });
+  const squashed = await carryOut('pr.merge', { repo: REPO, pr: 2 }, { method: 'squash' });
+  assert.equal(squashed.status, 'executed', JSON.stringify(squashed.execution));
+  git(workingCopy, 'fetch', '-q', remote, 'main');
+  git(workingCopy, 'checkout', '-q', '-B', 'hotfix', 'FETCH_HEAD');
+  const hotfix = commit('feature.txt', 'hotfix on top', 'hotfix');
+  git(workingCopy, 'push', '-q', remote, `${hotfix}:refs/heads/main`);
+  const conflicting = await undo(squashed);
+  assert.equal(conflicting.status, 'failed');
+  assert.match(String(conflicting.execution?.error), /Reverting conflicts with what changed on main since the merge; revert it by hand/);
+  assert.equal(remoteHead('main'), hotfix, 'nothing pushed');
 });

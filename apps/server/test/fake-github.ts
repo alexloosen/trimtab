@@ -1,3 +1,5 @@
+import { execFileSync } from 'node:child_process';
+import { join } from 'node:path';
 import Fastify, { type FastifyInstance } from 'fastify';
 
 /**
@@ -48,6 +50,11 @@ export class FakeGithub {
   readonly requests: string[] = [];
   #nextId = 1000;
   url = '';
+  /**
+   * Where the repositories are, `<gitRoot>/<owner>/<name>.git`: if set, merging really merges there,
+   * as GitHub would, so reverting a merge can be tested. Otherwise a merge only changes the state.
+   */
+  gitRoot: string | null = null;
 
   constructor() {
     this.#app = Fastify();
@@ -116,8 +123,10 @@ export class FakeGithub {
       const pull = this.#pull(`${request.params.owner}/${request.params.name}`, Number(request.params.number));
       if (!pull) return reply.code(404).send({ message: 'Not Found' });
       if (pull.state !== 'open' || pull.draft) return reply.code(405).send({ message: 'Pull Request is not mergeable' });
-      this.merge(`${request.params.owner}/${request.params.name}`, pull.number, 'trimtab-bot');
-      return { sha: 'f'.repeat(40), merged: true, message: `Merged with ${request.body.merge_method}` };
+      const repo = `${request.params.owner}/${request.params.name}`;
+      const sha = this.gitRoot ? this.#mergeInGit(repo, pull, request.body.merge_method) : 'f'.repeat(40);
+      this.merge(repo, pull.number, 'trimtab-bot');
+      return { sha, merged: true, message: `Merged with ${request.body.merge_method}` };
     });
 
     app.post<{ Body: { query: string; variables: { id: string } } }>('/graphql', async (request) => {
@@ -185,7 +194,31 @@ export class FakeGithub {
   }
 
   #view(repo: string, pull: FakePull) {
-    return { ...pull, node_id: `${repo}#${pull.number}`, html_url: `https://github.com/${repo}/pull/${pull.number}`, head: { ref: pull.head, sha: 'a'.repeat(40) }, base: { ref: pull.base } };
+    const commits = this.gitRoot && !pull.merged ? Number(this.#git(repo, 'rev-list', '--count', `refs/heads/${pull.base}..refs/heads/${pull.head}`)) : 1;
+    return {
+      ...pull,
+      node_id: `${repo}#${pull.number}`,
+      html_url: `https://github.com/${repo}/pull/${pull.number}`,
+      commits,
+      head: { ref: pull.head, sha: 'a'.repeat(40) },
+      base: { ref: pull.base },
+    };
+  }
+
+  #git(repo: string, ...args: string[]): string {
+    const env = { ...process.env, GIT_AUTHOR_NAME: 'GitHub', GIT_AUTHOR_EMAIL: 'noreply@github.test', GIT_COMMITTER_NAME: 'GitHub', GIT_COMMITTER_EMAIL: 'noreply@github.test' };
+    return execFileSync('git', args, { cwd: join(this.gitRoot ?? '', ...repo.split('/')) + '.git', encoding: 'utf8', env }).trim();
+  }
+
+  /** Merges head into base in the bare repository, as a merge commit or squashed into one. */
+  #mergeInGit(repo: string, pull: FakePull, method: string): string {
+    const base = this.#git(repo, 'rev-parse', `refs/heads/${pull.base}`);
+    const head = this.#git(repo, 'rev-parse', `refs/heads/${pull.head}`);
+    const tree = this.#git(repo, 'merge-tree', '--write-tree', base, head).split('\n')[0] ?? '';
+    const parents = method === 'merge' ? ['-p', base, '-p', head] : ['-p', base];
+    const sha = this.#git(repo, 'commit-tree', tree, ...parents, '-m', method === 'merge' ? `Merge pull request #${pull.number}` : `${pull.title} (#${pull.number})`);
+    this.#git(repo, 'update-ref', `refs/heads/${pull.base}`, sha, base);
+    return sha;
   }
 
   #list<T>(map: Map<string, T[]>, repo: string, number: number): T[] {

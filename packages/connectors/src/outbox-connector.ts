@@ -1,6 +1,6 @@
 import type { Action } from '@trimtab/core';
-import { ACTION_TYPES } from './action-types.ts';
-import type { ActionTypeSpec, Connector, ConnectorResult, ExecutionContext } from './connector.ts';
+import { ACTION_TYPES, RETRACTION_PAYLOAD } from './action-types.ts';
+import type { ActionTypeSpec, Connector, ConnectorResult, ExecutionContext, UndoMethod } from './connector.ts';
 
 const str = (value: unknown) => String(value ?? '');
 
@@ -22,6 +22,16 @@ const SUMMARIES: Record<string, (action: Action) => string> = {
 };
 
 /**
+ * Undoing what can't be put back as it was: the real connectors answer these with a counter-action
+ * (ADR 0027), and the simulation says the same, so a policy rates them alike in both.
+ */
+const COUNTER_ACTIONS: Record<string, { how: string; payload?: UndoMethod['payload'] }> = {
+  'mail.send': { how: 'Sends a retraction in the same thread (simulated)', payload: RETRACTION_PAYLOAD },
+  'pr.merge': { how: 'Pushes a commit that reverts the merge (simulated)' },
+  'payment.card.charge': { how: 'Refunds the charge (simulated)' },
+};
+
+/**
  * Simulates action types: nothing leaves the building, but the outbox shows what would have.
  * Real connectors take over individual types; the outbox covers the rest (see defaultCatalog).
  */
@@ -35,8 +45,14 @@ export class OutboxConnector implements Connector {
   }
 
   /** Everything it records can be undone in the outbox; reads changed nothing to undo. */
-  get undoableTypes(): readonly string[] {
-    return this.actionTypes.map((spec) => spec.type).filter((type) => SUMMARIES[type] !== undefined);
+  get undo(): readonly UndoMethod[] {
+    return this.actionTypes
+      .map((spec) => spec.type)
+      .filter((type) => SUMMARIES[type] !== undefined)
+      .map((type) => {
+        const counter = COUNTER_ACTIONS[type];
+        return counter ? { type, restores: false, ...counter } : { type, how: 'Records the undo in the outbox (simulated)', restores: true };
+      });
   }
 
   async compensate(original: Action, context: ExecutionContext): Promise<ConnectorResult> {

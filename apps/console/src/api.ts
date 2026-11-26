@@ -124,17 +124,28 @@ export interface RunnerInfo {
   roles: { id: string; description: string; workspace: boolean; tools: string[]; allow: string[]; model: string | null }[];
 }
 
-/** An action type, and whether Trimtab can undo it once it is carried out (ADR 0017). */
+/** An action type, and whether and how Trimtab can undo it once it is carried out (ADRs 0017, 0027). */
 export interface CatalogEntry {
   type: string;
   description: string;
+  readOnly: boolean;
   undoable: boolean;
+  /** Null if it can't be undone. `restores` is false for a counter-action, e.g. a retraction mail. */
+  undo: { how: string; restores: boolean } | null;
 }
 
 /** An executed action of a case and how far undoing it got. */
 export interface RollbackItem {
   action: Action;
-  undo: { state: 'possible' | 'in progress' | 'undone' | 'not possible'; reason: string | null; undoActionId: string | null };
+  undo: {
+    state: 'possible' | 'in progress' | 'undone' | 'not possible' | 'nothing to undo';
+    reason: string | null;
+    undoActionId: string | null;
+    how: string | null;
+    restores: boolean | null;
+    /** What a person may add when undoing, e.g. `body` for a retraction's text. */
+    accepts: string[];
+  };
 }
 
 export interface AuditPage {
@@ -189,8 +200,10 @@ export const api = {
   switches: () => request<Switches>('GET', '/switches'),
   catalog: () => request<CatalogEntry[]>('GET', '/catalog'),
   rollbackPlan: (caseId: string) => request<RollbackItem[]>('GET', `/cases/${caseId}/rollback`),
-  rollback: (caseId: string, reason: string) => request<RollbackItem[]>('POST', `/cases/${caseId}/rollback`, { reason }),
-  undo: (actionId: string, reason: string) => request<Action>('POST', `/actions/${actionId}/undo`, { reason }),
+  rollback: (caseId: string, reason: string, options: { from?: string; payload?: JsonObject } = {}) =>
+    request<RollbackItem[]>('POST', `/cases/${caseId}/rollback`, { reason, ...options }),
+  undo: (actionId: string, reason: string, payload?: JsonObject) =>
+    request<Action>('POST', `/actions/${actionId}/undo`, { reason, ...(payload ? { payload } : {}) }),
   incidents: (unresolved = false) => request<Incident[]>('GET', unresolved ? '/incidents?unresolved=true' : '/incidents'),
   incident: (id: string) => request<IncidentDetail>('GET', `/incidents/${id}`),
   openIncident: (incident: { title: string; summary: string; agentId?: string; pauseAgent?: boolean; caseIds?: string[] }) =>

@@ -11,6 +11,8 @@ export interface GithubPull {
   closed_at: string | null;
   merged_by: { login: string } | null;
   draft?: boolean;
+  /** How many commits it has; only in the answer for a single pull request. */
+  commits?: number;
   head: { ref: string; sha: string };
   base: { ref: string };
 }

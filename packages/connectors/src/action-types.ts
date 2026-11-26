@@ -1,5 +1,5 @@
 import { undoTypeOf } from '@trimtab/core';
-import type { ActionTypeSpec, JsonSchema } from './connector.ts';
+import type { ActionTypeSpec, JsonSchema, UndoMethod } from './connector.ts';
 
 /**
  * The contract of every action type: what an agent must send. It belongs to the type, not to a
@@ -24,6 +24,7 @@ export const ACTION_TYPES: readonly ActionTypeSpec[] = [
     description: 'Read a message from a mailbox.',
     target: object({ mailbox: text(200), messageId: text() }),
     payload: empty,
+    readOnly: true,
   },
   {
     type: 'mail.draft',
@@ -129,15 +130,18 @@ export const POLICY_CHANGE: ActionTypeSpec = {
   ),
 };
 
-/** The type that undoes `type` (ADR 0017): it names the action to undo, nothing else. */
-export function undoSpec(type: string): ActionTypeSpec {
+/** The type that undoes another (ADR 0017): it names the action to undo, and whatever its method lets a person add. */
+export function undoSpec(method: UndoMethod): ActionTypeSpec {
   return {
-    type: undoTypeOf(type),
-    description: `Undo a ${type} that was carried out, from what its execution recorded.`,
+    type: undoTypeOf(method.type),
+    description: `Undo a ${method.type} that was carried out: ${method.how.charAt(0).toLowerCase()}${method.how.slice(1)}.`,
     target: object({ actionId: UUID }),
-    payload: empty,
+    payload: method.payload ?? empty,
   };
 }
+
+/** What a person may add when undoing a sent mail: the retraction's text (ADR 0027). */
+export const RETRACTION_PAYLOAD: JsonSchema = object({ body: text(20000) }, []);
 
 /** The spec of one action type; throws for an unknown type (a programming error, not user input). */
 export function actionType(type: string): ActionTypeSpec {

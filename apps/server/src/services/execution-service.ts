@@ -72,7 +72,7 @@ export class ExecutionService {
   /** Carries out an undo action (ADR 0017): the connector undoes the original from what it recorded. */
   async #compensate(connector: Connector, undo: Action, context: ExecutionContext): Promise<ConnectorResult> {
     if (!connector.compensate) throw new Error(`${connector.id} can't undo ${undo.type}`);
-    return connector.compensate(await getAction(this.#pool, String(undo.target.actionId)), context);
+    return connector.compensate(await getAction(this.#pool, String(undo.target.actionId)), context, undo);
   }
 
   /** What a connector may use: the case, its conversation, and places to record what it did. */

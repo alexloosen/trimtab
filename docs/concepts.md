@@ -32,7 +32,7 @@ The name comes from the trim tab, the small flap on a rudder that keeps a large 
 
 Every action is rated on five axes. The highest axis determines the tier; a policy can raise or lower it.
 
-- **Reversibility:** can the action be undone automatically? A branch push yes, a sent email no.
+- **Reversibility:** can the action be undone automatically, so that things are as before? A branch push yes. A sent email or a merge no: they can only be answered, with a retraction or a revert commit, and stay visible.
 - **Blast radius:** does it affect one case, one repository or all customers?
 - **External visibility:** is it internal, visible to the customer, or public?
 - **Data sensitivity:** are personal data, health data or credentials involved?

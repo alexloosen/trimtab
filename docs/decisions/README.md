@@ -20,7 +20,7 @@ One short record per decision a newcomer would otherwise question. Records are n
 | [0014](0014-kill-switches.md) | Kill switches: agent, pipeline, everything | Accepted |
 | [0015](0015-circuit-breakers-and-incidents.md) | Circuit breakers open incidents | Accepted |
 | [0016](0016-hard-budgets.md) | Hard budgets for actions and model cost | Accepted |
-| [0017](0017-compensations-and-rollback.md) | Compensations come from connectors; rollback per case | Accepted |
+| [0017](0017-compensations-and-rollback.md) | Compensations come from connectors; rollback per case | Accepted, extended by 0027 |
 | [0018](0018-policy-versions-in-the-database.md) | Policy versions in the database; the file seeds the first | Accepted |
 | [0019](0019-policy-changes-as-actions.md) | Policy changes are T3 actions with four eyes | Accepted |
 | [0020](0020-track-record-and-trust-ramp.md) | Track record and trust ramp | Accepted |
@@ -30,6 +30,7 @@ One short record per decision a newcomer would otherwise question. Records are n
 | [0024](0024-n8n-connector.md) | The n8n connector | Accepted |
 | [0025](0025-evidence-reports.md) | Evidence reports, as HTML and PDF | Accepted |
 | [0026](0026-cases-for-things-in-other-systems.md) | Cases for things in other systems | Accepted |
+| [0027](0027-undo-every-step-and-link-its-commits.md) | Every step can be undone, and links the commits it made | Accepted, extends 0017 |
 
 ## Template
 

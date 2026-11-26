@@ -147,7 +147,7 @@ test('a draft is saved in the Drafts folder and not sent', async () => {
   const undone = await services.actions.get(undo.id);
   assert.deepEqual([undone.status, undone.execution?.result?.summary], ['executed', `Deleted the draft to ${MAILBOX}`]);
   assert.equal((await findMail('Drafts', messageId)).length, 0);
-  const again = await services.actions.catalog.connectorFor('mail.draft.undo').compensate?.(action, {} as never);
+  const again = await services.actions.catalog.connectorFor('mail.draft.undo').compensate?.(action, {} as never, undone);
   assert.equal(again?.summary, `The draft to ${MAILBOX} was deleted already`);
 });
 
@@ -191,3 +191,39 @@ test('the customer\'s answer to Trimtab\'s mail finds its case through the watch
   assert.equal(conversation.at(-1)?.text, 'All of 2026, please.');
   assert.equal((await services.cases.list()).length, casesBefore + 1, 'the answer opened no new case');
 });
+
+test('undoing a sent mail sends a retraction in the same thread, once, and files it with the case', async () => {
+  const { case: opened } = await customerCase();
+  const sent = await proposeAndApprove(opened.id, 'mail.send');
+  const undo = await services.undo.undo(sent.id, 'Sent to the wrong customer.', { type: 'human', id: 'approver' }, { body: 'Please ignore our last mail.' });
+  if (undo.status === 'queued') await services.actions.decide(undo.id, { approve: true, by: { type: 'human', id: 'second-approver' } });
+  await services.execution.drain();
+  const retracted = await services.actions.get(undo.id);
+  assert.equal(retracted.status, 'executed', retracted.execution?.error ?? '');
+  assert.match(String(retracted.execution?.result?.summary), new RegExp(`^Retracted the mail to ${MAILBOX}: `));
+
+  const [delivered] = await findMail('INBOX', `action-${undo.id}@trimtab.test`);
+  assert.ok(delivered, 'the retraction arrived');
+  assert.equal(delivered.subject, `Re: Can I export my workouts? [TT-${opened.number}]`);
+  assert.equal(delivered.inReplyTo, `<action-${sent.id}@trimtab.test>`, 'answers the mail it retracts');
+  assert.equal(delivered.text?.trim(), 'Please ignore our last mail.');
+
+  const again = await services.actions.catalog.connectorFor('mail.send.undo').compensate?.(sent, await contextOf(opened.id), retracted);
+  assert.match(String(again?.summary), /\(sent before a retry\)$/);
+  assert.equal((await findMail('INBOX', `action-${undo.id}@trimtab.test`)).length, 1);
+  assert.deepEqual(
+    (await services.messages.ofCase(opened.id)).filter((m) => m.direction === 'out').map((m) => m.messageId),
+    [`action-${sent.id}@trimtab.test`, `action-${undo.id}@trimtab.test`],
+  );
+});
+
+/** What the executor gives a connector, enough to check a retried retraction. */
+async function contextOf(caseId: string) {
+  const opened = await services.cases.get(caseId);
+  return {
+    case: { id: caseId, reference: `TT-${opened.number}`, messages: () => services.messages.ofCase(caseId) },
+    recordInOutbox: async () => undefined,
+    recordSentMessage: async () => undefined,
+    recordPullRequest: async () => undefined,
+  };
+}

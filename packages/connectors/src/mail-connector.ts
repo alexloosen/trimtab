@@ -2,8 +2,8 @@ import type { Action, Message } from '@trimtab/core';
 import { ImapFlow } from 'imapflow';
 import nodemailer, { type Transporter } from 'nodemailer';
 import MailComposer from 'nodemailer/lib/mail-composer/index.js';
-import { actionType } from './action-types.ts';
-import type { ActionTypeSpec, Connector, ConnectorResult, ExecutionContext, SentMessage } from './connector.ts';
+import { actionType, RETRACTION_PAYLOAD } from './action-types.ts';
+import type { ActionTypeSpec, Connector, ConnectorResult, ExecutionContext, SentMessage, UndoMethod } from './connector.ts';
 
 export interface SmtpSettings {
   host: string;
@@ -82,12 +82,17 @@ export class MailConnector implements Connector {
     this.#transport.close();
   }
 
-  /** A draft can be deleted; a sent mail can't be taken back. */
-  get undoableTypes(): readonly string[] {
-    return this.#settings.drafts ? ['mail.draft'] : [];
+  /**
+   * A draft can be deleted. A sent mail can't be taken back, only answered: undoing it sends a
+   * retraction in the same thread (ADR 0027), so it doesn't count as reversible.
+   */
+  get undo(): readonly UndoMethod[] {
+    const retract: UndoMethod = { type: 'mail.send', how: 'Sends a retraction to the recipient in the same thread', restores: false, payload: RETRACTION_PAYLOAD };
+    return this.#settings.drafts ? [retract, { type: 'mail.draft', how: 'Deletes the draft', restores: true }] : [retract];
   }
 
-  async compensate(original: Action): Promise<ConnectorResult> {
+  async compensate(original: Action, context: ExecutionContext, undo: Action): Promise<ConnectorResult> {
+    if (original.type === 'mail.send') return this.#retract(original, context, undo);
     const settings = this.#settings.drafts;
     const messageId = original.execution?.result?.messageId;
     if (original.type !== 'mail.draft' || !settings || typeof messageId !== 'string') {
@@ -114,6 +119,24 @@ export class MailConnector implements Connector {
     } finally {
       await client.logout();
     }
+  }
+
+  /** Answers a sent mail with a retraction: the person's text, or a plain one if they wrote none. */
+  async #retract(original: Action, context: ExecutionContext, undo: Action): Promise<ConnectorResult> {
+    const messageId = original.execution?.result?.messageId;
+    if (typeof messageId !== 'string') throw new Error('The mail was never sent, so there is nothing to retract');
+    const subject = String(original.payload.subject);
+    const written = typeof undo.payload.body === 'string' ? undo.payload.body.trim() : '';
+    const body = written || `Please disregard our previous message "${subject}". It was sent in error.`;
+    // As its own mail.send: threaded under the original, idempotent per undo action, filed into the conversation.
+    const retraction: Action = {
+      ...undo,
+      type: 'mail.send',
+      target: { to: String(original.target.to), inReplyTo: messageId },
+      payload: { subject: /^re:/i.test(subject) ? subject : `Re: ${subject}`, body },
+    };
+    const sent = await this.execute(retraction, context);
+    return { ...sent, summary: `Retracted the mail to ${String(original.target.to)}: ${String(sent.summary)}` };
   }
 
   async execute(action: Action, context: ExecutionContext): Promise<ConnectorResult> {

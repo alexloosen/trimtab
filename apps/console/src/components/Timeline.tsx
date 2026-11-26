@@ -1,5 +1,14 @@
-import type { Action, AuditEntry } from '@trimtab/core';
+import type { Action, AuditEntry, JsonObject } from '@trimtab/core';
+import { commitsIn } from '@trimtab/core/domain';
+import { Commits } from './Commits.tsx';
 import { ActorName, Hash, Time } from './values.tsx';
+
+/** The commits an executed step made, from the result it recorded (ADR 0027). */
+function commitsOf(entry: AuditEntry) {
+  if (entry.eventType !== 'action.executed') return [];
+  const result = entry.payload.result;
+  return typeof result === 'object' && result !== null && !Array.isArray(result) ? commitsIn(result as JsonObject) : [];
+}
 
 function pullRequest(entry: AuditEntry): string {
   return `${String(entry.payload.repo)}#${String(entry.payload.number)}`;
@@ -80,7 +89,7 @@ export function describeEntry(entry: AuditEntry, actions: Map<string, Action>): 
   }
 }
 
-/** A case's history straight from the audit log, oldest first. */
+/** A case's history straight from the audit log, oldest first, with the commits each step made. */
 export function Timeline({ entries, actions }: { entries: AuditEntry[]; actions: Map<string, Action> }) {
   return (
     <ol className="timeline">
@@ -95,6 +104,7 @@ export function Timeline({ entries, actions }: { entries: AuditEntry[]; actions:
               )}
               {typeof entry.payload.comment === 'string' && <span className="muted"> — “{entry.payload.comment}”</span>}
             </p>
+            <Commits commits={commitsOf(entry)} />
             <p className="muted small">
               <Time iso={entry.occurredAt} /> · #{entry.seq}
               {entry.policyVersion && (

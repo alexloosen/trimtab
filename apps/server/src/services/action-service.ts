@@ -1,4 +1,4 @@
-import { canonicalize, PermissionError, undoneTypeOf, ValidationError, type Action, type Actor, type JsonObject } from '@trimtab/core';
+import { canonicalize, PermissionError, undoneTypeOf, ValidationError, type Action, type Actor, type JsonObject, type RiskTier } from '@trimtab/core';
 import type { ConnectorCatalog } from '@trimtab/connectors';
 import {
   amendAction,
@@ -69,11 +69,17 @@ export class ActionService {
   }
 
   /**
-   * Whether Trimtab can undo actions of this type, for the policy's rule that T1 means reversible
-   * (ADR 0017). Undo actions themselves aren't undone, so the question doesn't apply to them.
+   * Whether Trimtab can put things back as they were after an action of this type, for the policy's
+   * rule that T1 means reversible (ADRs 0017, 0027): a counter-action such as a retraction mail
+   * doesn't count. Undo actions themselves aren't undone, so the question doesn't apply to them.
    */
   reversible(type: string): boolean | undefined {
-    return undoneTypeOf(type) === null ? this.#catalog.canUndo(type) : undefined;
+    return undoneTypeOf(type) === null ? this.#catalog.restores(type) : undefined;
+  }
+
+  /** How the active policy rates a type for an agent, without proposing anything. */
+  async rating(type: string, agentId: string): Promise<{ tier: RiskTier; decision: string }> {
+    return evaluate(await this.#policy.current(), { type, agentId, reversible: this.reversible(type) });
   }
 
   /**

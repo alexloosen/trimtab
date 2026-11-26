@@ -99,3 +99,69 @@ test('without a compensation, an action the policy rates T1 counts as T2 and wai
   assert.deepEqual([action.riskTier, action.status], ['T2', 'queued']);
   assert.match(action.riskReason ?? '', /Trimtab can't undo it, though, so it counts as T2\.$/);
 });
+
+test('a read has nothing to undo, and rolling back to a step undoes it and what came after, not what came before', async () => {
+  const read = await executed({ type: 'mail.read', target: { mailbox: 'support', messageId: 'm-1' }, payload: {} });
+  const ticket = await executed({ type: 'ticket.create' });
+  const comment = await executed({ type: 'ticket.comment' });
+  const close = await executed({ type: 'ticket.close', target: { board: 'fitness-app', ticket: 'FIT-1' }, payload: {} });
+
+  const before = (await api.inject({ method: 'GET', url: `/api/cases/${caseId}/rollback` }, 'auditor')).json<RollbackItem[]>();
+  assert.deepEqual(
+    before.map((item) => [item.action.id, item.undo.state, item.undo.how]),
+    [
+      [close.id, 'possible', 'Records the undo in the outbox (simulated)'],
+      [comment.id, 'possible', 'Records the undo in the outbox (simulated)'],
+      [ticket.id, 'possible', 'Records the undo in the outbox (simulated)'],
+      [read.id, 'nothing to undo', null],
+    ],
+  );
+
+  const response = await api.inject(
+    { method: 'POST', url: `/api/cases/${caseId}/rollback`, payload: { reason: 'The comment was wrong.', from: comment.id } },
+    'approver',
+  );
+  assert.equal(response.statusCode, 200, response.body);
+  assert.deepEqual(
+    response.json<RollbackItem[]>().map((item) => item.undo.state),
+    ['in progress', 'in progress', 'possible', 'nothing to undo'],
+  );
+  const undos = (await api.inject({ method: 'GET', url: `/api/cases/${caseId}/actions` })).json<Action[]>().filter((action) => action.type.endsWith('.undo'));
+  assert.deepEqual(
+    undos.map((action) => [action.type, action.reason]),
+    [
+      ['ticket.close.undo', 'Rollback of the case to before ticket.comment: The comment was wrong.'],
+      ['ticket.comment.undo', 'Rollback of the case to before ticket.comment: The comment was wrong.'],
+    ],
+    'newest first, and the reason says how far back',
+  );
+
+  const outside = await api.inject({ method: 'POST', url: `/api/cases/${caseId}/rollback`, payload: { reason: 'x', from: crypto.randomUUID() } }, 'approver');
+  assert.equal(outside.statusCode, 400);
+});
+
+test("undoing a sent mail sends a retraction with the person's text, waits for a person, and doesn't make mail.send reversible", async () => {
+  const mail = await executed({ type: 'mail.send' });
+  const [item] = (await api.inject({ method: 'GET', url: `/api/cases/${caseId}/rollback` }, 'auditor')).json<RollbackItem[]>();
+  assert.deepEqual([item?.undo.state, item?.undo.restores, item?.undo.accepts], ['possible', false, ['body']]);
+
+  const refused = await api.inject(
+    { method: 'POST', url: `/api/actions/${mail.id}/undo`, payload: { reason: 'Wrong customer.', payload: { subject: 'x' } } },
+    'approver',
+  );
+  assert.equal(refused.statusCode, 400, 'only what the undo type takes');
+
+  const response = await api.inject(
+    { method: 'POST', url: `/api/actions/${mail.id}/undo`, payload: { reason: 'Wrong customer.', payload: { body: 'Please ignore our last mail.' } } },
+    'approver',
+  );
+  assert.equal(response.statusCode, 201, response.body);
+  const retraction = response.json<Action>();
+  assert.deepEqual(
+    [retraction.type, retraction.payload, retraction.riskTier, retraction.status],
+    ['mail.send.undo', { body: 'Please ignore our last mail.' }, 'T2', 'queued'],
+    'the shipped policy rates a retraction like the mail itself',
+  );
+  assert.equal(context.services.actions.reversible('mail.send'), false, 'a retraction is no way back');
+  assert.equal(context.services.actions.reversible('ticket.create'), true);
+});
