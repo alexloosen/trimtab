@@ -2,6 +2,14 @@
 
 Orchestration and governance for AI agents: agents act only through a gateway that checks every action against policies and risk tiers, queues what needs a human, and records everything in a tamper-evident audit log.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/inbox-dark.png">
+  <img alt="The Trimtab inbox: an agent's customer mail waits for a person. The card shows the agent's reason, the mail, the policy rule and version that held it back, and buttons to approve, reject or edit it first." src="docs/images/inbox-light.png">
+</picture>
+
+*An agent wants to mail a customer. The policy rates that T2, so it waits in the inbox with the agent's reason and the rule that held it back, until a person approves, rejects or edits it.*
+
+- [What it looks like](#what-it-looks-like): a short tour of the console
 - [Concepts](docs/concepts.md): principles, risk tiers, the reference pipeline
 - [Architecture](docs/architecture.md): building blocks, tech stack, layout
 - [Roadmap](docs/roadmap.md): phases and current status
@@ -12,6 +20,56 @@ Orchestration and governance for AI agents: agents act only through a gateway th
 - [Contributing](AGENTS.md): code quality, testing and governance rules for humans and AI agents
 
 Status: **phase 5 done**. A customer mail starts a case; a pipeline decides which agent acts next, and Trimtab starts it (Claude Code, headless) with a token for that run and case only. Agents act only through MCP tools: a YAML policy rates every action, checks what the agent may do and how much, and decides whether it runs on its own, waits for a person or is rejected. People decide in a web console or by replying to a notification mail, and can edit an action before approving it. Connectors carry out approved actions for real (mail over SMTP, git pushes and pull requests on GitHub) or simulate them in an outbox. When something goes wrong, kill switches stop an agent, the pipeline or everything; circuit breakers in the policy do it on their own and open incidents; budgets cap actions and model cost; and reversible actions can be undone, one by one or a whole case at once. The policy itself is versioned in the database and changes only through approved T3 actions, which a second person approves. Trimtab proposes trusting what people keep approving unchanged (the trust ramp), and incidents end in a postmortem that can propose a policy change. One installation serves several tenants, each with its own agents, people, policy, configuration and audit log; an existing n8n pipeline can come under governance as a tenant, and each tenant gets evidence reports as HTML or PDF. Everything lands in a hash-chained audit log that is anchored outside the database. [The demo](docs/demo.md) takes a request from the customer's mail to a merged pull request and a reply, drills an agent stuck in a loop, and shows the trust ramp and a postmortem changing the policy.
+
+## What it looks like
+
+Agents never touch mail, GitHub or a ticket system themselves. They propose actions to Trimtab, and the policy decides what happens to each one:
+
+```mermaid
+flowchart LR
+    agent([Agent]) -- proposes an action --> policy{Policy:<br/>risk tier,<br/>may it, budget}
+    policy -- "T0/T1: runs on its own" --> connector[Connector:<br/>mail, GitHub, n8n]
+    policy -- "T2/T3: waits" --> person([Person in<br/>the console])
+    person -- approves --> connector
+    person -- rejects --> done((stopped))
+    policy -- not allowed --> done
+    connector --> world[(Outside world)]
+    policy -. every step .-> audit[(Audit log,<br/>hash-chained)]
+    person -.-> audit
+    connector -.-> audit
+```
+
+The screenshots below show the console with the data from `npm run demo:seed`: a few customer requests to a fitness app, worked on by the agents of the reference pipeline.
+
+**Each case shows what its agents did and who decided.** Internal, reversible steps such as a comment or a push to the agent's own branch ran on their own (T1). Merging waits for a person (T2), and a production deploy was rejected by one (T3).
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/case-actions-dark.png">
+  <img alt="The actions of one case in a table: ticket.comment, git.push and pr.open were executed after the policy engine allowed them as T1; pr.merge is queued as T2; deploy.production was rejected as T3 by Jane." src="docs/images/case-actions-light.png">
+</picture>
+
+**The timeline comes straight from the audit log.** Who proposed what, how the policy rated it, under which policy version, and the hash of each entry.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/case-timeline-dark.png">
+  <img alt="A case timeline: the planner proposed ticket.comment, the policy engine rated it T1 and allowed it with its reason; the implementer proposed git.push and pr.open, both allowed; the release agent proposed pr.merge, rated T2 and queued. Each entry names the policy version and its hash." src="docs/images/case-timeline-light.png">
+</picture>
+
+**Changing the rules is itself a critical action.** A new policy version waits as a T3 action with its diff, and someone other than its author must approve it. Here an admin proposes letting the clarifier send its follow-up questions without waiting, after people approved them unchanged ten times in a row.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/policy-change-dark.png">
+  <img alt="A policy change in the inbox, rated T3 Critical: the diff adds a rule that allows mail.send by the clarifier to example.com addresses. Only another person can approve it." src="docs/images/policy-change-light.png">
+</picture>
+
+**Nothing in the record can be changed unnoticed.** Every entry carries the hash of its predecessor, and the newest entry is regularly anchored outside the database. The top bar of every page shows whether the chain is intact.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/audit-log-dark.png">
+  <img alt="The audit log page: a green banner says the chain is intact and matches the anchors kept outside the database. Below, a table of entries with actor, event, subject, policy version and hash." src="docs/images/audit-log-light.png">
+</picture>
+
+The console also has kill switches in its top bar (pause the pipeline, halt everything), incidents with postmortems, each agent's track record, and evidence reports as HTML or PDF. [The end-to-end demo](docs/demo.md) shows all of it with real agents, from a customer's mail to a merged pull request.
 
 ## Requirements
 
