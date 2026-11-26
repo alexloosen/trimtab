@@ -91,6 +91,8 @@ export class ApprovalMailService {
   readonly #mailer: Mailer | null;
   readonly #options: ApprovalMailOptions;
   readonly #domain: string;
+  /** Notifications on their way; they go out in the background, so a proposal doesn't wait for SMTP. */
+  readonly #pending = new Set<Promise<void>>();
 
   constructor(pool: Pool, actions: ActionService, mailer: Mailer | null, options: ApprovalMailOptions) {
     this.#pool = pool;
@@ -102,7 +104,7 @@ export class ApprovalMailService {
 
   /** Notifies every approver who wants mail. Never throws: a failed notification must not fail a proposal. */
   notifyQueued(action: Action): Promise<void> {
-    return this.#notify(action).catch(this.#options.onError);
+    return this.#track(this.#notify(action).catch(this.#options.onError));
   }
 
   /**
@@ -110,7 +112,17 @@ export class ApprovalMailService {
    * person's review on GitHub. Never throws: a failed notification must not fail the execution.
    */
   notifyPullRequest(action: Action, pull: OpenedPullRequest): Promise<void> {
-    return this.#notifyPullRequest(action, pull).catch(this.#options.onError);
+    return this.#track(this.#notifyPullRequest(action, pull).catch(this.#options.onError));
+  }
+
+  /** Resolves once every notification started so far has gone out or failed; for tests and shutdown. */
+  async settled(): Promise<void> {
+    while (this.#pending.size > 0) await Promise.allSettled([...this.#pending]);
+  }
+
+  #track(notification: Promise<void>): Promise<void> {
+    this.#pending.add(notification);
+    return notification.finally(() => this.#pending.delete(notification));
   }
 
   async #notifyPullRequest(action: Action, pull: OpenedPullRequest): Promise<void> {

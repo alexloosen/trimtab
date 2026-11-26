@@ -48,7 +48,7 @@ beforeEach(async () => {
 
 async function proposeQueued(type = 'mail.send'): Promise<Action> {
   const action = await services.actions.propose({ ...api.actionBody(caseId, { type }), agentId: 'clarifier' } as never);
-  await new Promise((resolve) => setTimeout(resolve, 50)); // notifications go out in the background
+  await services.approvals.settled(); // notifications go out in the background
   return action;
 }
 
@@ -62,7 +62,7 @@ test('other action types are described field by field, not as JSON', async () =>
     payload: { method: 'squash' },
     reason: 'Reviewed and green.',
   });
-  await new Promise((resolve) => setTimeout(resolve, 50));
+  await services.approvals.settled();
   const text = mailer.sent.at(-1)!.text;
   assert.match(text, /--- What it would do ---\nTarget\npr: 7\nrepo: acme\/app\n\nPayload\nmethod: squash\n---/);
 });

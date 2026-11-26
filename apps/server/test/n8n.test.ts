@@ -244,10 +244,10 @@ describe('a workflow that opens a pull request', { concurrency: false }, () => {
   const publish = async () => {
     const action = await withMail.actions.propose({ caseId, agentId: 'pipeline', type: 'code.publish', target: { branch: 'agent/cu-42-dash' }, payload: {}, reason: 'Implemented.' });
     // The notice that it waits is stored in the background and briefly locks the action; let it finish.
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await withMail.approvals.settled();
     await withMail.actions.decide(action.id, { approve: true, by: approver });
     await withMail.execution.drain();
-    await new Promise((resolve) => setTimeout(resolve, 50)); // notifications go out in the background
+    await withMail.approvals.settled(); // notifications go out in the background
     return withMail.actions.get(action.id);
   };
 
