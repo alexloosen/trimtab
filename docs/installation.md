@@ -56,7 +56,7 @@ Then what the installation does:
 
 - **Approvals by mail:** a mailbox Trimtab reads over IMAP and sends from over SMTP (`TRIMTAB_IMAP_*`, `TRIMTAB_SMTP_*`, `TRIMTAB_MAIL_FROM`). If requests don't arrive by mail, set `TRIMTAB_MAIL_CASES=off`: Trimtab then only takes the replies to its notifications.
 - **An n8n pipeline:** `TRIMTAB_N8N_FILE` and the secrets it references ([pipeline.md](pipeline.md)).
-- **Agents Trimtab starts itself:** `TRIMTAB_RUNNER`, GitHub and the pipeline file ([README](../README.md#agent-runs)).
+- **Agents Trimtab starts itself:** `TRIMTAB_RUNNER`, GitHub and the pipeline file ([Reference](reference.md#agent-runs)).
 
 Secrets go into `.env` or the service's environment, never into a file in a repository.
 
