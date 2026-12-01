@@ -3,7 +3,6 @@ import { useState, type FormEvent } from 'react';
 import { api, type EffectiveAssignment, type RunnerInfo } from '../api.ts';
 import { useRefresh } from '../lib/refresh.ts';
 import { ModelField } from './ModelField.tsx';
-import { ActorName, Time } from './values.tsx';
 
 /** "Codex CLI (OpenAI) · gpt-6.2-sol", or the runtime's default model. */
 export function WorksWith({ runtime, model }: { runtime: AgentRuntime; model: string | null }) {
@@ -12,13 +11,6 @@ export function WorksWith({ runtime, model }: { runtime: AgentRuntime; model: st
       {RUNTIME_NAMES[runtime]} · {model ? <code>{model}</code> : <span className="muted">default model</span>}
     </>
   );
-}
-
-/** Why a role's runtime can't run here, if it can't. */
-function unavailableNote(runner: RunnerInfo, runtime: AgentRuntime): string {
-  const candidate = runner.runtimes.find((entry) => entry.id === runtime);
-  if (candidate?.available) return '';
-  return candidate?.setUp ? ' · no API key on this server' : ' · not set up on this server';
 }
 
 const price = (value: string) => (value.trim() === '' ? null : Number(value));
@@ -134,71 +126,5 @@ export function AssignmentForm({
         </button>
       </div>
     </form>
-  );
-}
-
-/**
- * Who works on what (ADR 0028): each role is a task of the pipeline, and an admin decides which
- * runtime and model take it on, e.g. Claude for implementing and another maker's model for reviewing.
- */
-export function AgentAssignments({ runner, mayAssign }: { runner: RunnerInfo; mayAssign: boolean }) {
-  const [editing, setEditing] = useState<string | null>(null);
-  return (
-    <div className="table-wrap">
-      <table className="table">
-        <thead>
-          <tr>
-            <th>Role</th>
-            <th>Works with</th>
-            {mayAssign && <th />}
-          </tr>
-        </thead>
-        <tbody>
-          {runner.roles.map((role) => {
-            const { assignment } = role;
-            return (
-              <tr key={role.id}>
-                <td className="wide">
-                  <code>{role.id}</code> <span className="muted small">{role.description}</span>
-                </td>
-                <td className={editing === role.id ? 'wide' : undefined}>
-                  {editing === role.id ? (
-                    <AssignmentForm agentId={role.id} current={assignment} runner={runner} startedByTrimtab onDone={() => setEditing(null)} />
-                  ) : (
-                    <>
-                      <WorksWith runtime={assignment.runtime} model={assignment.model} />
-                      {assignment.pricing && (
-                        <p className="muted small">
-                          {assignment.pricing.inputUsdPerMTok} / {assignment.pricing.outputUsdPerMTok} USD per million tokens in / out
-                        </p>
-                      )}
-                      <p className="muted small">
-                        {assignment.assigned ? (
-                          <>
-                            set by <ActorName actor={assignment.assigned.assignedBy} /> <Time iso={assignment.assigned.assignedAt} />
-                          </>
-                        ) : (
-                          'as the role file says'
-                        )}
-                        {unavailableNote(runner, assignment.runtime)}
-                      </p>
-                    </>
-                  )}
-                </td>
-                {mayAssign && (
-                  <td className="nowrap">
-                    {editing !== role.id && (
-                      <button type="button" className="button small" onClick={() => setEditing(role.id)}>
-                        Change
-                      </button>
-                    )}
-                  </td>
-                )}
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
-    </div>
   );
 }
