@@ -17,10 +17,11 @@ Agents are good enough to answer customers, write code and ship it. What stops m
 
 - **You set the rules, per action and per agent.** A YAML policy rates each action type from T0 (harmless) to T3 (critical) and says what each agent may do and how much. A comment on an internal ticket goes through; a mail to a customer waits for a person; an agent that isn't meant to deploy can't even propose it.
 - **People decide where it matters, quickly.** Waiting actions appear in a web console with the agent's reason and the exact change, and can be edited before they are approved. Approvers can also decide by replying to a notification mail with APPROVE or REJECT.
+- **Configure everything from the console, live.** Connect email (SMTP & IMAP), GitHub, n8n workflows, AI runtimes and automatic pipeline rules in the **Settings** hub with built-in connection tests. Changes validate and reload per tenant immediately — no server restart required.
 - **Nothing gets out of hand.** Kill switches stop one agent, the pipeline or everything at once. Budgets cap actions and model cost. Circuit breakers notice loops and failures on their own, stop what they name and open an incident.
 - **Every step can be undone.** A push, a pull request or a comment is put back as it was. A merge is answered with a revert commit, a sent mail with a retraction. Roll back a single step, everything after a wrong turn, or the whole case.
 - **The record holds up.** Every proposal, decision and effect is written to a hash-chained audit log, anchored outside the database, under the policy version it was made under. Evidence reports for a period come as HTML or PDF.
-- **Bring the agents you like.** Trimtab starts Claude Code, OpenAI's Codex CLI or Google's Gemini CLI, and you choose per task which one works on it with which model. Agents you run yourself connect over MCP or REST.
+- **Bring the agents you like.** Trimtab starts Claude Code, OpenAI's Codex CLI or Google's Gemini CLI, and you choose per role which runtime and model it works with. Agents you run yourself connect over MCP or REST.
 - **Trust is earned, not assumed.** When people keep approving an agent's actions unchanged, Trimtab proposes letting them through. Changing the policy is itself a critical action that a second person approves.
 
 ## A tour
@@ -41,51 +42,58 @@ flowchart LR
     connector -.-> audit
 ```
 
-The screenshots show the console with the demo data from `npm run demo:seed`: customer requests to a fitness app, worked on by the agents of the reference pipeline.
+The screenshots show the console (available in light and dark mode) with the demo data from `npm run demo:seed`: customer requests to a fitness app, worked on by the agents of the reference pipeline.
 
-**Each case shows what its agents did and who decided.** Internal, reversible steps such as a comment or a push to the agent's own branch ran on their own (T1). The merge waits for a person (T2), and a production deploy was rejected by one (T3).
+**Each case groups its work into clear tabs.** Under *Actions & Undo*, internal, reversible steps such as a comment, a branch push or a draft PR ran on their own (T1). The merge waits for a person (T2), and a production deploy was rejected by one (T3).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/case-actions-dark.png">
-  <img alt="The actions of one case in a table: ticket.comment, git.push and pr.open were executed after the policy engine allowed them as T1; pr.merge is queued as T2; deploy.production was rejected as T3 by Jane." src="docs/images/case-actions-light.png">
+  <img alt="The Actions & Undo tab of one case: ticket.comment, git.push and pr.open were executed after the policy engine allowed them as T1; pr.merge is queued as T2; deploy.production was rejected as T3 by Jane." src="docs/images/case-actions-light.png">
 </picture>
 
-**The timeline shows exactly when what happened.** It comes straight from the audit log: who proposed what, how the policy rated it, under which policy version. A push lists the commits it brought, each linked to GitHub, and each agent run names the runtime and model it ran on.
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/case-timeline-dark.png">
-  <img alt="A case timeline: the implementer proposed git.push, the policy engine rated it T1 and allowed it with its reason, and the executor pushed it; below that entry, the two commits it pushed with their SHA, message, author and time. Then pr.open, and the pipeline asking the reviewer to work on the case with Gemini CLI and gemini-2.5-pro. Each entry names the policy version and its hash." src="docs/images/case-timeline-light.png">
-</picture>
-
-**A wrong turn is taken back from one place.** The case's Undoing section says for each step what undoing it does, before anyone asks. Undo one step, roll back to before a step, or roll back the whole case; each undo goes through the policy like any other action.
+**A wrong turn is taken back from one place.** Right below the actions table, the case's *Undoing* section explains what undoing each executed step will do before anyone asks. Undo one step, roll back to before a step, or roll back the whole case; each undo goes through the policy like any other action.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/case-undo-dark.png">
-  <img alt="The Undoing section of a case, newest first: pr.merge, pr.open, git.push and ticket.comment, each with what undoing does, such as pushing a commit to the base branch that reverts the merge, marked as a counter-action, and buttons Undo and Roll back to here. Under git.push and pr.merge the commits they made, with SHA, message, author and time." src="docs/images/case-undo-light.png">
+  <img alt="The Undoing section of a case, newest first: pr.open, git.push and ticket.comment, each showing what undoing does and buttons for Undo, Roll back to here, or Roll back the case." src="docs/images/case-undo-light.png">
 </picture>
 
-**You decide who works on what.** Each task of the pipeline is a role, and an admin picks the runtime and model for it: Claude for implementing, a ChatGPT model for planning, Gemini for a second opinion in review.
+**The timeline shows exactly when what happened.** On the *Timeline* tab, every entry comes straight from the audit log: who proposed what, how the policy rated it, under which policy version, and each entry's hash.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/case-timeline-dark.png">
+  <img alt="A case timeline: each proposal, policy evaluation, execution and decision in chronological order, naming the actor, risk tier, policy version and entry hash." src="docs/images/case-timeline-light.png">
+</picture>
+
+**Manage every agent and role in one place.** The unified **Agents** page brings together managed roles launched by Trimtab and external MCP/REST agents, with search and filters. Click any agent to edit its role instructions, assign its runtime and model (Claude Code, Codex CLI or Gemini CLI), inspect policy capabilities, rotate its token or review its track record.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/agent-assignments-dark.png">
-  <img alt="The Agents page, section Who works on what: each role with the runtime and model it works with. The implementer works with Claude Code and opus, the planner with Codex CLI and gpt-5-codex at set prices per million tokens, the reviewer with Gemini CLI and gemini-2.5-pro; each shows who set it and when." src="docs/images/agent-assignments-light.png">
+  <img alt="The unified Agents page showing managed roles and external agents with their runtime and model assignments (such as Claude Code with claude-opus-4-6 and Codex CLI with gpt-5-codex), status badges, search and filters, and an Add agent button." src="docs/images/agent-assignments-light.png">
 </picture>
 
-**Changing the rules is itself a critical action.** A new policy version waits with its diff, and someone other than its author must approve it. Here an admin proposes letting the clarifier send its follow-up questions without waiting, after people approved them unchanged ten times in a row.
+**Configure integrations, runtimes and pipelines without touching server files.** The **Settings** hub gives admins a setup checklist, dedicated drawers for Email (SMTP & IMAP), GitHub and n8n with dry-run connection tests, AI runtime keys and execution limits, a visual pipeline rule editor, and a searchable catalog of every action type. Changes apply live per tenant.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/settings-hub-dark.png">
+  <img alt="The Settings hub overview showing live integrations, 3 ready AI runtimes, an active pipeline with 11 rules, live configuration mode, a setup checklist and connected system cards." src="docs/images/settings-hub-light.png">
+</picture>
+
+**Changing the rules is itself a critical action.** Admins can propose policy changes using guided helpers (rules, agent capabilities, budgets) or direct YAML editing with a live diff. The proposal waits as a T3 action so someone other than its author must approve it before it takes effect.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/policy-change-dark.png">
-  <img alt="A policy change in the inbox, rated T3 Critical: the diff adds a rule that allows mail.send by the clarifier to example.com addresses. Only another person can approve it." src="docs/images/policy-change-light.png">
+  <img alt="A policy change waiting for four-eyes approval, rated T3 Critical: the colored YAML diff adds a rule allowing mail.send by clarifier to example.com addresses after ten clean approvals." src="docs/images/policy-change-light.png">
 </picture>
 
-**Nothing in the record can be changed unnoticed.** Every entry carries the hash of its predecessor, and the newest one is regularly anchored outside the database. The top bar of every page shows whether the chain is intact.
+**Nothing in the record can be changed unnoticed.** Every entry carries the hash of its predecessor, and the newest one is regularly anchored outside the database. Filter the **Audit log** by event type or actor, page through history newest first, and check the top bar of any page to see whether the chain is intact.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/audit-log-dark.png">
-  <img alt="The audit log page: a green banner says the chain is intact and matches the anchors kept outside the database. Below, a table of entries with actor, event, subject, policy version and hash." src="docs/images/audit-log-light.png">
+  <img alt="The audit log page: a green banner confirms the chain is intact and matches external anchors, followed by event-type and actor filters and a table of hash-chained entries." src="docs/images/audit-log-light.png">
 </picture>
 
-The console also has kill switches in its top bar, incidents with postmortems, each agent's track record and the evidence reports.
+The console also includes kill switches in its top bar, incidents with containment and postmortems, per-agent track records and trust ramps, and downloadable HTML/PDF evidence reports.
 
 ## Try it
 
@@ -107,16 +115,16 @@ On Windows, if PowerShell refuses to run `npm` ("running scripts is disabled"), 
 
 ## Make it yours
 
-Everything is configured through environment variables or a `.env` file; [.env.example](.env.example) lists every setting. Step by step:
+Installation-wide settings (database URL, host, port, secret key) live in `.env` ([.env.example](.env.example)); everything tenant-specific can be configured directly in the console under **Settings** and **Agents** with encrypted secret storage and instant live reload — or managed as files for GitOps workflows. Step by step:
 
-1. **Write your policy.** [`policies/default.yaml`](policies/default.yaml) is a commented starting point: which action types are how risky, what each agent may do, budgets and circuit breakers. `npm run trimtab -- policy check` validates it. After the first start the policy lives in the database and changes through approved policy changes ([Policy](docs/reference.md#policy)).
-2. **Add people.** Admins add users in the console under **Users**, as auditors, approvers or admins ([People and roles](docs/reference.md#people-and-roles)).
-3. **Connect your agents.** Register an agent under **Agents** (or `npm run trimtab -- agent add <id>`) and give it the token, shown once. It connects to `http://127.0.0.1:4100/mcp` and gets one tool per action type. [docs/agents/claude-code.md](docs/agents/claude-code.md) walks through it, including how to keep an agent from going around Trimtab. Integrations without MCP use the REST API ([Agents](docs/reference.md#agents)).
-4. **Turn on real effects.** Mail over SMTP and IMAP (`TRIMTAB_SMTP_*`, `TRIMTAB_IMAP_*`), GitHub pushes and pull requests (`TRIMTAB_GITHUB_TOKEN`, `TRIMTAB_GITHUB_REPOS`). An action type without a connector stays simulated, so you can turn things on one at a time ([Execution](docs/reference.md#execution)).
-5. **Let Trimtab run the agents (optional).** With `TRIMTAB_RUNNER=claude-code,codex,gemini` (whichever you have installed), Trimtab starts agents on cases itself, each with a token for that run only, and a [pipeline](pipelines/customer-request.yaml) decides who acts next ([Agent runs](docs/reference.md#agent-runs), [Pipelines](docs/reference.md#pipelines)).
-6. **Approve by mail (optional).** With a mailbox configured, approvers get a notification for every waiting action and decide by replying ([Approving by email reply](docs/reference.md#approving-by-email-reply)).
+1. **Review your policy.** [`policies/default.yaml`](policies/default.yaml) is a commented starting point: which action types are how risky, what each agent may do, budgets and circuit breakers. After the first start, the active policy lives in the database and evolves through four-eyes approved proposals under **Policy** ([Policy](docs/reference.md#policy)).
+2. **Add people.** Admins add users under **Users** as auditors, approvers or admins ([People and roles](docs/reference.md#people-and-roles)).
+3. **Connect real systems.** Open **Settings → Integrations** to configure Email (SMTP & IMAP), GitHub repositories and n8n webhooks, and test each connection before saving. Any action type without a live connector stays simulated in the Outbox, so you can enable real effects one system at a time ([Execution](docs/reference.md#execution)).
+4. **Enable AI runtimes & pipelines (optional).** Under **Settings → AI Runtimes**, enable Claude Code, Codex CLI or Gemini CLI with an API key (or server login) and set concurrency, timeout and USD limits. Then open **Settings → Pipeline** to turn on and edit automatic event-to-agent rules ([Agent runs](docs/reference.md#agent-runs), [Pipelines](docs/reference.md#pipelines)).
+5. **Create managed roles or connect external agents.** Click **+ Add agent** on the **Agents** page to define a managed role (tools, workspace, instructions and runtime/model) or register an external agent and copy its one-time Bearer token for `http://127.0.0.1:4100/mcp` or the REST API. [docs/agents/claude-code.md](docs/agents/claude-code.md) walks through MCP setup ([Agents](docs/reference.md#agents)).
+6. **Approve by mail (optional).** Once SMTP and IMAP are connected under **Settings → Integrations**, approvers receive notifications for waiting actions and can reply `APPROVE` or `REJECT` ([Approving by email reply](docs/reference.md#approving-by-email-reply)).
 
-Already have an automation? [An existing n8n pipeline](docs/pipeline.md) comes under governance without being rebuilt: it proposes instead of acting, and Trimtab calls its webhooks once an action is approved. One installation can also serve several teams or organizations, each with its own agents, people, policy and audit log ([Tenants](docs/reference.md#tenants)).
+Already have an automation? [An existing n8n pipeline](docs/pipeline.md) comes under governance without being rebuilt: it proposes instead of acting, and Trimtab calls its webhooks once an action is approved. One installation can also serve several teams or organizations, each with its own agents, people, policy, live settings and audit log ([Tenants](docs/reference.md#tenants)).
 
 For an installation people rely on (a service, HTTPS, backups, updates), follow [Installing Trimtab on a server](docs/installation.md).
 
