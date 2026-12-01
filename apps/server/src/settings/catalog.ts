@@ -28,6 +28,7 @@ const trueFalse = { type: 'choice', options: ['true', 'false'] } as const;
 const onOff = { type: 'choice', options: ['on', 'off'] } as const;
 
 export const SETTINGS: readonly SettingDescriptor[] = [
+  { key: 'TRIMTAB_SMTP_ENABLED', area: 'Outgoing mail', label: 'Outgoing mail', kind: onOff, help: 'off: disables SMTP even if configured in the environment' },
   { key: 'TRIMTAB_SMTP_HOST', area: 'Outgoing mail', label: 'SMTP server', kind: text, help: 'Leave empty to keep mail simulated' },
   { key: 'TRIMTAB_SMTP_PORT', area: 'Outgoing mail', label: 'Port', kind: number, help: '465 for TLS, 587 for STARTTLS' },
   { key: 'TRIMTAB_SMTP_SECURE', area: 'Outgoing mail', label: 'TLS from the start', kind: trueFalse },
@@ -36,6 +37,7 @@ export const SETTINGS: readonly SettingDescriptor[] = [
   { key: 'TRIMTAB_MAIL_FROM', area: 'Outgoing mail', label: 'Sender', kind: text, help: 'Support <support@example.com>' },
   { key: 'TRIMTAB_SIMULATE_MAIL', area: 'Outgoing mail', label: "Keep agents' mail simulated", kind: trueFalse, help: 'Approvers are notified either way' },
 
+  { key: 'TRIMTAB_IMAP_ENABLED', area: 'Inbound mail', label: 'Inbound mail', kind: onOff, help: 'off: disables IMAP even if configured in the environment' },
   { key: 'TRIMTAB_IMAP_HOST', area: 'Inbound mail', label: 'IMAP server', kind: text, help: 'Leave empty to read no mail' },
   { key: 'TRIMTAB_IMAP_PORT', area: 'Inbound mail', label: 'Port', kind: number, help: '993 with TLS' },
   { key: 'TRIMTAB_IMAP_SECURE', area: 'Inbound mail', label: 'TLS', kind: trueFalse },
@@ -46,12 +48,16 @@ export const SETTINGS: readonly SettingDescriptor[] = [
   { key: 'TRIMTAB_MAIL_POLL_SECONDS', area: 'Inbound mail', label: 'Check every (seconds)', kind: number },
   { key: 'TRIMTAB_MAIL_CASES', area: 'Inbound mail', label: 'New mail opens cases', kind: onOff, help: 'off: only replies to approval notifications' },
 
+  { key: 'TRIMTAB_GITHUB_ENABLED', area: 'GitHub', label: 'GitHub', kind: onOff, help: 'off: keeps GitHub simulated even if configured in the environment' },
   { key: 'TRIMTAB_GITHUB_TOKEN', area: 'GitHub', label: 'Token', kind: secret, help: 'Fine-grained, limited to the repositories below' },
   { key: 'TRIMTAB_GITHUB_REPOS', area: 'GitHub', label: 'Repositories', kind: text, help: 'owner/name, comma-separated' },
-  { key: 'TRIMTAB_WORKSPACE_DIR', area: 'GitHub', label: 'Working copies', kind: text, help: 'A folder on the server' },
   { key: 'TRIMTAB_GITHUB_POLL_SECONDS', area: 'GitHub', label: 'Check pull requests every (seconds)', kind: number },
   { key: 'TRIMTAB_GITHUB_API_URL', area: 'GitHub', label: 'API address', kind: text, help: 'Only for GitHub Enterprise' },
   { key: 'TRIMTAB_GITHUB_GIT_URL', area: 'GitHub', label: 'Git address', kind: text, help: 'Only for GitHub Enterprise' },
+
+  { key: 'TRIMTAB_N8N_ENABLED', area: 'n8n', label: 'n8n workflows', kind: onOff, help: 'off: disables n8n webhooks without deleting workflow definitions' },
+  { key: 'TRIMTAB_N8N_SECRET', area: 'n8n', label: 'Shared webhook secret', kind: secret, help: 'Used to sign webhook calls (x-trimtab-signature)' },
+  { key: 'TRIMTAB_N8N_TOKEN', area: 'n8n', label: 'Header auth token', kind: secret, help: 'Optional x-trimtab-token header for n8n Webhook Header Auth' },
 
   { key: 'TRIMTAB_RUNNER', area: 'Agent runs', label: 'Runtimes on this server', kind: { type: 'set', options: ['claude-code', 'codex', 'gemini'], none: 'off' }, help: 'Installed programs; each also needs a key or a login' },
   { key: 'TRIMTAB_ANTHROPIC_API_KEY', area: 'Agent runs', label: 'Anthropic API key (Claude Code)', kind: secret, help: 'Or the login of the account the server runs as' },
@@ -60,9 +66,6 @@ export const SETTINGS: readonly SettingDescriptor[] = [
   { key: 'TRIMTAB_RUN_CONCURRENCY', area: 'Agent runs', label: 'Runs at a time', kind: number },
   { key: 'TRIMTAB_RUN_TIMEOUT_MINUTES', area: 'Agent runs', label: 'Time limit per run (minutes)', kind: number },
   { key: 'TRIMTAB_RUN_MAX_USD', area: 'Agent runs', label: 'Cost limit per run (USD)', kind: text, help: 'A number, or none' },
-  { key: 'TRIMTAB_CLAUDE_COMMAND', area: 'Agent runs', label: 'Claude Code program', kind: text },
-  { key: 'TRIMTAB_CODEX_COMMAND', area: 'Agent runs', label: 'Codex CLI program', kind: text },
-  { key: 'TRIMTAB_GEMINI_COMMAND', area: 'Agent runs', label: 'Gemini CLI program', kind: text },
 
   { key: 'TRIMTAB_PIPELINE', area: 'Pipeline', label: 'Pipeline', kind: onOff, help: 'Needs agent runs' },
 ];

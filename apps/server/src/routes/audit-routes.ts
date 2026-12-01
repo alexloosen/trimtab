@@ -4,8 +4,12 @@ import { UUID } from './schemas.ts';
 
 interface AuditQuerystring {
   afterSeq: number;
+  beforeSeq?: number;
+  order?: 'asc' | 'desc';
   limit: number;
   caseId?: string;
+  eventType?: string;
+  actorId?: string;
 }
 
 const AUDIT_QUERYSTRING = {
@@ -13,8 +17,12 @@ const AUDIT_QUERYSTRING = {
   additionalProperties: false,
   properties: {
     afterSeq: { type: 'integer', minimum: 0, default: 0 },
+    beforeSeq: { type: 'integer', minimum: 1 },
+    order: { enum: ['asc', 'desc'] },
     limit: { type: 'integer', minimum: 1, maximum: 1000, default: 100 },
     caseId: UUID,
+    eventType: { type: 'string', minLength: 1, maxLength: 120 },
+    actorId: { type: 'string', minLength: 1, maxLength: 120 },
   },
 } as const;
 

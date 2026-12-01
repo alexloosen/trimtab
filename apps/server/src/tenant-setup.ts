@@ -32,18 +32,18 @@ export interface TenantSetup {
   close(): void;
 }
 
-const LAUNCHERS: Record<AgentRuntime, (settings: LauncherSettings) => AgentLauncher> = {
-  'claude-code': (settings) => new ClaudeCodeLauncher(settings),
-  codex: (settings) => new CodexLauncher(settings),
-  gemini: (settings) => new GeminiLauncher(settings),
+const LAUNCHERS: Record<AgentRuntime, (settings: LauncherSettings, env: NodeJS.ProcessEnv) => AgentLauncher> = {
+  'claude-code': (settings, env) => new ClaudeCodeLauncher(settings, env),
+  codex: (settings, env) => new CodexLauncher(settings, env),
+  gemini: (settings, env) => new GeminiLauncher(settings, env),
 };
 
 /** A launcher for every runtime the configuration names (ADR 0028). */
-function launchersFrom(runner: Config['runner']): AgentLauncher[] {
+function launchersFrom(runner: Config['runner'], env: NodeJS.ProcessEnv, allowHostAuth: boolean): AgentLauncher[] {
   if (!runner) return [];
   return AGENT_RUNTIMES.flatMap((runtime) => {
     const program = runner.runtimes[runtime];
-    return program ? [LAUNCHERS[runtime]({ ...program, maxBudgetUsd: runner.maxBudgetUsd })] : [];
+    return program ? [LAUNCHERS[runtime]({ ...program, maxBudgetUsd: runner.maxBudgetUsd, allowHostAuth }, env)] : [];
   });
 }
 
@@ -109,10 +109,11 @@ function areasOf(
   ];
 }
 
-/** The n8n action types: as set in the console, or from the file `TRIMTAB_N8N_FILE` names; none without either. */
+/** The n8n action types: as set in the console, or from the file `TRIMTAB_N8N_FILE` names; none if disabled or unset. */
 async function n8nOf(config: Config, env: NodeJS.ProcessEnv, documents: TenantDocuments): Promise<N8nSettings | null> {
-  if (documents.n8n) return parseN8nSettings(documents.n8n, 'The n8n workflows set in the console', env);
-  return config.n8nFile ? loadN8nSettings(config.n8nFile, env) : null;
+  if (!config.n8nEnabled) return null;
+  if (documents.n8n) return parseN8nSettings(documents.n8n, 'The n8n workflows set in the console', env, config.n8nSecrets);
+  return config.n8nFile ? loadN8nSettings(config.n8nFile, env, config.n8nSecrets) : null;
 }
 
 /** The pipeline, if it is on: as set in the console, or from its file. */
@@ -122,18 +123,28 @@ async function pipelineOf(config: Config, roles: Iterable<string>, documents: Te
   return loadPipeline(config.pipelineFile, roles);
 }
 
+export interface SetUpTenantOptions {
+  /** Whether launchers may fall back to the server host's own LLM login/cloud auth (default: true). */
+  allowHostAuth?: boolean;
+}
+
 /**
  * Builds a tenant's setup from its configuration: the default tenant's environment, or a tenant's
  * file, with what was set in the console over either (ADR 0031). `env` resolves `${VARIABLE}` references.
  */
-export async function setUpTenant(config: Config, env: NodeJS.ProcessEnv = process.env, documents: TenantDocuments = NOTHING_STORED.documents): Promise<TenantSetup> {
+export async function setUpTenant(
+  config: Config,
+  env: NodeJS.ProcessEnv = process.env,
+  documents: TenantDocuments = NOTHING_STORED.documents,
+  options: SetUpTenantOptions = {},
+): Promise<TenantSetup> {
   const n8n = await n8nOf(config, env, documents);
   const connectors = connectorsFrom(config, n8n);
   const roles = await loadRoles(config.rolesDir, documents.roles);
   const pipeline = await pipelineOf(config, roles.keys(), documents);
   const mailer = config.smtp && config.mailFrom ? new SmtpMailer(config.smtp, config.mailFrom) : null;
   const runner = config.runner;
-  const launchers = launchersFrom(runner);
+  const launchers = launchersFrom(runner, env, options.allowHostAuth !== false);
   const areas = areasOf(config, {
     launchers,
     n8n,

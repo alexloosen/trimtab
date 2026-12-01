@@ -54,7 +54,9 @@ test('admins set settings in the console; they go over the environment, wait for
   assert.deepEqual([entry?.actor, entry?.payload], [{ type: 'human', id: 'admin' }, { value: 'smtp.example.com' }]);
 
   assert.equal((await put([{ key: 'TRIMTAB_SMTP_HOST', value: null }])).statusCode, 200);
-  assert.equal((await overview()).settings.find((setting) => setting.key === 'TRIMTAB_SMTP_HOST')?.console, null, 'removed: the environment decides again');
+  const afterRemove = await overview();
+  assert.equal(afterRemove.settings.find((setting) => setting.key === 'TRIMTAB_SMTP_HOST')?.console, null, 'removed: the environment decides again');
+  assert.equal(afterRemove.pending, true, 'removing a setting still marks changes pending until reload/restart');
 });
 
 test('secrets are stored encrypted, never shown again, and audited without their value', async () => {

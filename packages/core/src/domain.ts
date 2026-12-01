@@ -7,6 +7,7 @@ export * from './postmortem.ts';
 export * from './report.ts';
 export * from './fields.ts';
 export * from './commits.ts';
+export * from './contracts.ts';
 
 /** T0 read · T1 internal and reversible · T2 visible outside or hard to undo · T3 critical. See docs/concepts.md. */
 export const RISK_TIERS = ['T0', 'T1', 'T2', 'T3'] as const;

@@ -109,17 +109,33 @@ export async function appendAudit(client: PoolClient, input: AuditInput): Promis
 
 export interface AuditQuery {
   afterSeq?: number;
+  beforeSeq?: number;
+  order?: 'asc' | 'desc';
   limit?: number;
   caseId?: string;
+  eventType?: string;
+  actorId?: string;
 }
 
 export async function readAudit(pool: Pool | PoolClient, query: AuditQuery = {}): Promise<AuditEntry[]> {
+  const direction = query.order === 'desc' ? 'DESC' : 'ASC';
   const result = await pool.query<AuditRow>(
     `SELECT * FROM audit_entries
-     WHERE seq > $1 AND ($2::uuid IS NULL OR case_id = $2)
-     ORDER BY seq
-     LIMIT $3`,
-    [query.afterSeq ?? 0, query.caseId ?? null, query.limit ?? 100],
+     WHERE seq > $1
+       AND ($2::bigint IS NULL OR seq < $2)
+       AND ($3::uuid IS NULL OR case_id = $3)
+       AND ($4::text IS NULL OR event_type = $4)
+       AND ($5::text IS NULL OR actor_id = $5)
+     ORDER BY seq ${direction}
+     LIMIT $6`,
+    [
+      query.afterSeq ?? 0,
+      query.beforeSeq ?? null,
+      query.caseId ?? null,
+      query.eventType ?? null,
+      query.actorId ?? null,
+      query.limit ?? 100,
+    ],
   );
   return result.rows.map(toAuditEntry);
 }

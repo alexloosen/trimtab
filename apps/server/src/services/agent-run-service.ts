@@ -226,6 +226,11 @@ export class AgentRunService {
     return [...this.#options.roles.values()];
   }
 
+  /** Repositories roles that write code may work on. */
+  repos(): string[] {
+    return [...this.#options.repos];
+  }
+
   /**
    * Every role is an agent of the same id (ADR 0010). Roles without one are registered by Trimtab,
    * without a token: Trimtab authenticates their runs with run tokens. An admin can still issue one.

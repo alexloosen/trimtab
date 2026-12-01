@@ -12,6 +12,22 @@ export interface ImapSettings {
   mailbox: string;
 }
 
+/** Connects to the IMAP server, checks that the configured mailbox exists, and logs out. */
+export async function checkImapConnection(settings: ImapSettings): Promise<string> {
+  const { host, port, secure, user, password, mailbox } = settings;
+  const client = new ImapFlow({ host, port, secure, auth: { user, pass: password }, logger: false });
+  await client.connect();
+  try {
+    const boxes = await client.list();
+    if (!boxes.some((box) => box.path.toLowerCase() === mailbox.toLowerCase())) {
+      throw new Error(`Mailbox "${mailbox}" was not found on ${host}`);
+    }
+    return `${host} accepts the login (${mailbox})`;
+  } finally {
+    await client.logout().catch(() => undefined);
+  }
+}
+
 export interface MailWatcherOptions {
   pollMs: number;
   onError: (error: unknown) => void;

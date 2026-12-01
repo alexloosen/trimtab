@@ -28,6 +28,7 @@ const INSTALLATION_SETTINGS = [
 /** Settings a tenant has of its own (ADR 0023): its policy, mailbox, GitHub, runner and pipeline. */
 const TENANT_SETTINGS = new Set([
   'TRIMTAB_POLICY_FILE',
+  'TRIMTAB_IMAP_ENABLED',
   'TRIMTAB_IMAP_HOST',
   'TRIMTAB_IMAP_PORT',
   'TRIMTAB_IMAP_SECURE',
@@ -37,6 +38,7 @@ const TENANT_SETTINGS = new Set([
   'TRIMTAB_IMAP_DRAFTS_MAILBOX',
   'TRIMTAB_MAIL_POLL_SECONDS',
   'TRIMTAB_MAIL_CASES',
+  'TRIMTAB_SMTP_ENABLED',
   'TRIMTAB_SMTP_HOST',
   'TRIMTAB_SMTP_PORT',
   'TRIMTAB_SMTP_SECURE',
@@ -44,6 +46,7 @@ const TENANT_SETTINGS = new Set([
   'TRIMTAB_SMTP_PASSWORD',
   'TRIMTAB_SIMULATE_MAIL',
   'TRIMTAB_MAIL_FROM',
+  'TRIMTAB_GITHUB_ENABLED',
   'TRIMTAB_GITHUB_TOKEN',
   'TRIMTAB_GITHUB_REPOS',
   'TRIMTAB_GITHUB_API_URL',
@@ -67,12 +70,24 @@ const TENANT_SETTINGS = new Set([
   'TRIMTAB_PIPELINE_FILE',
   'TRIMTAB_ROLES_DIR',
   'TRIMTAB_RUNS_DIR',
+  'TRIMTAB_N8N_ENABLED',
   'TRIMTAB_N8N_FILE',
+  'TRIMTAB_N8N_SECRET',
+  'TRIMTAB_N8N_TOKEN',
 ]);
 
-/** The environment with what was set in the console over it (ADR 0031): variables, then settings. */
+/**
+ * The environment with what was set in the console over it (ADR 0031): only tenant settings,
+ * never `var:*` variables (those only resolve `${VAR}` references in YAML files, so `var:HOST` or
+ * `var:PORT` cannot override installation settings).
+ */
 export function environmentWith(env: NodeJS.ProcessEnv, stored: StoredConfiguration): NodeJS.ProcessEnv {
-  return { ...env, ...stored.variables, ...stored.settings };
+  return { ...env, ...stored.settings };
+}
+
+/** The variable lookup environment for `${VAR}` references in YAML files: host env plus console `var:*`. */
+export function variablesEnvWith(env: NodeJS.ProcessEnv, stored: StoredConfiguration): NodeJS.ProcessEnv {
+  return { ...env, ...stored.variables };
 }
 
 /** Whether a tenant may set this in its file or the console: the settings it has of its own. */
@@ -81,7 +96,7 @@ export function isTenantSetting(name: string): boolean {
 }
 
 /** Settings that hold secrets: only references to environment variables, never values. */
-const SECRET = /_(PASSWORD|TOKEN|API_KEY)$/;
+const SECRET = /_(PASSWORD|TOKEN|API_KEY|SECRET)$/;
 const REFERENCE = /^\$\{([A-Z_][A-Z0-9_]*)\}$/;
 
 /** Where tenants' configuration files are: `<dir>/<tenant>.yaml`. */
@@ -112,16 +127,29 @@ export async function loadTenantConfig(
     // Kept apart per tenant unless the file says otherwise.
     TRIMTAB_WORKSPACE_DIR: join('data', 'tenants', tenantId, 'workspaces'),
     TRIMTAB_RUNS_DIR: join('data', 'tenants', tenantId, 'runs'),
-    // A tenant's pipeline starts only if its file asks for it.
+    // A tenant's pipeline starts only if its file or console asks for it.
     TRIMTAB_PIPELINE: 'off',
   };
-  for (const name of INSTALLATION_SETTINGS) if (env[name] !== undefined) tenantEnv[name] = env[name];
+  // Inherit host runtime executable paths (operator-controlled) so non-default tenants can run installed CLIs.
+  for (const name of [
+    ...INSTALLATION_SETTINGS,
+    'TRIMTAB_CLAUDE_COMMAND',
+    'TRIMTAB_CLAUDE_COMMAND_ARGS',
+    'TRIMTAB_CODEX_COMMAND',
+    'TRIMTAB_CODEX_COMMAND_ARGS',
+    'TRIMTAB_GEMINI_COMMAND',
+    'TRIMTAB_GEMINI_COMMAND_ARGS',
+  ]) {
+    if (env[name] !== undefined) tenantEnv[name] = env[name];
+  }
   for (const [name, raw] of Object.entries(doc as Record<string, unknown>)) {
     if (!TENANT_SETTINGS.has(name)) {
       const why = (INSTALLATION_SETTINGS as readonly string[]).includes(name) ? 'is the same for every tenant' : 'is not a tenant setting';
       throw new Error(`${file}: ${name} ${why}`);
     }
     if (typeof raw !== 'string' && typeof raw !== 'number' && typeof raw !== 'boolean') throw new Error(`${file}: ${name} must be a single value`);
+    // If the console already overrides this key, don't fail on an unset `${VAR}` reference in the file.
+    if (stored.settings[name] !== undefined) continue;
     tenantEnv[name] = resolveValue(file, name, String(raw), resolving);
   }
   // What was set in the console goes over the file (ADR 0031).

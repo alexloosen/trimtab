@@ -29,6 +29,20 @@ test('the audit log can be filtered by case and paged', async () => {
   const body = page.json<{ entries: AuditEntry[]; nextAfterSeq: number }>();
   assert.deepEqual(body.entries.map((e) => e.subject.id), [second.id]);
   assert.equal(body.nextAfterSeq, firstOpened.seq + 1);
+
+  // Reverse paging (newest first) + eventType and actorId filtering.
+  const desc = await api.inject({ method: 'GET', url: '/api/audit?order=desc&limit=2' });
+  const descBody = desc.json<{ entries: AuditEntry[]; nextBeforeSeq?: number }>();
+  assert.equal(descBody.entries.length, 2);
+  assert.ok(descBody.entries[0]!.seq > descBody.entries[1]!.seq);
+  assert.equal(descBody.nextBeforeSeq, descBody.entries[1]!.seq);
+
+  const older = await api.inject({ method: 'GET', url: `/api/audit?order=desc&beforeSeq=${descBody.nextBeforeSeq}&limit=2` });
+  const olderBody = older.json<{ entries: AuditEntry[] }>();
+  assert.ok(olderBody.entries.every((e) => e.seq < descBody.nextBeforeSeq!));
+
+  const filtered = await api.inject({ method: 'GET', url: '/api/audit?eventType=action.proposed&actorId=clarifier' });
+  assert.equal(filtered.json<{ entries: AuditEntry[] }>().entries.length, 1);
 });
 
 test('verify reports the whole chain', async () => {

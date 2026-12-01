@@ -8,6 +8,40 @@ import { promisify } from 'node:util';
 
 const run = promisify(execFile);
 
+/** System variables git needs without leaking Trimtab's database URL, encryption keys, or connector secrets. */
+const GIT_SYSTEM_VARIABLES = [
+  'PATH',
+  'PATHEXT',
+  'SYSTEMROOT',
+  'WINDIR',
+  'COMSPEC',
+  'HOME',
+  'USERPROFILE',
+  'APPDATA',
+  'LOCALAPPDATA',
+  'TEMP',
+  'TMP',
+  'TMPDIR',
+  'USERNAME',
+  'USER',
+  'LANG',
+  'LC_ALL',
+  'HTTP_PROXY',
+  'HTTPS_PROXY',
+  'NO_PROXY',
+  'SSL_CERT_FILE',
+  'SSL_CERT_DIR',
+];
+
+function safeGitEnv(source: NodeJS.ProcessEnv): Record<string, string> {
+  const allowed = new Set(GIT_SYSTEM_VARIABLES.map((name) => name.toUpperCase()));
+  const env: Record<string, string> = {};
+  for (const [name, value] of Object.entries(source)) {
+    if (value !== undefined && allowed.has(name.toUpperCase())) env[name] = value;
+  }
+  return env;
+}
+
 /** A commit as git describes it; the connector adds the repository and its web address. */
 export interface CommitInfo {
   sha: string;
@@ -232,7 +266,7 @@ export class GitWorkspace {
   async #git(cwd: string, args: string[]): Promise<string> {
     const basic = Buffer.from(`x-access-token:${this.#settings.token}`).toString('base64');
     const env = {
-      ...process.env,
+      ...safeGitEnv(process.env),
       GIT_TERMINAL_PROMPT: '0',
       GIT_CONFIG_COUNT: '2',
       GIT_CONFIG_KEY_0: 'http.extraHeader',

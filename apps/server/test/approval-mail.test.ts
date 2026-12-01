@@ -294,3 +294,20 @@ test('a mailbox for approvals only leaves other mail unread and opens no case', 
     await client.logout();
   }
 });
+
+test('amending a queued action invalidates previously emailed approval codes so old replies cannot approve edited content', async () => {
+  const action = await proposeQueued();
+  const code = codeOf(mailer.sent[0]);
+
+  await services.actions.amend(action.id, {
+    payload: { subject: 'Edited subject', body: 'Edited body that the email recipient never saw' },
+    by: { type: 'human', id: 'admin' },
+    comment: 'Changed wording',
+  });
+
+  await services.approvals.handleReply(reply(code, 'APPROVE'));
+  const stillQueued = await services.actions.get(action.id);
+  assert.equal(stillQueued.status, 'queued', 'the outdated email code must not approve the amended action');
+  const refused = await auditOf('approval.reply_refused');
+  assert.equal(refused.length, 1);
+});

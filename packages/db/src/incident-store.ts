@@ -318,7 +318,9 @@ export async function containIncident(pool: Pool, id: string, by: Actor): Promis
 export async function resolveIncident(pool: Pool, id: string, resolution: string, by: Actor): Promise<Incident> {
   return withTransaction(pool, async (client) => {
     const row = await lockIncident(client, id);
-    if (row.status === 'resolved') throw new ConflictError(`${incidentReference(Number(row.number))} is resolved already`);
+    if (row.status === 'resolved' || row.status === 'reviewed') {
+      throw new ConflictError(`${incidentReference(Number(row.number))} is ${row.status} already`);
+    }
     const updated = await client.query<IncidentRow>(
       `UPDATE incidents SET status = 'resolved', resolved_at = now(), resolved_by_type = $2, resolved_by_id = $3, resolution = $4, updated_at = now()
        WHERE id = $1 RETURNING *`,

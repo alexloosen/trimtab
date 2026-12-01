@@ -1,4 +1,4 @@
-import { ConflictError, isActorId, ValidationError, type Actor } from '@trimtab/core';
+import { ConflictError, DEFAULT_TENANT_ID, isActorId, PermissionError, ValidationError, type Actor } from '@trimtab/core';
 import { listSettings, recordRestart, saveSettings, type Pool, type SettingChange, type StoredSetting } from '@trimtab/db';
 import { isSecretKey, SETTINGS, settingDescriptor, VARIABLE_NAME, type SettingDescriptor } from '../settings/catalog.ts';
 import { bindingOf, type SecretBox } from '../settings/secret-box.ts';
@@ -22,8 +22,10 @@ export interface SettingsOptions {
   /** Builds the tenant's configuration as the server would at startup, and throws if it couldn't. */
   validate: (stored: StoredConfiguration) => Promise<void>;
   baseline: SettingsBaseline;
-  /** When the running configuration was read: changes after it wait for a restart. */
+  /** When the running configuration was read: changes after it wait for a restart unless live reload is enabled. */
   startedAt: Date;
+  /** Live-reloads this tenant in place after settings are saved; null falls back to requiring a restart. */
+  reload?: (() => Promise<void>) | null;
   /** Stops the server so its supervisor starts it again (ADR 0033); null if nothing would start it again. */
   restart: (() => void) | null;
 }
@@ -33,6 +35,7 @@ export const DEFAULT_SETTINGS_OPTIONS: Omit<SettingsOptions, 'tenantId'> = {
   validate: async () => undefined,
   baseline: { settings: {}, secretsSet: [], n8n: null, pipeline: null, roles: new Map() },
   startedAt: new Date(0),
+  reload: null,
   restart: null,
 };
 
@@ -87,10 +90,37 @@ const changedOf = (row: StoredSetting): Changed => ({ changedBy: row.changedBy, 
 export class SettingsService {
   readonly #pool: Pool;
   readonly #options: SettingsOptions;
+  /** Tracks whether any setting was added, changed, or removed since this instance loaded (covers deletions too). */
+  #dirty = false;
 
   constructor(pool: Pool, options: SettingsOptions) {
     this.#pool = pool;
     this.#options = options;
+  }
+
+  get liveReload(): boolean {
+    return Boolean(this.#options.reload);
+  }
+
+  get baseline(): SettingsBaseline {
+    return this.#options.baseline;
+  }
+
+  get startedAt(): Date {
+    return this.#options.startedAt;
+  }
+
+  get secretsEnabled(): boolean {
+    return this.#options.box !== null;
+  }
+
+  get restartable(): boolean {
+    return this.#options.restart !== null && this.#options.tenantId === DEFAULT_TENANT_ID;
+  }
+
+  /** Decrypted stored settings for server-side assembly and dry-run connection checks; never returned by APIs. */
+  async readStored(): Promise<StoredConfiguration> {
+    return storedConfiguration(await listSettings(this.#pool), this.#options.box, this.#options.tenantId);
   }
 
   async overview(): Promise<SettingsOverview> {
@@ -104,9 +134,9 @@ export class SettingsService {
     const roleIds = new Set([...baseline.roles.keys(), ...rows.filter((row) => row.key.startsWith('doc:role:')).map((row) => row.key.slice('doc:role:'.length))]);
     return {
       secretsEnabled: this.#options.box !== null,
-      pending: this.#pendingIn(rows) > 0,
+      pending: !this.liveReload && (this.#dirty || this.#pendingIn(rows) > 0),
       startedAt: this.#options.startedAt.toISOString(),
-      restartable: this.#options.restart !== null,
+      restartable: this.restartable,
       settings: SETTINGS.map((descriptor) => {
         const row = byKey.get(descriptor.key);
         const secret = descriptor.kind.type === 'secret';
@@ -143,17 +173,27 @@ export class SettingsService {
       throw new ValidationError(`Not saved, the server could not start with it: ${error instanceof Error ? error.message : String(error)}`);
     }
     await saveSettings(this.#pool, changes, by);
+    if (this.#options.reload) {
+      await this.#options.reload();
+    } else {
+      this.#dirty = true;
+    }
     return this.overview();
   }
 
   /**
-   * Restarts the whole server, every tenant's runs included, so that what was changed here applies;
-   * audited as `server.restart_requested`. Running agents are stopped and recorded as interrupted.
+   * Restarts the whole server, every tenant's runs included, so that installation updates apply;
+   * audited as `server.restart_requested`. Restricted to the default tenant's admins so one tenant
+   * cannot disrupt another tenant's runs.
    */
   async restart(by: Actor): Promise<void> {
+    if (this.#options.tenantId !== DEFAULT_TENANT_ID) {
+      throw new PermissionError('Only administrators of the default tenant may restart the server installation');
+    }
     const { restart } = this.#options;
     if (!restart) throw new ConflictError('This server was not started with npm start or as a service, so it can only be restarted the way it was started');
-    await recordRestart(this.#pool, by, this.#pendingIn(await listSettings(this.#pool)));
+    const pending = this.liveReload ? 0 : Math.max(this.#pendingIn(await listSettings(this.#pool)), this.#dirty ? 1 : 0);
+    await recordRestart(this.#pool, by, pending);
     restart();
   }
 

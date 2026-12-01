@@ -9,11 +9,14 @@ import type { PolicyFileStatus } from './services/policy-service.ts';
 
 const REPO_ROOT = fileURLToPath(new URL('../../../', import.meta.url));
 
-export interface Config {
+/**
+ * Installation-wide settings (same for every tenant, always from the environment).
+ * Loaded before the database is reached so tenant settings stored in Postgres never crash startup.
+ */
+export interface InstallationConfig {
   databaseUrl: string;
   host: string;
   port: number;
-  policyFile: string;
   /** Where the built console is; served at / if it exists. */
   consoleDir: string;
   /** Send the session cookie only over HTTPS. Must be on whenever the server is reachable beyond localhost. */
@@ -26,6 +29,16 @@ export interface Config {
   setupCodeFile: string;
   /** Where the key for secrets set in the console is kept if TRIMTAB_SECRET_KEY is not set (ADR 0031). */
   secretKeyFile: string;
+  /** Where people reach the console, for links in notification mails. */
+  publicUrl: string;
+  /** Where tenants' configuration files live: `<tenantsDir>/<tenant>.yaml`. */
+  tenantsDir: string;
+  /** The MCP endpoint as agent processes on this host reach it. */
+  runnerMcpUrl: string;
+}
+
+export interface Config extends InstallationConfig {
+  policyFile: string;
   /** The mailbox customer mail arrives in; null leaves inbound mail off. */
   imap: ImapSettings | null;
   mailPollSeconds: number;
@@ -35,8 +48,6 @@ export interface Config {
   smtp: SmtpSettings | null;
   /** Keep agents' mail simulated in the outbox although SMTP is configured (notifications still go out). */
   simulateMail: boolean;
-  /** Where people reach the console, for links in notification mails. */
-  publicUrl: string;
   /** Sender of outgoing mail, e.g. "Support <support@example.com>". */
   mailFrom: { address: string; name?: string } | null;
   /** IMAP folder for mail.draft (needs inbound mail configured). */
@@ -58,19 +69,28 @@ export interface Config {
   rolesDir: string;
   /** Working directories of runs; removed when a run ends. */
   runsDir: string;
-  /** The MCP endpoint as agent processes on this host reach it. */
-  runnerMcpUrl: string;
   /** GitHub: git.push and pull requests for real, and watching them; null leaves them simulated. */
   github: (GithubConnectorSettings & { pollSeconds: number }) | null;
-  /** The action types n8n workflows carry out (ADR 0024); null: no n8n. */
+  /** Whether n8n workflows are active; false keeps them disabled even if a file or document exists. */
+  n8nEnabled: boolean;
+  /** The action types n8n workflows carry out (ADR 0024); null: no n8n file. */
   n8nFile: string | null;
+  /** Direct encrypted secrets for n8n set in the console, avoiding `${VAR}` indirection. */
+  n8nSecrets: { secret: string | null; token: string | null };
 }
 
 /** A setting that is "on" (the default) or "off". */
-function onOff(name: string, value: string | undefined): boolean {
-  const setting = value ?? 'on';
+function onOff(name: string, value: string | undefined, fallback: 'on' | 'off' = 'on'): boolean {
+  const setting = value === undefined || value === '' ? fallback : value;
   if (setting !== 'on' && setting !== 'off') throw new Error(`${name} must be "on" or "off", got "${setting}"`);
   return setting === 'on';
+}
+
+/** A setting that is "true" or "false" when present. */
+function boolFlag(name: string, value: string | undefined, fallback: boolean): boolean {
+  if (value === undefined || value === '') return fallback;
+  if (value !== 'true' && value !== 'false') throw new Error(`${name} must be "true" or "false", got "${value}"`);
+  return value === 'true';
 }
 
 function pipelineFileFrom(env: NodeJS.ProcessEnv): string | null {
@@ -86,13 +106,22 @@ const RUNTIME_COMMANDS: Record<AgentRuntime, { variable: string; command: string
 };
 
 /** The variable each runtime reads its key from itself, still taken from the environment for compatibility. */
-const RUNTIME_KEY_FALLBACKS: Record<AgentRuntime, string[]> = {
+export const RUNTIME_KEY_FALLBACKS: Record<AgentRuntime, readonly string[]> = {
   'claude-code': ['ANTHROPIC_API_KEY'],
   codex: ['CODEX_API_KEY', 'OPENAI_API_KEY'],
   gemini: ['GEMINI_API_KEY', 'GOOGLE_API_KEY'],
 };
 
-function apiKeyOf(runtime: AgentRuntime, env: NodeJS.ProcessEnv): string | null {
+export function runtimeCommandOf(runtime: AgentRuntime, env: NodeJS.ProcessEnv): { command: string; commandArgs: string[] } {
+  const { variable, command } = RUNTIME_COMMANDS[runtime];
+  return {
+    command: env[variable] ?? command,
+    // Arguments before the program's own, e.g. a script when the command is node (the drill's scripted agent).
+    commandArgs: (env[`${variable}_ARGS`] ?? '').split(' ').filter(Boolean),
+  };
+}
+
+export function apiKeyOf(runtime: AgentRuntime, env: NodeJS.ProcessEnv): string | null {
   for (const name of [RUNTIME_API_KEYS[runtime].setting, ...RUNTIME_KEY_FALLBACKS[runtime]]) {
     const value = env[name]?.trim();
     if (value) return value;
@@ -110,11 +139,8 @@ function runnerFrom(env: NodeJS.ProcessEnv): Config['runner'] {
   }
   const runtimes: NonNullable<Config['runner']>['runtimes'] = {};
   for (const name of names.filter(isAgentRuntime)) {
-    const { variable, command } = RUNTIME_COMMANDS[name];
     runtimes[name] = {
-      command: env[variable] ?? command,
-      // Arguments before the program's own, e.g. a script when the command is node (the drill's scripted agent).
-      commandArgs: (env[`${variable}_ARGS`] ?? '').split(' ').filter(Boolean),
+      ...runtimeCommandOf(name, env),
       apiKey: apiKeyOf(name, env),
     };
   }
@@ -127,6 +153,7 @@ function runnerFrom(env: NodeJS.ProcessEnv): Config['runner'] {
 }
 
 function githubFrom(env: NodeJS.ProcessEnv): Config['github'] {
+  if (!onOff('TRIMTAB_GITHUB_ENABLED', env.TRIMTAB_GITHUB_ENABLED)) return null;
   if (!env.TRIMTAB_GITHUB_TOKEN) return null;
   const repos = (env.TRIMTAB_GITHUB_REPOS ?? '').split(',').map((repo) => repo.trim()).filter(Boolean);
   if (repos.length === 0) throw new Error('TRIMTAB_GITHUB_TOKEN is set, so TRIMTAB_GITHUB_REPOS must name the repositories (owner/name, comma-separated)');
@@ -143,10 +170,11 @@ function githubFrom(env: NodeJS.ProcessEnv): Config['github'] {
 }
 
 function smtpFrom(env: NodeJS.ProcessEnv): SmtpSettings | null {
+  if (!onOff('TRIMTAB_SMTP_ENABLED', env.TRIMTAB_SMTP_ENABLED)) return null;
   if (!env.TRIMTAB_SMTP_HOST) return null;
   // Port 465 speaks TLS from the first byte; a plain connection there only times out, so it
   // implies TLS unless TRIMTAB_SMTP_SECURE says otherwise.
-  const secure = env.TRIMTAB_SMTP_SECURE ? env.TRIMTAB_SMTP_SECURE === 'true' : env.TRIMTAB_SMTP_PORT === '465';
+  const secure = boolFlag('TRIMTAB_SMTP_SECURE', env.TRIMTAB_SMTP_SECURE, env.TRIMTAB_SMTP_PORT === '465');
   return {
     host: env.TRIMTAB_SMTP_HOST,
     port: positiveNumber('TRIMTAB_SMTP_PORT', env.TRIMTAB_SMTP_PORT, secure ? 465 : 587),
@@ -166,10 +194,11 @@ export function parseAddress(value: string | undefined): { address: string; name
 }
 
 function imapFrom(env: NodeJS.ProcessEnv): ImapSettings | null {
+  if (!onOff('TRIMTAB_IMAP_ENABLED', env.TRIMTAB_IMAP_ENABLED)) return null;
   if (!env.TRIMTAB_IMAP_HOST) return null;
   const missing = ['TRIMTAB_IMAP_USER', 'TRIMTAB_IMAP_PASSWORD'].filter((name) => !env[name]);
   if (missing.length > 0) throw new Error(`TRIMTAB_IMAP_HOST is set, so ${missing.join(' and ')} must be set too`);
-  const secure = env.TRIMTAB_IMAP_SECURE !== 'false';
+  const secure = boolFlag('TRIMTAB_IMAP_SECURE', env.TRIMTAB_IMAP_SECURE, true);
   return {
     host: env.TRIMTAB_IMAP_HOST,
     port: positiveNumber('TRIMTAB_IMAP_PORT', env.TRIMTAB_IMAP_PORT, secure ? 993 : 143),
@@ -187,7 +216,8 @@ function positiveNumber(name: string, value: string | undefined, fallback: numbe
   return parsed;
 }
 
-export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
+/** Loads only the installation-wide settings from the environment, without validating any tenant settings. */
+export function loadInstallationConfig(env: NodeJS.ProcessEnv = process.env): InstallationConfig {
   const port = positiveNumber('PORT', env.PORT, 4100);
   if (!Number.isInteger(port) || port > 65535) throw new Error(`PORT must be a port number, got "${env.PORT}"`);
   if (env.TRIMTAB_OPERATOR) {
@@ -197,27 +227,39 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     databaseUrl: env.DATABASE_URL ?? 'postgres://trimtab:trimtab@localhost:5432/trimtab',
     host: env.HOST ?? '127.0.0.1',
     port,
-    policyFile: env.TRIMTAB_POLICY_FILE ?? `${REPO_ROOT}policies/default.yaml`,
     consoleDir: env.TRIMTAB_CONSOLE_DIR ?? `${REPO_ROOT}apps/console/dist`,
-    secureCookies: env.TRIMTAB_SECURE_COOKIES === 'true',
+    secureCookies: boolFlag('TRIMTAB_SECURE_COOKIES', env.TRIMTAB_SECURE_COOKIES, false),
     sessionHours: positiveNumber('TRIMTAB_SESSION_HOURS', env.TRIMTAB_SESSION_HOURS, 12),
     anchorFile: env.TRIMTAB_ANCHOR_FILE ?? `${REPO_ROOT}data/audit-anchors.jsonl`,
     anchorMinutes: positiveNumber('TRIMTAB_ANCHOR_MINUTES', env.TRIMTAB_ANCHOR_MINUTES, 15),
     setupCodeFile: env.TRIMTAB_SETUP_CODE_FILE ?? `${REPO_ROOT}data/setup-code.txt`,
     secretKeyFile: env.TRIMTAB_SECRET_KEY_FILE ?? `${REPO_ROOT}data/secret.key`,
+    publicUrl: env.TRIMTAB_PUBLIC_URL ?? `http://127.0.0.1:${port}`,
+    tenantsDir: env.TRIMTAB_TENANTS_DIR ?? 'tenants',
+    // Agents run on this host: a server listening on all interfaces is still reached locally.
+    runnerMcpUrl: `http://${['0.0.0.0', '::'].includes(env.HOST ?? '') ? '127.0.0.1' : (env.HOST ?? '127.0.0.1')}:${port}/mcp`,
+  };
+}
+
+export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
+  return {
+    ...loadInstallationConfig(env),
+    policyFile: env.TRIMTAB_POLICY_FILE ?? `${REPO_ROOT}policies/default.yaml`,
     imap: imapFrom(env),
     mailPollSeconds: positiveNumber('TRIMTAB_MAIL_POLL_SECONDS', env.TRIMTAB_MAIL_POLL_SECONDS, 60),
     mailOpensCases: onOff('TRIMTAB_MAIL_CASES', env.TRIMTAB_MAIL_CASES),
     ...outgoingMail(env),
-    publicUrl: env.TRIMTAB_PUBLIC_URL ?? `http://127.0.0.1:${port}`,
     github: githubFrom(env),
     runner: runnerFrom(env),
     pipelineFile: pipelineFileFrom(env),
     rolesDir: env.TRIMTAB_ROLES_DIR ?? `${REPO_ROOT}agents/roles`,
     runsDir: env.TRIMTAB_RUNS_DIR ?? `${REPO_ROOT}data/runs`,
+    n8nEnabled: onOff('TRIMTAB_N8N_ENABLED', env.TRIMTAB_N8N_ENABLED),
     n8nFile: env.TRIMTAB_N8N_FILE || null,
-    // Agents run on this host: a server listening on all interfaces is still reached locally.
-    runnerMcpUrl: `http://${['0.0.0.0', '::'].includes(env.HOST ?? '') ? '127.0.0.1' : (env.HOST ?? '127.0.0.1')}:${port}/mcp`,
+    n8nSecrets: {
+      secret: env.TRIMTAB_N8N_SECRET?.trim() || null,
+      token: env.TRIMTAB_N8N_TOKEN?.trim() || null,
+    },
   };
 }
 
@@ -225,7 +267,12 @@ function outgoingMail(env: NodeJS.ProcessEnv): Pick<Config, 'smtp' | 'simulateMa
   const smtp = smtpFrom(env);
   const mailFrom = parseAddress(env.TRIMTAB_MAIL_FROM);
   if (smtp && !mailFrom) throw new Error('TRIMTAB_SMTP_HOST is set, so TRIMTAB_MAIL_FROM must be set too');
-  return { smtp, simulateMail: env.TRIMTAB_SIMULATE_MAIL === 'true', mailFrom, draftsMailbox: env.TRIMTAB_IMAP_DRAFTS_MAILBOX ?? 'Drafts' };
+  return {
+    smtp,
+    simulateMail: boolFlag('TRIMTAB_SIMULATE_MAIL', env.TRIMTAB_SIMULATE_MAIL, false),
+    mailFrom,
+    draftsMailbox: env.TRIMTAB_IMAP_DRAFTS_MAILBOX ?? 'Drafts',
+  };
 }
 
 /**

@@ -15,6 +15,18 @@ export interface SmtpSettings {
   password?: string;
 }
 
+/** Verifies an SMTP connection and credentials without sending mail. */
+export async function checkSmtpConnection(settings: SmtpSettings): Promise<string> {
+  const { host, port, secure, user, password } = settings;
+  const transport = nodemailer.createTransport({ host, port, secure, auth: user ? { user, pass: password } : undefined });
+  try {
+    await transport.verify();
+    return `${host} accepts the login`;
+  } finally {
+    transport.close();
+  }
+}
+
 export interface ImapDraftSettings {
   host: string;
   port: number;

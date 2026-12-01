@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { existsSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
@@ -6,14 +7,16 @@ import { ImapFlow } from 'imapflow';
 import { DEFAULT_TENANT_ID, type Actor, type Agent, type Role, type User } from '@trimtab/core';
 import { Installation, type Pool } from '@trimtab/db';
 import { shadowedRules, type Policy } from '@trimtab/policy';
-import { anchorFileFor, describePolicyFile, loadConfig, loadPipeline, loadPolicy, parseAddress, type Config } from './config.ts';
+import { anchorFileFor, describePolicyFile, loadConfig, loadInstallationConfig, loadPipeline, loadPolicy, parseAddress, pipelineFrom, type Config } from './config.ts';
 import { resetDemo } from './demo-reset.ts';
 import { SmtpMailer } from './mail/mailer.ts';
 import { parseMail } from './mail/parse-mail.ts';
 import { loadRoles } from './runner/roles.ts';
 import { SecretBox } from './settings/secret-box.ts';
+import { NOTHING_STORED, type StoredConfiguration } from './settings/stored.ts';
 import { seedDemo } from './demo.ts';
 import { checkedPolicy, createServices, FileAnchorSink, StoredPolicy, type AgentWithToken, type Services, type UserWithPassword } from './services/index.ts';
+import { readStoredConfiguration } from './tenant-assembly.ts';
 import { configForTenant } from './tenant-config.ts';
 import { servicesForTenant } from './tenant-services.ts';
 
@@ -332,6 +335,26 @@ const COMMANDS: Record<string, Command> = {
   },
 };
 
+async function storedForCli(tenantId: string, filesOnly: boolean): Promise<StoredConfiguration> {
+  if (filesOnly) return NOTHING_STORED;
+  const install = loadInstallationConfig();
+  const installation = new Installation(install.databaseUrl);
+  try {
+    let box: SecretBox | null = null;
+    if (process.env.TRIMTAB_SECRET_KEY) {
+      box = new SecretBox(Buffer.from(process.env.TRIMTAB_SECRET_KEY, 'base64'));
+    } else if (existsSync(install.secretKeyFile)) {
+      box = new SecretBox(Buffer.from((await readFile(install.secretKeyFile, 'utf8')).trim(), 'base64'));
+    }
+    return await readStoredConfiguration(installation.pool(tenantId), tenantId, box);
+  } catch {
+    // Database unreachable or unmigrated yet: fall back cleanly to files & env.
+    return NOTHING_STORED;
+  } finally {
+    await installation.end();
+  }
+}
+
 async function run(argv: string[]): Promise<number> {
   const { positionals, values } = parseArgs({
     args: argv,
@@ -346,12 +369,14 @@ async function run(argv: string[]): Promise<number> {
       mailbox: { type: 'string' },
       subject: { type: 'string' },
       case: { type: 'string' },
+      'files-only': { type: 'boolean' },
       yes: { type: 'boolean' },
       main: { type: 'boolean' },
       help: { type: 'boolean', short: 'h' },
     },
   });
   const name = positionals.slice(0, 2).join(' ');
+  const filesOnly = values['files-only'] === true;
 
   if (name === 'demo reset') {
     if (!values.yes) throw new UsageError('trimtab demo reset --yes [--main]   (deletes all data in the _demo database)');
@@ -373,7 +398,8 @@ Password for ${id} (shown only once):
   }
 
   if (name === 'demo mail') {
-    const config = await configForTenant(values.tenant ?? DEFAULT_TENANT_ID, process.env);
+    const tenantId = values.tenant ?? DEFAULT_TENANT_ID;
+    const config = await configForTenant(tenantId, process.env, undefined, await storedForCli(tenantId, filesOnly));
     const text = positionals.slice(2).join(' ').trim();
     if (!text) throw new UsageError('trimtab demo mail [--from <address>] [--subject <subject>] [--case TT-<n>] <text>');
     if (!config.smtp || !config.mailFrom) throw new Error('demo mail needs TRIMTAB_SMTP_HOST and TRIMTAB_MAIL_FROM');
@@ -397,7 +423,8 @@ Password for ${id} (shown only once):
   }
 
   if (name === 'demo inbox') {
-    const config = await configForTenant(values.tenant ?? DEFAULT_TENANT_ID, process.env);
+    const tenantId = values.tenant ?? DEFAULT_TENANT_ID;
+    const config = await configForTenant(tenantId, process.env, undefined, await storedForCli(tenantId, filesOnly));
     const address = requireId(positionals.slice(2), 'trimtab demo inbox <address> [--mailbox <name>]');
     if (!config.imap) throw new Error('demo inbox needs TRIMTAB_IMAP_HOST');
     // Trimtab's own mailbox with its account; anyone else's as GreenMail allows: the address as login and password.
@@ -451,14 +478,19 @@ ${mail.text.trim()}
   }
 
   if (name === 'pipeline check') {
-    const config = await configForTenant(values.tenant ?? DEFAULT_TENANT_ID, process.env);
+    const tenantId = values.tenant ?? DEFAULT_TENANT_ID;
+    const stored = await storedForCli(tenantId, filesOnly);
+    const config = await configForTenant(tenantId, process.env, undefined, stored);
     if (!config.pipelineFile) {
       console.log('The pipeline is off (TRIMTAB_PIPELINE=off).');
       return 0;
     }
-    const roles = await loadRoles(config.rolesDir);
-    const pipeline = await loadPipeline(config.pipelineFile, roles.keys());
-    console.log(`${config.pipelineFile} is valid: ${pipeline.version}, ${pipeline.rules.length} rules, at most ${pipeline.maxRunsPerCase} runs per case`);
+    const roles = await loadRoles(config.rolesDir, stored.documents.roles);
+    const pipeline = stored.documents.pipeline
+      ? pipelineFrom(stored.documents.pipeline, 'The pipeline set in the console', roles.keys())
+      : await loadPipeline(config.pipelineFile, roles.keys());
+    const source = stored.documents.pipeline ? 'Console pipeline' : config.pipelineFile;
+    console.log(`${source} is valid: ${pipeline.version}, ${pipeline.rules.length} rules, at most ${pipeline.maxRunsPerCase} runs per case`);
     return 0;
   }
 
@@ -468,16 +500,17 @@ ${mail.text.trim()}
     return name === '' || name === 'help' || values.help ? 0 : 2;
   }
 
-  const config = loadConfig();
-  const installation = new Installation(config.databaseUrl);
+  const install = loadInstallationConfig();
+  const installation = new Installation(install.databaseUrl);
   const tenantId = values.tenant ?? DEFAULT_TENANT_ID;
   try {
     // Before the first migration there is no tenant list to check against; the default tenant always exists.
     if (tenantId !== DEFAULT_TENANT_ID) await installation.tenant(tenantId);
     const pool = installation.pool(tenantId);
-    const services = servicesForTenant(installation, tenantId, { anchors: new FileAnchorSink(anchorFileFor(config.anchorFile, tenantId)) });
+    const services = servicesForTenant(installation, tenantId, { anchors: new FileAnchorSink(anchorFileFor(install.anchorFile, tenantId)) });
     const options = { description: values.description, name: values.name, role: values.role, reason: values.reason };
-    const tenantConfig = await configForTenant(tenantId, process.env);
+    const stored = name === 'db migrate' || filesOnly ? NOTHING_STORED : await storedForCli(tenantId, false);
+    const tenantConfig = await configForTenant(tenantId, process.env, undefined, stored);
     return await command({ services, pool, installation, config: tenantConfig, args: positionals.slice(2), options });
   } finally {
     await installation.end();

@@ -6,6 +6,7 @@ import { DEFAULT_TENANT_ID } from '@trimtab/core';
 import type { Installation, Pool } from '@trimtab/db';
 import type { Pipeline } from '@trimtab/pipeline';
 import Fastify, { type FastifyInstance } from 'fastify';
+import type { Config } from './config.ts';
 import { actionRoutes } from './routes/action-routes.ts';
 import { agentRoutes } from './routes/agent-routes.ts';
 import { auditRoutes } from './routes/audit-routes.ts';
@@ -78,6 +79,10 @@ export interface TenantOptions {
   areas?: SetupArea[];
   /** Configuration set in the console (ADR 0031): its key, its baseline and how to check it. */
   settings?: Omit<SettingsOptions, 'tenantId'>;
+  /** Effective active tenant config for structured config views and dry-run connection checks. */
+  config?: Config | null;
+  /** Releases connections held by this tenant's setup (e.g. SMTP transport) on reload or shutdown. */
+  close?: () => void;
 }
 
 export interface AppOptions extends TenantOptions {
@@ -92,6 +97,12 @@ export interface AppOptions extends TenantOptions {
   installation?: Installation;
   /** What another tenant works with, from its configuration (ADR 0023); nothing if not given. */
   tenantOptions?: (tenantId: string) => TenantOptions | undefined;
+  /**
+   * Asynchronously loads fresh TenantOptions from Postgres & files for any tenant (including the
+   * default tenant). When provided, saving settings in the console live-reloads that tenant in place
+   * without restarting the server, and newly added tenants pick up full settings support immediately.
+   */
+  loadTenantOptions?: (tenantId: string) => Promise<TenantOptions | undefined>;
   /**
    * Run the background jobs in this process: the executor loop, scheduled anchoring and the mail
    * watcher, all stopped when the app closes (anchoring once more on the way out). Off by default
@@ -118,9 +129,13 @@ export interface AppOptions extends TenantOptions {
 
 /** A tenant's services together with the watchers that feed them. */
 interface RunningTenant {
+  tenantId: string;
+  pool: Pool;
+  policy: PolicySource;
   services: Services;
   mailWatcher: ImapMailWatcher | null;
   pullRequestWatcher: PullRequestWatcher | null;
+  close?: () => void;
 }
 
 async function startTenant({ services, mailWatcher, pullRequestWatcher }: RunningTenant): Promise<void> {
@@ -151,31 +166,71 @@ async function stopTenant({ services, mailWatcher, pullRequestWatcher }: Running
 export function buildApp(options: AppOptions): FastifyInstance {
   const { pool, policy, runBackgroundJobs = false, secureCookies = false, consoleDir, logger = false } = options;
   const sessionHours = options.sessionHours ?? DEFAULT_AUTH_OPTIONS.sessionHours;
+  const anchorIntervalMs = options.anchorIntervalMs ?? DEFAULT_ANCHORING_OPTIONS.intervalMs;
+  const publicUrl = options.publicUrl ?? DEFAULT_NOTIFICATION_OPTIONS.publicUrl;
   // Reject unknown fields instead of silently dropping them (Fastify's default).
   const app = Fastify({ logger, ajv: { customOptions: { removeAdditional: false } } });
   const logged = (what: string) => (error: unknown) => app.log.error(error, what);
 
+  const running = new Map<string, RunningTenant>();
+  const reloads = new Map<string, Promise<Services>>();
+
+  /** Rebuilds and swaps one tenant's services, connectors, and watchers in place without restarting the server. */
+  async function reloadTenant(tenantId: string): Promise<Services> {
+    if (!options.loadTenantOptions) throw new Error('Live reload is not enabled on this server');
+    const inFlight = reloads.get(tenantId);
+    if (inFlight) return inFlight;
+    const task = (async () => {
+      const previous = running.get(tenantId);
+      const tenantPool = previous?.pool ?? (tenantId === DEFAULT_TENANT_ID ? pool : options.installation!.pool(tenantId));
+      const tenantPolicy = previous?.policy ?? (tenantId === DEFAULT_TENANT_ID ? policy : new StoredPolicy(tenantPool));
+      const fresh = (await options.loadTenantOptions!(tenantId)) ?? {};
+      const next = buildTenant(tenantId, tenantPool, tenantPolicy, fresh);
+      if (runBackgroundJobs && previous) await stopTenant(previous);
+      previous?.close?.();
+      running.set(tenantId, next);
+      tenants.replace(tenantId, next.services);
+      if (runBackgroundJobs) await startTenant(next);
+      return next.services;
+    })().finally(() => {
+      reloads.delete(tenantId);
+    });
+    reloads.set(tenantId, task);
+    return task;
+  }
+
   /** One tenant's services and watchers, from what it works with. */
   function buildTenant(tenantId: string, tenantPool: Pool, tenantPolicy: PolicySource, tenant: TenantOptions): RunningTenant {
     const label = tenantId === DEFAULT_TENANT_ID ? '' : ` (${tenantId})`;
+    const settingsOption = tenant.settings
+      ? {
+          ...tenant.settings,
+          reload: tenant.settings.reload !== undefined ? tenant.settings.reload : options.loadTenantOptions ? () => reloadTenant(tenantId).then(() => undefined) : null,
+        }
+      : undefined;
     const services = createServices(tenantPool, tenantPolicy, {
       tenantId,
       auth: { sessionHours },
       execution: { ...DEFAULT_EXECUTION_OPTIONS, onError: logged(`Executor error${label}`) },
-      anchoring: { intervalMs: options.anchorIntervalMs ?? DEFAULT_ANCHORING_OPTIONS.intervalMs, onError: logged(`Anchoring error${label}`) },
+      anchoring: { intervalMs: anchorIntervalMs, onError: logged(`Anchoring error${label}`) },
       breakers: { ...DEFAULT_BREAKER_OPTIONS, onError: logged(`Breaker error${label}`) },
       trustRamp: { onError: logged(`Trust ramp error${label}`) },
       callbacks: { ...DEFAULT_CALLBACK_OPTIONS, sender: tenant.callbacks ?? null, onError: logged(`Callback error${label}`) },
       catalog: tenant.catalog,
       setup: tenant.areas ?? [],
-      ...(tenant.settings ? { settings: tenant.settings } : {}),
+      ...(settingsOption ? { settings: settingsOption } : {}),
+      config: {
+        config: tenant.config ?? null,
+        publicUrl,
+        anchorMinutes: Math.round(anchorIntervalMs / 60_000),
+      },
       anchors: tenant.anchors ?? new MemoryAnchorSink(),
       runner: { ...(tenant.runner ?? DEFAULT_RUNNER_OPTIONS), onError: logged(`Runner error${label}`) },
       pipeline: { ...DEFAULT_PIPELINE_OPTIONS, pipeline: tenant.pipeline ?? null, onError: logged(`Pipeline error${label}`) },
       notifications: {
         ...DEFAULT_NOTIFICATION_OPTIONS,
         mailer: tenant.mailer ?? null,
-        publicUrl: options.publicUrl ?? DEFAULT_NOTIFICATION_OPTIONS.publicUrl,
+        publicUrl,
         onError: logged(`Notification error${label}`),
       },
     } satisfies Partial<ServiceOptions>);
@@ -191,22 +246,24 @@ export function buildApp(options: AppOptions): FastifyInstance {
           onError: logged(`Pull request watcher error${label}`),
         })
       : null;
-    return { services, mailWatcher, pullRequestWatcher };
+    return { tenantId, pool: tenantPool, policy: tenantPolicy, services, mailWatcher, pullRequestWatcher, close: tenant.close };
   }
 
-  const running: RunningTenant[] = [buildTenant(DEFAULT_TENANT_ID, pool, policy, options)];
+  const defaultTenant = buildTenant(DEFAULT_TENANT_ID, pool, policy, options);
+  running.set(DEFAULT_TENANT_ID, defaultTenant);
   // Other tenants (ADR 0022) work with what their configuration gives them, and nothing of the
   // default tenant's, so no tenant acts with another's credentials (ADR 0023).
   const tenants = new TenantServices({
-    default: running[0]!.services,
+    default: defaultTenant.services,
     installation: options.installation ?? null,
-    factory: (tenantId, tenantPool) => {
-      const tenant = buildTenant(tenantId, tenantPool, new StoredPolicy(tenantPool), options.tenantOptions?.(tenantId) ?? {});
-      running.push(tenant);
+    factory: async (tenantId, tenantPool) => {
+      const tenantOpts = options.tenantOptions?.(tenantId) ?? (options.loadTenantOptions ? await options.loadTenantOptions(tenantId) : undefined) ?? {};
+      const tenant = buildTenant(tenantId, tenantPool, new StoredPolicy(tenantPool), tenantOpts);
+      running.set(tenantId, tenant);
       return tenant.services;
     },
     onBuilt: (built) => {
-      const tenant = running.find((candidate) => candidate.services === built);
+      const tenant = running.get(built.tenantId);
       if (runBackgroundJobs && tenant) startTenant(tenant).catch(logged(`Could not start the background jobs of ${built.tenantId}`));
     },
   });
@@ -225,7 +282,7 @@ export function buildApp(options: AppOptions): FastifyInstance {
       await api.register(caseRoutes);
       await api.register(actionRoutes);
       await api.register(runRoutes);
-      await api.register(setupRoutes);
+      await api.register(setupRoutes, { tenants });
       await api.register(pipelineRoutes);
       await api.register(switchRoutes);
       await api.register(incidentRoutes);
@@ -246,17 +303,24 @@ export function buildApp(options: AppOptions): FastifyInstance {
 
   if (runBackgroundJobs) {
     app.addHook('onReady', async () => {
-      await startTenant(running[0]!);
+      await startTenant(running.get(DEFAULT_TENANT_ID)!);
       // The other tenants' jobs start as their services are built.
       await tenants.loadAll();
     });
     app.addHook('onClose', async () => {
-      for (const tenant of running) await stopTenant(tenant);
+      for (const tenant of running.values()) {
+        await stopTenant(tenant);
+        tenant.close?.();
+      }
+    });
+  } else {
+    app.addHook('onClose', async () => {
+      for (const tenant of running.values()) tenant.close?.();
     });
   }
 
   const { onReady } = options;
-  if (onReady) app.addHook('onReady', () => onReady(running[0]!.services));
+  if (onReady) app.addHook('onReady', () => onReady(tenants.default));
 
   return app;
 }

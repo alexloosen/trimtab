@@ -2,18 +2,19 @@ import { DEFAULT_TENANT_ID, NotFoundError } from '@trimtab/core';
 import type { Installation, Pool } from '@trimtab/db';
 import { createServices, StoredPolicy, type ServiceOptions, type Services } from './services/index.ts';
 
-/** Builds a tenant's services from its pool. */
-export type ServicesFactory = (tenantId: string, pool: Pool) => Services;
+/** Builds a tenant's services from its pool; may load stored settings asynchronously. */
+export type ServicesFactory = (tenantId: string, pool: Pool) => Promise<Services> | Services;
 
 /**
- * The services of every tenant the server serves (ADR 0022), built on first use and kept. The
- * default tenant's services are given; the others come from the installation, if there is one.
+ * The services of every tenant the server serves (ADR 0022), built on first use and kept.
+ * Supports atomic in-place replacement via `replace()` for per-tenant live reload.
  */
 export class TenantServices {
-  readonly #default: Services;
+  #default: Services;
   readonly #installation: Installation | null;
   readonly #factory: ServicesFactory;
   readonly #built = new Map<string, Services>();
+  readonly #building = new Map<string, Promise<Services>>();
   /** Called once for each tenant's services when they are built, e.g. to start their background jobs. */
   readonly #onBuilt: (services: Services) => void;
 
@@ -28,20 +29,35 @@ export class TenantServices {
     return this.#default;
   }
 
+  /** Atomically swaps the live services for a tenant after a live configuration reload. */
+  replace(tenantId: string, services: Services): void {
+    if (tenantId === DEFAULT_TENANT_ID) {
+      this.#default = services;
+    } else {
+      this.#built.set(tenantId, services);
+    }
+  }
+
   /** A tenant's services; NotFoundError for a tenant the installation doesn't have. */
   async get(tenantId: string): Promise<Services> {
     if (tenantId === DEFAULT_TENANT_ID) return this.#default;
     const built = this.#built.get(tenantId);
     if (built) return built;
+    const pending = this.#building.get(tenantId);
+    if (pending) return pending;
     if (!this.#installation) throw new NotFoundError('Tenant', tenantId);
-    await this.#installation.tenant(tenantId);
-    // Another request may have built them while we checked.
-    const raced = this.#built.get(tenantId);
-    if (raced) return raced;
-    const services = this.#factory(tenantId, this.#installation.pool(tenantId));
-    this.#built.set(tenantId, services);
-    this.#onBuilt(services);
-    return services;
+    const installation = this.#installation;
+    const loading = (async () => {
+      await installation.tenant(tenantId);
+      const services = await this.#factory(tenantId, installation.pool(tenantId));
+      this.#built.set(tenantId, services);
+      this.#onBuilt(services);
+      return services;
+    })().finally(() => {
+      this.#building.delete(tenantId);
+    });
+    this.#building.set(tenantId, loading);
+    return loading;
   }
 
   /** A tenant's id and name, as people see it. */

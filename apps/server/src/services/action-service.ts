@@ -128,10 +128,26 @@ export class ActionService {
       throw new ValidationError('The amendment changes nothing');
     }
     this.#catalog.validate({ type: action.type, target, payload });
-    const evaluation = evaluate(await this.#policy.current(), { type: action.type, agentId: action.agentId, target, reversible: this.reversible(action.type) });
-    if (evaluation.decision === 'deny') throw new PermissionError(`The policy would refuse the amended action: ${evaluation.reason}`);
     const comment = command.comment?.trim() || null;
-    return amendAction(this.#pool, id, { target, payload, evaluation, by: command.by, comment });
+    return amendAction(this.#pool, id, {
+      target,
+      payload,
+      by: command.by,
+      comment,
+      rate: async (client, before) => {
+        const policy = await this.#policy.forDecision(client);
+        const evaluation = evaluate(policy, {
+          type: before.type,
+          agentId: before.agentId,
+          target,
+          reversible: this.reversible(before.type),
+        });
+        if (evaluation.decision === 'deny') {
+          throw new PermissionError(`The policy would refuse the amended action: ${evaluation.reason}`);
+        }
+        return evaluation;
+      },
+    });
   }
 
   /** A human approves or rejects a queued action. Throws ConflictError if it isn't queued. */

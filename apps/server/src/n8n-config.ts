@@ -37,20 +37,34 @@ function objectSchema(value: unknown, where: string): JsonSchema {
   return schema;
 }
 
+/** Direct secrets set in the console (`TRIMTAB_N8N_SECRET`, `TRIMTAB_N8N_TOKEN`) so the UI needs no `${VAR}` indirection. */
+export interface DirectN8nSecrets {
+  secret?: string | null;
+  token?: string | null;
+}
+
 /**
  * The action types a tenant's n8n workflows carry out, and how to reach them (ADR 0024), from the
- * file `TRIMTAB_N8N_FILE` names. The shared secret is a `${VARIABLE}` reference, read from `env`.
+ * file `TRIMTAB_N8N_FILE` names. The shared secret is a `${VARIABLE}` reference, read from `env`,
+ * or supplied directly via encrypted console settings.
  */
-export async function loadN8nSettings(file: string, env: NodeJS.ProcessEnv): Promise<N8nSettings> {
-  return parseN8nSettings(await readFile(file, 'utf8'), file, env);
+export async function loadN8nSettings(file: string, env: NodeJS.ProcessEnv, direct?: DirectN8nSecrets): Promise<N8nSettings> {
+  return parseN8nSettings(await readFile(file, 'utf8'), file, env, direct);
 }
 
 /** The same from text, e.g. as set in the console (ADR 0031); `file` names where it came from in errors. */
-export function parseN8nSettings(source: string, file: string, env: NodeJS.ProcessEnv): N8nSettings {
+export function parseN8nSettings(source: string, file: string, env: NodeJS.ProcessEnv, direct?: DirectN8nSecrets): N8nSettings {
   const doc = record(parse(source) ?? {}, file);
   for (const key of Object.keys(doc)) if (!['baseUrl', 'secret', 'token', 'types', 'timeoutSeconds'].includes(key)) throw new Error(`${file}: ${key} is not a known field`);
-  const secret = secretFrom(file, 'secret', doc.secret, env);
-  const token = doc.token === undefined ? undefined : secretFrom(file, 'token', doc.token, env);
+  const secret =
+    direct?.secret
+      ? direct.secret
+      : doc.secret !== undefined
+        ? secretFrom(file, 'secret', doc.secret, env)
+        : (() => {
+            throw new Error(`${file}: secret is required (set the shared webhook secret or write secret: \${VARIABLE})`);
+          })();
+  const token = direct?.token ? direct.token : doc.token === undefined ? undefined : secretFrom(file, 'token', doc.token, env);
   if (!Array.isArray(doc.types) || doc.types.length === 0) throw new Error(`${file}: types must list at least one action type`);
   const types = doc.types.map((raw, i): N8nActionType => {
     const where = `${file}: types[${i}]`;

@@ -88,10 +88,14 @@ export class CodexLauncher implements AgentLauncher {
   /** An API key set in Trimtab, else a `codex login` (a ChatGPT plan), else none. */
   readonly access: RuntimeAccess | null;
   readonly #settings: LauncherSettings;
+  readonly #env: NodeJS.ProcessEnv;
+  readonly #allowHostAuth: boolean;
 
   constructor(settings: LauncherSettings, env: NodeJS.ProcessEnv = process.env) {
     this.#settings = settings;
-    this.access = settings.apiKey ? 'api-key' : hasCodexLogin(env) ? 'login' : null;
+    this.#env = env;
+    this.#allowHostAuth = settings.allowHostAuth !== false;
+    this.access = settings.apiKey ? 'api-key' : this.#allowHostAuth && hasCodexLogin(env) ? 'login' : null;
   }
 
   async launch(spec: LaunchSpec): Promise<LaunchResult> {
@@ -100,7 +104,12 @@ export class CodexLauncher implements AgentLauncher {
       args: [...this.#settings.commandArgs, ...codexArguments(spec)],
       cwd: spec.workDir,
       // codex exec reads CODEX_API_KEY; OPENAI_API_KEY for what it calls besides.
-      env: agentEnvironment(spec, CODEX_VARIABLES, process.env, this.#settings.apiKey ? { CODEX_API_KEY: this.#settings.apiKey, OPENAI_API_KEY: this.#settings.apiKey } : {}),
+      env: agentEnvironment(
+        spec,
+        this.#allowHostAuth ? CODEX_VARIABLES : [],
+        this.#env,
+        this.#settings.apiKey ? { CODEX_API_KEY: this.#settings.apiKey, OPENAI_API_KEY: this.#settings.apiKey } : {},
+      ),
       input: promptWithRole(spec),
       signal: spec.signal,
     });

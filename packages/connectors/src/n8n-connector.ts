@@ -48,6 +48,15 @@ export function pullRequestIn(value: JsonValue): OpenedPullRequest | string {
   return { repo, number, url, head, base, ...(draft === undefined ? {} : { draft }) };
 }
 
+/** Checks an n8n instance's health endpoint without sending credentials or triggering workflows. */
+export async function checkN8nHealth(baseUrl: string): Promise<string> {
+  const base = new URL(baseUrl);
+  const url = new URL('/healthz', base);
+  const response = await fetch(url, { signal: AbortSignal.timeout(10_000) });
+  if (!response.ok) throw new Error(`n8n at ${base.origin} answered ${response.status} on /healthz`);
+  return `n8n at ${base.origin} is up`;
+}
+
 /** `sha256=<hex>` of the HMAC-SHA256 of the body with the shared secret, as GitHub signs webhooks. */
 export function signN8nBody(secret: string, body: string): string {
   return `sha256=${createHmac('sha256', secret).update(body, 'utf8').digest('hex')}`;

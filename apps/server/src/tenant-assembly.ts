@@ -1,16 +1,16 @@
 import { readFile } from 'node:fs/promises';
-import { DEFAULT_TENANT_ID } from '@trimtab/core';
+import { AGENT_RUNTIMES, DEFAULT_TENANT_ID, RUNTIME_API_KEYS } from '@trimtab/core';
 import { listSettings, type Pool } from '@trimtab/db';
 import { parse } from 'yaml';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { loadConfig, type Config } from './config.ts';
+import { loadConfig, RUNTIME_KEY_FALLBACKS, type Config } from './config.ts';
 import { readRoleFiles } from './runner/roles.ts';
 import type { SettingsBaseline, SettingsOptions } from './services/index.ts';
 import { isSecretKey, SETTINGS } from './settings/catalog.ts';
 import type { SecretBox } from './settings/secret-box.ts';
 import { storedConfiguration, type StoredConfiguration } from './settings/stored.ts';
-import { environmentWith, loadTenantConfig, tenantsDirOf } from './tenant-config.ts';
+import { environmentWith, loadTenantConfig, tenantsDirOf, variablesEnvWith } from './tenant-config.ts';
 import { setUpTenant, type TenantSetup } from './tenant-setup.ts';
 
 /** A tenant's configuration and what it works with. */
@@ -36,11 +36,11 @@ export async function assembleTenant(tenantId: string, env: NodeJS.ProcessEnv, s
   if (tenantId === DEFAULT_TENANT_ID) {
     const withStored = environmentWith(env, stored);
     const config = loadConfig(withStored);
-    return { config, setup: await setUpTenant(config, withStored, stored.documents) };
+    return { config, setup: await setUpTenant(config, variablesEnvWith(env, stored), stored.documents, { allowHostAuth: true }) };
   }
   const config = await loadTenantConfig(tenantId, env, tenantsDirOf(env), stored);
   if (!config) return null;
-  return { config, setup: await setUpTenant(config, { ...env, ...stored.variables }, stored.documents) };
+  return { config, setup: await setUpTenant(config, variablesEnvWith(env, stored), stored.documents, { allowHostAuth: false }) };
 }
 
 async function fileText(file: string | null): Promise<{ file: string; text: string } | null> {
@@ -48,12 +48,33 @@ async function fileText(file: string | null): Promise<{ file: string; text: stri
 }
 
 /** What the tenant's settings say without the console: the environment, or the tenant's file. */
-async function baseSettings(tenantId: string, env: NodeJS.ProcessEnv): Promise<Record<string, string>> {
-  if (tenantId === DEFAULT_TENANT_ID) return Object.fromEntries(SETTINGS.flatMap(({ key }) => (env[key] === undefined ? [] : [[key, env[key]]])));
+async function baseSettings(tenantId: string, env: NodeJS.ProcessEnv): Promise<{ settings: Record<string, string>; secretsSet: string[] }> {
+  if (tenantId === DEFAULT_TENANT_ID) {
+    const settings: Record<string, string> = {};
+    const secretsSet: string[] = [];
+    for (const { key } of SETTINGS) {
+      const value = env[key];
+      if (value === undefined || value === '') continue;
+      if (isSecretKey(key)) secretsSet.push(key);
+      else settings[key] = value;
+    }
+    // Also surface provider fallback env vars (ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY, etc.).
+    for (const runtime of AGENT_RUNTIMES) {
+      const key = RUNTIME_API_KEYS[runtime].setting;
+      if (!secretsSet.includes(key) && RUNTIME_KEY_FALLBACKS[runtime].some((name) => Boolean(env[name]?.trim()))) {
+        secretsSet.push(key);
+      }
+    }
+    return { settings, secretsSet };
+  }
   const file = join(tenantsDirOf(env), `${tenantId}.yaml`);
-  if (!existsSync(file)) return {};
+  if (!existsSync(file)) return { settings: {}, secretsSet: [] };
   const doc: unknown = parse(await readFile(file, 'utf8')) ?? {};
-  return Object.fromEntries(Object.entries(doc as Record<string, unknown>).map(([key, value]) => [key, String(value)]));
+  const entries = Object.entries(doc as Record<string, unknown>).map(([key, value]) => [key, String(value)] as const);
+  return {
+    settings: Object.fromEntries(entries.filter(([key]) => !isSecretKey(key))),
+    secretsSet: entries.filter(([key]) => isSecretKey(key)).map(([key]) => key),
+  };
 }
 
 /**
@@ -68,12 +89,13 @@ export async function settingsOptionsFor(
 ): Promise<Omit<SettingsOptions, 'tenantId'>> {
   const base = await baseSettings(tenantId, env);
   const config = assembled?.config ?? null;
+  const rolesDir = config?.rolesDir ?? loadConfig({}).rolesDir;
   const baseline: SettingsBaseline = {
-    settings: Object.fromEntries(Object.entries(base).filter(([key]) => !isSecretKey(key))),
-    secretsSet: Object.keys(base).filter((key) => isSecretKey(key)),
+    settings: base.settings,
+    secretsSet: base.secretsSet,
     n8n: await fileText(config?.n8nFile ?? null),
     pipeline: await fileText(config?.pipelineFile ?? null),
-    roles: config ? await readRoleFiles(config.rolesDir) : new Map(),
+    roles: await readRoleFiles(rolesDir),
   };
   return {
     box,

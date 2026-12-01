@@ -63,6 +63,7 @@ export const runRoutes: FastifyPluginAsync = async (api) => {
     const access = runs.runtimeAccess();
     return {
       enabled: runs.enabled,
+      repos: runs.repos(),
       // Available: set up here and able to authenticate; access says how (ADR 0032).
       runtimes: AGENT_RUNTIMES.map((id) => ({ id, name: RUNTIME_NAMES[id], setUp: access.has(id), access: access.get(id) ?? null, available: (access.get(id) ?? null) !== null })),
       roles: (await runs.assignments()).map(({ role: { id, description, workspace, tools, allow, runtime, model }, assignment }) => ({

@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { loadConfig } from '../src/config.ts';
+import { loadConfig, loadInstallationConfig } from '../src/config.ts';
+import { environmentWith } from '../src/tenant-config.ts';
+import { NOTHING_STORED } from '../src/settings/stored.ts';
 
 const SMTP = { TRIMTAB_SMTP_HOST: 'mail.example.com', TRIMTAB_MAIL_FROM: 'bot@example.com' };
 
@@ -14,4 +16,32 @@ test('SMTP defaults to STARTTLS on 587, and TRIMTAB_SMTP_SECURE=true alone means
   assert.deepEqual([loadConfig(SMTP).smtp?.port, loadConfig(SMTP).smtp?.secure], [587, false]);
   const secure = loadConfig({ ...SMTP, TRIMTAB_SMTP_SECURE: 'true' }).smtp;
   assert.deepEqual([secure?.port, secure?.secure], [465, true]);
+});
+
+test('loadInstallationConfig ignores incomplete tenant settings in the environment so split env+DB config never crashes startup', () => {
+  const install = loadInstallationConfig({ PORT: '4200', TRIMTAB_SMTP_HOST: 'smtp.example.com', TRIMTAB_GITHUB_TOKEN: 'ghp_partial' });
+  assert.equal(install.port, 4200);
+  assert.equal(install.runnerMcpUrl, 'http://127.0.0.1:4200/mcp');
+});
+
+test('explicit enabled=off flags disable env-backed integrations cleanly', () => {
+  const cfg = loadConfig({
+    ...SMTP,
+    TRIMTAB_SMTP_ENABLED: 'off',
+    TRIMTAB_IMAP_HOST: 'imap.example.com',
+    TRIMTAB_IMAP_ENABLED: 'off',
+    TRIMTAB_GITHUB_TOKEN: 'ghp_x',
+    TRIMTAB_GITHUB_ENABLED: 'off',
+  });
+  assert.deepEqual([cfg.smtp, cfg.imap, cfg.github], [null, null, null]);
+});
+
+test('console variables (var:*) never override installation or provider settings in environmentWith', () => {
+  const merged = environmentWith(
+    { PORT: '4100', HOST: '127.0.0.1' },
+    { ...NOTHING_STORED, variables: { PORT: '9999', HOST: '0.0.0.0', ANTHROPIC_API_KEY: 'injected' } },
+  );
+  assert.equal(merged.PORT, '4100');
+  assert.equal(merged.HOST, '127.0.0.1');
+  assert.equal(merged.ANTHROPIC_API_KEY, undefined);
 });

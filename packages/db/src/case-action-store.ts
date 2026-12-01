@@ -342,8 +342,8 @@ export async function proposeAction(
 export interface AmendActionInput {
   target: JsonObject;
   payload: JsonObject;
-  /** The policy's rating of the amended version; the stricter of old and new tier is kept. */
-  evaluation: ActionEvaluation;
+  /** Rates the amended version inside the transaction under the active policy lock; throws PermissionError if refused. */
+  rate: (client: PoolClient, before: Action) => Promise<ActionEvaluation>;
   by: Actor;
   comment: string | null;
 }
@@ -351,7 +351,8 @@ export interface AmendActionInput {
 /**
  * Replaces a queued action's target and payload with a person's amended version (ADR 0011). The
  * version the agent proposed is kept on the first amendment; `action.amended` records before and
- * after. The action stays queued: amending is not approving.
+ * after. Any open email approval codes for the previous version are invalidated in the same
+ * transaction so nobody can approve an amended payload by replying to an outdated email.
  */
 export async function amendAction(pool: Pool, id: string, input: AmendActionInput): Promise<Action> {
   return withTransaction(pool, async (client) => {
@@ -361,8 +362,9 @@ export async function amendAction(pool: Pool, id: string, input: AmendActionInpu
     if (row.status !== 'queued') throw new ConflictError(`Action ${id} is ${row.status}; only queued actions can be amended`);
 
     const before = toAction(row);
-    const tier = before.riskTier ? stricterTier(before.riskTier, input.evaluation.tier) : input.evaluation.tier;
-    const reason = tier === input.evaluation.tier ? input.evaluation.reason : before.riskReason;
+    const evaluation = await input.rate(client, before);
+    const tier = before.riskTier ? stricterTier(before.riskTier, evaluation.tier) : evaluation.tier;
+    const reason = tier === evaluation.tier ? evaluation.reason : before.riskReason;
     const updated = await client.query<ActionRow>(
       `UPDATE actions
        SET original_target = COALESCE(original_target, target),
@@ -376,19 +378,21 @@ export async function amendAction(pool: Pool, id: string, input: AmendActionInpu
         JSON.stringify(input.payload),
         tier,
         reason,
-        input.evaluation.policyVersion,
+        evaluation.policyVersion,
         input.by.type,
         input.by.id,
         input.comment,
       ],
     );
+    // Invalidate previously emailed approval codes so a reply to an older mail cannot approve the edited action.
+    await client.query('UPDATE approval_requests SET used_at = now() WHERE action_id = $1 AND used_at IS NULL', [id]);
     const action = toAction(updated.rows[0]!);
     await appendAudit(client, {
       actor: input.by,
       eventType: 'action.amended',
       subject: { type: 'action', id },
       caseId: action.caseId,
-      policyVersion: input.evaluation.policyVersion,
+      policyVersion: evaluation.policyVersion,
       payload: {
         before: { target: before.target, payload: before.payload },
         after: { target: action.target, payload: action.payload },

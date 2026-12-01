@@ -6,8 +6,10 @@ export type { ChainStatus };
 
 export interface AuditPage {
   entries: AuditEntry[];
-  /** Pass as `afterSeq` to read the next page. */
+  /** Pass as `afterSeq` to read the next ascending page. */
   nextAfterSeq: number;
+  /** Pass as `beforeSeq` to read the next older page when `order=desc`. */
+  nextBeforeSeq?: number;
 }
 
 export interface AnchoringOptions {
@@ -47,6 +49,13 @@ export class AuditService {
 
   async read(query: AuditQuery = {}): Promise<AuditPage> {
     const entries = await readAudit(this.#pool, query);
+    if (query.order === 'desc') {
+      return {
+        entries,
+        nextAfterSeq: entries[0]?.seq ?? query.afterSeq ?? 0,
+        nextBeforeSeq: entries.at(-1)?.seq,
+      };
+    }
     return { entries, nextAfterSeq: entries.at(-1)?.seq ?? query.afterSeq ?? 0 };
   }
 

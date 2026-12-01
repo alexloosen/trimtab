@@ -11,6 +11,7 @@ import { AuthService, type AuthOptions } from './auth-service.ts';
 import { BreakerService, DEFAULT_BREAKER_OPTIONS, type BreakerOptions } from './breaker-service.ts';
 import { CallbackService, DEFAULT_CALLBACK_OPTIONS, type CallbackOptions } from './callback-service.ts';
 import { CaseService } from './case-service.ts';
+import { ConfigService, type ConfigServiceOptions } from './config-service.ts';
 import { DEFAULT_EXECUTION_OPTIONS, ExecutionService, type ExecutionOptions } from './execution-service.ts';
 import { FirstAdminService } from './first-admin-service.ts';
 import { MessageService } from './message-service.ts';
@@ -40,6 +41,7 @@ export * from './auth-service.ts';
 export * from './breaker-service.ts';
 export * from './callback-service.ts';
 export * from './case-service.ts';
+export * from './config-service.ts';
 export * from './execution-service.ts';
 export * from './first-admin-service.ts';
 export * from './message-service.ts';
@@ -97,6 +99,8 @@ export interface Services {
   setup: SetupService;
   /** Configuration set in the console (ADR 0031). */
   settings: SettingsService;
+  /** Structured configuration view, updates, and dry-run connection checks for the console. */
+  config: ConfigService;
 }
 
 export interface ServiceOptions {
@@ -123,6 +127,8 @@ export interface ServiceOptions {
   setup: readonly SetupArea[];
   /** Configuration set in the console; nothing can be checked against startup by default. */
   settings: Omit<SettingsOptions, 'tenantId'>;
+  /** Active tenant config & installation info for ConfigService. */
+  config: Omit<ConfigServiceOptions, 'tenantId' | 'pipeline'>;
 }
 
 export const DEFAULT_NOTIFICATION_OPTIONS: ServiceOptions['notifications'] = {
@@ -165,11 +171,22 @@ export function createServices(pool: Pool, policy: PolicySource, options: Partia
   const trustRamp: TrustRampService = new TrustRampService(pool, policy, policyVersions, policyChanges, actions, options.trustRamp ?? DEFAULT_TRUST_RAMP_OPTIONS);
   const auth = new AuthService(pool, { ...(options.auth ?? DEFAULT_AUTH_OPTIONS), tenantId });
   const breakers = new BreakerService(pool, policy, switches, options.breakers ?? DEFAULT_BREAKER_OPTIONS);
+  const setup = new SetupService(catalog, actions, policy, options.setup ?? []);
+  const settings = new SettingsService(pool, { ...(options.settings ?? DEFAULT_SETTINGS_OPTIONS), tenantId });
+  const pipelineOptions = options.pipeline ?? DEFAULT_PIPELINE_OPTIONS;
+  const config = new ConfigService(setup, settings, runs, {
+    tenantId,
+    config: options.config?.config ?? null,
+    pipeline: pipelineOptions.pipeline,
+    publicUrl: options.config?.publicUrl ?? notificationOptions.publicUrl,
+    anchorMinutes: options.config?.anchorMinutes ?? Math.round((options.anchoring?.intervalMs ?? DEFAULT_ANCHORING_OPTIONS.intervalMs) / 60_000),
+    env: options.config?.env,
+  });
   return {
     tenantId,
     agents,
     runs,
-    pipeline: new PipelineService(pool, runs, switches, options.pipeline ?? DEFAULT_PIPELINE_OPTIONS),
+    pipeline: new PipelineService(pool, runs, switches, pipelineOptions),
     switches,
     incidents: new IncidentService(pool, switches, policyChanges),
     breakers,
@@ -190,7 +207,8 @@ export function createServices(pool: Pool, policy: PolicySource, options: Partia
     approvals,
     execution,
     audit,
-    setup: new SetupService(catalog, actions, policy, options.setup ?? []),
-    settings: new SettingsService(pool, { ...(options.settings ?? DEFAULT_SETTINGS_OPTIONS), tenantId }),
+    setup,
+    settings,
+    config,
   };
 }

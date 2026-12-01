@@ -123,10 +123,14 @@ export class GeminiLauncher implements AgentLauncher {
    */
   readonly access: RuntimeAccess | null;
   readonly #settings: LauncherSettings;
+  readonly #env: NodeJS.ProcessEnv;
+  readonly #allowHostAuth: boolean;
 
   constructor(settings: LauncherSettings, env: NodeJS.ProcessEnv = process.env) {
     this.#settings = settings;
-    this.access = settings.apiKey ? 'api-key' : env.GOOGLE_GENAI_USE_VERTEXAI === 'true' ? 'cloud' : null;
+    this.#env = env;
+    this.#allowHostAuth = settings.allowHostAuth !== false;
+    this.access = settings.apiKey ? 'api-key' : this.#allowHostAuth && env.GOOGLE_GENAI_USE_VERTEXAI === 'true' ? 'cloud' : null;
   }
 
   async launch(spec: LaunchSpec): Promise<LaunchResult> {
@@ -139,7 +143,12 @@ export class GeminiLauncher implements AgentLauncher {
         command: this.#settings.command,
         args: [...this.#settings.commandArgs, ...geminiArguments(spec)],
         cwd: spec.workDir,
-        env: agentEnvironment(spec, GEMINI_VARIABLES, process.env, { [HOME_VARIABLE]: home, ...(this.#settings.apiKey ? { GEMINI_API_KEY: this.#settings.apiKey } : {}) }),
+        env: agentEnvironment(
+          spec,
+          this.#allowHostAuth ? GEMINI_VARIABLES : [],
+          this.#env,
+          { [HOME_VARIABLE]: home, ...(this.#settings.apiKey ? { GEMINI_API_KEY: this.#settings.apiKey } : {}) },
+        ),
         // The prompt comes on stdin; --prompt only adds that it should begin (see geminiArguments).
         input: promptWithRole(spec),
         signal: spec.signal,

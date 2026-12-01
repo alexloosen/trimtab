@@ -3,16 +3,17 @@ import { dirname } from 'node:path';
 import { DEFAULT_TENANT_ID, SERVER } from '@trimtab/core';
 import { Installation } from '@trimtab/db';
 import { buildApp, type TenantOptions } from './app.ts';
-import { anchorFileFor, describePolicyFile, loadConfig } from './config.ts';
+import { anchorFileFor, describePolicyFile, loadInstallationConfig } from './config.ts';
 import { consoleBuildWarning } from './console-build.ts';
-import { FileAnchorSink, PolicyService, StoredPolicy, type Services, type SettingsOptions } from './services/index.ts';
+import { FileAnchorSink, PolicyService, StoredPolicy, type Services } from './services/index.ts';
 import { SecretBox } from './settings/secret-box.ts';
 import { RESTART_EXIT_CODE, SUPERVISED_VARIABLE } from './supervisor.ts';
 import { assembleTenant, readStoredConfiguration, settingsOptionsFor } from './tenant-assembly.ts';
 import { tenantsDirOf } from './tenant-config.ts';
-import type { TenantSetup } from './tenant-setup.ts';
 
-const config = loadConfig();
+// Load only installation-wide settings before connecting to Postgres so tenant settings stored in
+// the database (e.g. a mail sender or GitHub repos set in the console) never block startup.
+const config = loadInstallationConfig();
 const installation = new Installation(config.databaseUrl);
 
 /** What the log says about each tenant once the server is up. */
@@ -30,7 +31,7 @@ const tenantList = await installation.tenants();
 const consoleWarning = await consoleBuildWarning(config.consoleDir);
 if (consoleWarning) report.push({ tenantId: DEFAULT_TENANT_ID, level: 'warn', line: consoleWarning });
 
-/** Admins may restart the server from the console only if a supervisor started it (main.ts, ADR 0033). */
+/** Admins of the default tenant may restart the server from the console only if a supervisor started it (main.ts, ADR 0033). */
 const restart =
   process.env[SUPERVISED_VARIABLE] === '1'
     ? // A moment later, so the admin's request is answered before the server closes.
@@ -41,9 +42,11 @@ const restart =
  * Activates a tenant's policy file if it has no policy yet (ADR 0018), and notes how the file
  * compares with the active policy.
  */
-async function seedPolicy(tenantId: string, policyFile: string): Promise<void> {
+async function seedPolicy(tenantId: string, policyFile: string, logToReport: boolean): Promise<void> {
   const status = await new PolicyService(installation.pool(tenantId)).fromFile(await readFile(policyFile, 'utf8'), policyFile, SERVER);
-  report.push({ tenantId, level: status.kind === 'differs' ? 'warn' : 'info', line: describePolicyFile(status, policyFile) });
+  if (logToReport) {
+    report.push({ tenantId, level: status.kind === 'differs' ? 'warn' : 'info', line: describePolicyFile(status, policyFile) });
+  }
 }
 
 // The default tenant works with the environment; every other tenant with its file in the tenants
@@ -56,30 +59,54 @@ if (keyCreated) {
     line: `Created ${config.secretKeyFile}, the key for secrets set in the console. Back it up apart from the database: without it, those secrets can't be read.`,
   });
 }
-const setups = new Map<string, TenantSetup>();
-const settingsOf = new Map<string, Omit<SettingsOptions, 'tenantId'>>();
-for (const tenant of tenantList) {
-  const stored = await readStoredConfiguration(installation.pool(tenant.id), tenant.id, box);
-  const assembled = await assembleTenant(tenant.id, process.env, stored);
-  settingsOf.set(tenant.id, { ...(await settingsOptionsFor(tenant.id, process.env, box, assembled)), restart });
-  if (!assembled) {
-    report.push({ tenantId: tenant.id, level: 'info', line: `No ${tenantsDirOf(process.env)}/${tenant.id}.yaml and nothing set in the console: every action is simulated, no agents start, no mail is read` });
-    continue;
-  }
-  await seedPolicy(tenant.id, assembled.config.policyFile);
-  setups.set(tenant.id, assembled.setup);
-}
 
 const anchorsOf = (tenantId: string) => new FileAnchorSink(anchorFileFor(config.anchorFile, tenantId));
-/** A tenant without a setup still anchors its audit log, to its own file. */
-const optionsOf = (tenantId: string): TenantOptions => ({ ...setups.get(tenantId), settings: settingsOf.get(tenantId), anchors: anchorsOf(tenantId) });
+
+/**
+ * Loads fresh TenantOptions from Postgres + files for a tenant. Used at startup, on per-tenant
+ * live reload after console settings change, and on first access to newly added tenants.
+ */
+async function loadTenantOptions(tenantId: string, initialBoot = false): Promise<TenantOptions> {
+  const stored = await readStoredConfiguration(installation.pool(tenantId), tenantId, box);
+  const assembled = await assembleTenant(tenantId, process.env, stored);
+  const settings = { ...(await settingsOptionsFor(tenantId, process.env, box, assembled)), restart };
+  if (!assembled) {
+    if (initialBoot) {
+      report.push({
+        tenantId,
+        level: 'info',
+        line: `No ${tenantsDirOf(process.env)}/${tenantId}.yaml and nothing set in the console: every action is simulated, no agents start, no mail is read`,
+      });
+    }
+    return { config: null, settings, anchors: anchorsOf(tenantId) };
+  }
+  await seedPolicy(tenantId, assembled.config.policyFile, initialBoot);
+  if (initialBoot) {
+    for (const line of assembled.setup.summary) report.push({ tenantId, level: 'info', line });
+  }
+  return {
+    ...assembled.setup,
+    config: assembled.config,
+    settings,
+    anchors: anchorsOf(tenantId),
+  };
+}
+
+// Pre-assemble every existing tenant on boot so startup logs are complete and broken configs fail fast.
+const initial = new Map<string, TenantOptions>();
+for (const tenant of tenantList) {
+  initial.set(tenant.id, await loadTenantOptions(tenant.id, true));
+}
 
 /**
  * A fresh installation (ADR 0030): the first admin is created in the console with a one-time code,
  * written to a file only whoever runs the server can read; the code itself never goes into the log.
  */
 async function issueSetupCode(services: Services): Promise<void> {
-  if (!(await services.firstAdmin.needed())) return;
+  if (!(await services.firstAdmin.needed())) {
+    await rm(config.setupCodeFile, { force: true }).catch(() => undefined);
+    return;
+  }
   const code = services.firstAdmin.issueCode(() => void rm(config.setupCodeFile, { force: true }));
   await mkdir(dirname(config.setupCodeFile), { recursive: true });
   await writeFile(config.setupCodeFile, `${code}\n`, { mode: 0o600 });
@@ -89,11 +116,16 @@ async function issueSetupCode(services: Services): Promise<void> {
 
 const pool = installation.pool(DEFAULT_TENANT_ID);
 const app = buildApp({
-  ...optionsOf(DEFAULT_TENANT_ID),
+  ...(initial.get(DEFAULT_TENANT_ID) ?? {}),
   pool,
   policy: new StoredPolicy(pool),
   installation,
-  tenantOptions: optionsOf,
+  tenantOptions: (tenantId) => {
+    const cached = initial.get(tenantId);
+    if (cached) initial.delete(tenantId);
+    return cached;
+  },
+  loadTenantOptions: (tenantId) => loadTenantOptions(tenantId, false),
   publicUrl: config.publicUrl,
   secureCookies: config.secureCookies,
   sessionHours: config.sessionHours,
@@ -115,7 +147,6 @@ async function shutdown(exitCode = 0): Promise<void> {
   stopping = true;
   app.log.info(exitCode === RESTART_EXIT_CODE ? 'Restarting, as an admin asked in the console' : 'Stopping');
   await app.close();
-  for (const setup of setups.values()) setup.close();
   await installation.end();
   process.exit(exitCode);
 }
@@ -127,6 +158,5 @@ if (!['127.0.0.1', 'localhost', '::1'].includes(config.host) && !config.secureCo
   app.log.warn('Listening beyond localhost without TRIMTAB_SECURE_COOKIES=true: session cookies would travel unencrypted. Put the server behind HTTPS.');
 }
 app.log.info(`Tenants: ${tenantList.map((tenant) => tenant.id).join(', ')}; audit anchors every ${config.anchorMinutes} min, the default tenant's to ${config.anchorFile}`);
-for (const [tenantId, setup] of setups) for (const line of setup.summary) report.push({ tenantId, level: 'info', line });
 for (const { tenantId, level, line } of report) app.log[level](`[${tenantId}] ${line}`);
 await app.listen({ host: config.host, port: config.port });

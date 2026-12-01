@@ -12,6 +12,11 @@ export interface LauncherSettings {
   maxBudgetUsd: number | null;
   /** The runtime's API key as set in Trimtab (ADR 0032); null to use a login or a cloud's credentials. */
   apiKey?: string | null;
+  /**
+   * Whether the launcher may fall back to the server account's login or cloud credentials.
+   * True for the default tenant; false for other tenants so they never spend the host's credentials.
+   */
+  allowHostAuth?: boolean;
 }
 
 /** Where Claude Code keeps its configuration, and a cloud it may run through. Its API key comes from Trimtab (ADR 0032). */
@@ -63,12 +68,22 @@ export class ClaudeCodeLauncher implements AgentLauncher {
    * that login lives differs by platform (a file, the macOS keychain), so it is assumed, and a run
    * without one fails with Claude Code's own message.
    */
-  readonly access: RuntimeAccess;
+  readonly access: RuntimeAccess | null;
   readonly #settings: LauncherSettings;
+  readonly #env: NodeJS.ProcessEnv;
+  readonly #allowHostAuth: boolean;
 
   constructor(settings: LauncherSettings, env: NodeJS.ProcessEnv = process.env) {
     this.#settings = settings;
-    this.access = settings.apiKey ? 'api-key' : env.CLAUDE_CODE_USE_BEDROCK || env.CLAUDE_CODE_USE_VERTEX ? 'cloud' : 'login';
+    this.#env = env;
+    this.#allowHostAuth = settings.allowHostAuth !== false;
+    this.access = settings.apiKey
+      ? 'api-key'
+      : !this.#allowHostAuth
+        ? null
+        : env.CLAUDE_CODE_USE_BEDROCK || env.CLAUDE_CODE_USE_VERTEX
+          ? 'cloud'
+          : 'login';
   }
 
   async launch(spec: LaunchSpec): Promise<LaunchResult> {
@@ -76,7 +91,12 @@ export class ClaudeCodeLauncher implements AgentLauncher {
       command: this.#settings.command,
       args: [...this.#settings.commandArgs, ...claudeArguments(spec, this.#settings)],
       cwd: spec.workDir,
-      env: agentEnvironment(spec, CLAUDE_VARIABLES, process.env, this.#settings.apiKey ? { ANTHROPIC_API_KEY: this.#settings.apiKey } : {}),
+      env: agentEnvironment(
+        spec,
+        this.#allowHostAuth ? CLAUDE_VARIABLES : [],
+        this.#env,
+        this.#settings.apiKey ? { ANTHROPIC_API_KEY: this.#settings.apiKey } : {},
+      ),
       input: spec.prompt,
       signal: spec.signal,
     });
