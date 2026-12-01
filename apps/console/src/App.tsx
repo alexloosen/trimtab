@@ -21,7 +21,7 @@ import { LoginView } from './views/LoginView.tsx';
 import { OutboxView } from './views/OutboxView.tsx';
 import { PolicyView } from './views/PolicyView.tsx';
 import { ReportsView } from './views/ReportsView.tsx';
-import { SetupView } from './views/SetupView.tsx';
+import { SettingsView } from './views/SettingsView.tsx';
 import { UsersView } from './views/UsersView.tsx';
 
 function Page({ route, user }: { route: Route; user: User }) {
@@ -52,8 +52,8 @@ function Page({ route, user }: { route: Route; user: User }) {
       return <PolicyView />;
     case 'reports':
       return <ReportsView />;
-    case 'setup':
-      return <SetupView />;
+    case 'settings':
+      return <SettingsView section={route.section} />;
   }
 }
 
@@ -73,7 +73,7 @@ function LoggedIn({ session }: { session: SessionState }) {
         <Shell route={route} version={version} queuedCount={queue.data?.length} incidentCount={incidents.data?.length}>
           {apiDown ? (
             <div className="error-note" role="alert">
-              The API is not reachable. Start it with <code>npm run dev</code> and make sure Postgres runs (<code>npm run services:up</code>).
+              Unable to reach the Trimtab server. Check that the server is running and try refreshing the page.
             </div>
           ) : (
             <PageErrorBoundary key={JSON.stringify(route)}>
@@ -130,7 +130,7 @@ export function App() {
     return (
       <div className="login-page">
         <div className="error-note" role="alert">
-          The API is not reachable. Start it with <code>npm run dev</code> and make sure Postgres runs (<code>npm run services:up</code>), then reload.
+          Unable to reach the Trimtab server. Check that the server is running, then reload this page.
         </div>
       </div>
     );

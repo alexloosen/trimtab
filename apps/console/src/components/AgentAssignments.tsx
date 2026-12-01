@@ -117,7 +117,7 @@ export function AssignmentForm({
       {startedByTrimtab && keyless.length > 0 && (
         <p className="muted small">
           {keyless.map((candidate) => candidate.name).join(', ')} {keyless.length === 1 ? 'is' : 'are'} installed but can't run without an API key: enter
-          it on the <a href="#/setup">Setup</a> page, under Agent runs.
+          it under <a href="#/settings/runtimes">Settings → AI Runtimes</a>.
         </p>
       )}
       {state.error && (

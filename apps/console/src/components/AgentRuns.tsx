@@ -4,6 +4,8 @@ import { useState, type FormEvent } from 'react';
 import { api, type RunnerInfo } from '../api.ts';
 import { useRefresh } from '../lib/refresh.ts';
 import { WorksWith } from './AgentAssignments.tsx';
+import { ConfirmDialog } from './ui/Modal.tsx';
+import { useToast } from './ui/Toast.tsx';
 import { ActorName, Time } from './values.tsx';
 
 const STATUS_CLASSES: Record<RunStatus, string> = {
@@ -24,16 +26,24 @@ function duration(run: AgentRun): string | null {
 
 function RunCard({ run, mayDecide }: { run: AgentRun; mayDecide: boolean }) {
   const { bump } = useRefresh();
+  const toast = useToast();
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const took = duration(run);
 
   async function cancel() {
-    if (!window.confirm(`Stop the ${run.agentId} run? Uncommitted work in its worktree is lost.`)) return;
+    setBusy(true);
     try {
       await api.cancelRun(run.id);
+      setConfirmOpen(false);
       bump();
+      toast.info(`Stopped ${run.agentId} run.`);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
+      setConfirmOpen(false);
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -79,26 +89,38 @@ function RunCard({ run, mayDecide }: { run: AgentRun; mayDecide: boolean }) {
       )}
       {mayDecide && isRunActive(run.status) && (
         <div className="row">
-          <button type="button" className="button small" onClick={cancel}>
+          <button type="button" className="button small danger" onClick={() => setConfirmOpen(true)}>
             Stop run
           </button>
         </div>
       )}
+      <ConfirmDialog
+        open={confirmOpen}
+        title={`Stop ${run.agentId} run?`}
+        message="The agent process will be terminated immediately and any uncommitted work in its worktree will be lost."
+        confirmLabel="Stop run"
+        danger
+        busy={busy}
+        onConfirm={() => void cancel()}
+        onCancel={() => setConfirmOpen(false)}
+      />
     </article>
   );
 }
 
 function StartRunForm({ caseId, runner, onStarted }: { caseId: string; runner: RunnerInfo; onStarted: () => void }) {
   const [agentId, setAgentId] = useState(runner.roles[0]?.id ?? '');
+  const [repo, setRepo] = useState(runner.repos[0] ?? '');
   const [task, setTask] = useState('');
   const [state, setState] = useState<{ busy: boolean; error: string | null }>({ busy: false, error: null });
   const role = runner.roles.find((r) => r.id === agentId);
+  const needsRepoPicker = Boolean(role?.workspace && runner.repos.length > 1);
 
   async function submit(event: FormEvent) {
     event.preventDefault();
     setState({ busy: true, error: null });
     try {
-      await api.startRun(caseId, { agentId, task: task.trim() });
+      await api.startRun(caseId, { agentId, task: task.trim(), ...(needsRepoPicker && repo ? { repo } : {}) });
       setTask('');
       setState({ busy: false, error: null });
       onStarted();
@@ -109,22 +131,36 @@ function StartRunForm({ caseId, runner, onStarted }: { caseId: string; runner: R
 
   return (
     <form className="card form-card" onSubmit={submit}>
-      <label className="field">
-        <span>Agent</span>
-        <select value={agentId} onChange={(e) => setAgentId(e.target.value)} disabled={state.busy}>
-          {runner.roles.map((r) => (
-            <option key={r.id} value={r.id}>
-              {r.id}: {r.description}
-            </option>
-          ))}
-        </select>
-      </label>
+      <div className="form-grid">
+        <label className="field">
+          <span>Agent role</span>
+          <select value={agentId} onChange={(e) => setAgentId(e.target.value)} disabled={state.busy}>
+            {runner.roles.map((r) => (
+              <option key={r.id} value={r.id}>
+                {r.id}: {r.description}
+              </option>
+            ))}
+          </select>
+        </label>
+        {needsRepoPicker && (
+          <label className="field">
+            <span>Repository</span>
+            <select value={repo} onChange={(e) => setRepo(e.target.value)} disabled={state.busy}>
+              {runner.repos.map((candidate) => (
+                <option key={candidate} value={candidate}>
+                  {candidate}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+      </div>
       {role && (
         <p className="muted small">
           Works with <WorksWith runtime={role.assignment.runtime} model={role.assignment.model} />
         </p>
       )}
-      {role?.workspace && <p className="hint">This role writes code in its own worktree of the repository, on the case's branch.</p>}
+      {role?.workspace && <p className="hint">This role writes code in its own git worktree on the case's branch.</p>}
       <label className="field">
         <span>Task</span>
         <textarea
@@ -145,16 +181,13 @@ function StartRunForm({ caseId, runner, onStarted }: { caseId: string; runner: R
         <button type="submit" className="button primary" disabled={state.busy || !agentId}>
           {state.busy ? 'Starting…' : 'Start run'}
         </button>
-        <span className="muted small">Everything it does outside goes through the policy like any agent's actions.</span>
+        <span className="muted small">Every external effect goes through the active policy.</span>
       </div>
     </form>
   );
 }
 
-/**
- * The agents Trimtab started on a case (ADR 0010), newest first, and, for approvers, a form to start
- * one. Runs are bound to this case: their token works nowhere else.
- */
+/** The agents Trimtab started on a case (ADR 0010), newest first, and, for approvers, a form to start one. */
 export function AgentRuns({
   caseId,
   runs,
@@ -173,7 +206,7 @@ export function AgentRuns({
       {mayDecide && runner?.enabled && !busy && <StartRunForm caseId={caseId} runner={runner} onStarted={bump} />}
       {mayDecide && runner && !runner.enabled && runs.length === 0 && (
         <p className="muted small">
-          Trimtab starts no agents on this server (<code>TRIMTAB_RUNNER</code> is off).
+          Agent runs are not enabled yet. Configure an AI runtime under <a href="#/settings/runtimes">Settings → AI Runtimes</a>.
         </p>
       )}
       {runs.map((run) => (

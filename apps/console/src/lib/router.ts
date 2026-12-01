@@ -1,5 +1,9 @@
 import { useSyncExternalStore } from 'react';
 
+export type SettingsSection = 'overview' | 'integrations' | 'runtimes' | 'pipeline' | 'actions' | 'system';
+
+const SETTINGS_SECTIONS = new Set<string>(['overview', 'integrations', 'runtimes', 'pipeline', 'actions', 'system']);
+
 /** Hash-based routes, so the built console works as static files without server-side fallbacks. */
 export type Route =
   | { name: 'inbox' }
@@ -15,7 +19,7 @@ export type Route =
   | { name: 'audit' }
   | { name: 'policy' }
   | { name: 'reports' }
-  | { name: 'setup' };
+  | { name: 'settings'; section: SettingsSection };
 
 export function parseRoute(hash: string): Route {
   const parts = hash.replace(/^#\/?/, '').split('/').filter(Boolean);
@@ -38,8 +42,12 @@ export function parseRoute(hash: string): Route {
       return { name: 'policy' };
     case 'reports':
       return { name: 'reports' };
-    case 'setup':
-      return { name: 'setup' };
+    case 'settings':
+    case 'setup': {
+      const sub = parts[1];
+      const section: SettingsSection = sub && SETTINGS_SECTIONS.has(sub) ? (sub as SettingsSection) : 'overview';
+      return { name: 'settings', section };
+    }
     default:
       return { name: 'inbox' };
   }

@@ -2,11 +2,25 @@ import type { ReactNode } from 'react';
 
 /** Page-level building blocks: header, empty state, error message. */
 
-export function PageHeader({ title, children }: { title: string; children?: ReactNode }) {
+export function PageHeader({
+  title,
+  subtitle,
+  actions,
+  children,
+}: {
+  title: string;
+  subtitle?: ReactNode;
+  actions?: ReactNode;
+  children?: ReactNode;
+}) {
   return (
     <header className="page-header">
-      <h1>{title}</h1>
-      {children && <div className="page-header-aside">{children}</div>}
+      <div className="page-header-main">
+        <h1>{title}</h1>
+        {subtitle && <div className="page-header-subtitle">{subtitle}</div>}
+        {children && <div className="page-header-subtitle">{children}</div>}
+      </div>
+      {actions && <div className="page-header-actions">{actions}</div>}
     </header>
   );
 }
