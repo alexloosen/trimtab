@@ -70,6 +70,7 @@ test('actions the policy approves on its own are executed without a human; rejec
 test('a connector failure marks the action failed with the reason', async () => {
   const failing: Connector = {
     id: 'broken',
+    describe: () => ({ name: 'Test', real: true, details: [] }),
     actionTypes: [{ type: 'mail.send', description: 'Always fails', target: { type: 'object' }, payload: { type: 'object' } } satisfies ActionTypeSpec],
     execute: async () => {
       throw new Error('SMTP server unreachable');

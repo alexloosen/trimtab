@@ -1,3 +1,4 @@
+import type { RuntimeAccess } from '@trimtab/core';
 import { failedLaunch, type AgentLauncher, type LaunchResult, type LaunchSpec } from './agent-launcher.ts';
 import { agentEnvironment, jsonLines, numberOrNull, RUN_TOKEN_VARIABLE, runAgentProcess } from './agent-process.ts';
 
@@ -9,10 +10,12 @@ export interface LauncherSettings {
   commandArgs: string[];
   /** The server's limit per run; null for none. Only runtimes that enforce a budget get it. */
   maxBudgetUsd: number | null;
+  /** The runtime's API key as set in Trimtab (ADR 0032); null to use a login or a cloud's credentials. */
+  apiKey?: string | null;
 }
 
-/** How Claude Code itself authenticates and where it keeps its configuration. */
-const CLAUDE_VARIABLES = ['ANTHROPIC_API_KEY', 'ANTHROPIC_BASE_URL', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CONFIG_DIR'];
+/** Where Claude Code keeps its configuration, and a cloud it may run through. Its API key comes from Trimtab (ADR 0032). */
+const CLAUDE_VARIABLES = ['ANTHROPIC_BASE_URL', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CONFIG_DIR'];
 
 /**
  * Claude Code's command line for a run. `--restricted` removes the tools that run code or fetch
@@ -55,10 +58,17 @@ export function claudeArguments(spec: LaunchSpec, settings: Pick<LauncherSetting
 export class ClaudeCodeLauncher implements AgentLauncher {
   readonly runtime = 'claude-code';
   readonly enforcesBudget = true;
+  /**
+   * Without a key or a cloud, Claude Code uses the login of the account the server runs as. Where
+   * that login lives differs by platform (a file, the macOS keychain), so it is assumed, and a run
+   * without one fails with Claude Code's own message.
+   */
+  readonly access: RuntimeAccess;
   readonly #settings: LauncherSettings;
 
-  constructor(settings: LauncherSettings) {
+  constructor(settings: LauncherSettings, env: NodeJS.ProcessEnv = process.env) {
     this.#settings = settings;
+    this.access = settings.apiKey ? 'api-key' : env.CLAUDE_CODE_USE_BEDROCK || env.CLAUDE_CODE_USE_VERTEX ? 'cloud' : 'login';
   }
 
   async launch(spec: LaunchSpec): Promise<LaunchResult> {
@@ -66,7 +76,7 @@ export class ClaudeCodeLauncher implements AgentLauncher {
       command: this.#settings.command,
       args: [...this.#settings.commandArgs, ...claudeArguments(spec, this.#settings)],
       cwd: spec.workDir,
-      env: agentEnvironment(spec, CLAUDE_VARIABLES),
+      env: agentEnvironment(spec, CLAUDE_VARIABLES, process.env, this.#settings.apiKey ? { ANTHROPIC_API_KEY: this.#settings.apiKey } : {}),
       input: spec.prompt,
       signal: spec.signal,
     });

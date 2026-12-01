@@ -3,7 +3,7 @@ import { ImapFlow } from 'imapflow';
 import nodemailer, { type Transporter } from 'nodemailer';
 import MailComposer from 'nodemailer/lib/mail-composer/index.js';
 import { actionType, RETRACTION_PAYLOAD } from './action-types.ts';
-import type { ActionTypeSpec, Connector, ConnectorResult, ExecutionContext, SentMessage, UndoMethod } from './connector.ts';
+import type { ActionTypeSpec, Connector, ConnectorDescription, ConnectorResult, ExecutionContext, SentMessage, UndoMethod } from './connector.ts';
 
 export interface SmtpSettings {
   host: string;
@@ -75,6 +75,25 @@ export class MailConnector implements Connector {
     const { host, port, secure, user, password } = settings.smtp;
     this.#transport = nodemailer.createTransport({ host, port, secure, auth: user ? { user, pass: password } : undefined });
     this.#domain = settings.from.address.split('@')[1] ?? 'trimtab.invalid';
+  }
+
+  describe(): ConnectorDescription {
+    const { smtp, from, drafts } = this.#settings;
+    return {
+      name: 'Mail',
+      real: true,
+      details: [
+        { label: 'Sends from', value: from.name ? `${from.name} <${from.address}>` : from.address },
+        { label: 'SMTP', value: `${smtp.host}:${smtp.port}${smtp.secure ? ', TLS' : ''}${smtp.user ? `, as ${smtp.user}` : ''}` },
+        ...(drafts ? [{ label: 'Drafts', value: `${drafts.mailbox} on ${drafts.host}:${drafts.port}` }] : []),
+      ],
+    };
+  }
+
+  /** Logs in to the SMTP server without sending anything. */
+  async check(): Promise<string> {
+    await this.#transport.verify();
+    return `${this.#settings.smtp.host} accepts the login`;
   }
 
   /** Closes the SMTP connection pool. */

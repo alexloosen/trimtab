@@ -60,10 +60,11 @@ export const runRoutes: FastifyPluginAsync = async (api) => {
   // The roles without their instructions: those are in the repository.
   api.get('/runner', read, async (request) => {
     const { runs } = servicesOf(request);
-    const available = new Set(runs.runtimes());
+    const access = runs.runtimeAccess();
     return {
       enabled: runs.enabled,
-      runtimes: AGENT_RUNTIMES.map((id) => ({ id, name: RUNTIME_NAMES[id], available: available.has(id) })),
+      // Available: set up here and able to authenticate; access says how (ADR 0032).
+      runtimes: AGENT_RUNTIMES.map((id) => ({ id, name: RUNTIME_NAMES[id], setUp: access.has(id), access: access.get(id) ?? null, available: (access.get(id) ?? null) !== null })),
       roles: (await runs.assignments()).map(({ role: { id, description, workspace, tools, allow, runtime, model }, assignment }) => ({
         id,
         description,
@@ -74,6 +75,8 @@ export const runRoutes: FastifyPluginAsync = async (api) => {
         defaults: { runtime, model },
         assignment,
       })),
+      // Every agent with a role or an assignment, for the agents list.
+      worksWith: await runs.worksWith(),
     };
   });
 

@@ -1,0 +1,132 @@
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { dirname } from 'node:path';
+import { DEFAULT_TENANT_ID, SERVER } from '@trimtab/core';
+import { Installation } from '@trimtab/db';
+import { buildApp, type TenantOptions } from './app.ts';
+import { anchorFileFor, describePolicyFile, loadConfig } from './config.ts';
+import { consoleBuildWarning } from './console-build.ts';
+import { FileAnchorSink, PolicyService, StoredPolicy, type Services, type SettingsOptions } from './services/index.ts';
+import { SecretBox } from './settings/secret-box.ts';
+import { RESTART_EXIT_CODE, SUPERVISED_VARIABLE } from './supervisor.ts';
+import { assembleTenant, readStoredConfiguration, settingsOptionsFor } from './tenant-assembly.ts';
+import { tenantsDirOf } from './tenant-config.ts';
+import type { TenantSetup } from './tenant-setup.ts';
+
+const config = loadConfig();
+const installation = new Installation(config.databaseUrl);
+
+/** What the log says about each tenant once the server is up. */
+const report: { tenantId: string; level: 'info' | 'warn'; line: string }[] = [];
+
+// The database is brought up to date on every start (ADR 0033): migrations only add, and each runs
+// under a lock, so updating is getting the new code and restarting.
+const migrated = await installation.migrate().catch((error: unknown) => {
+  throw new Error(`Can't reach or prepare the database in DATABASE_URL: ${error instanceof Error ? error.message : String(error)}`);
+});
+for (const [schema, names] of Object.entries(migrated)) {
+  report.push({ tenantId: DEFAULT_TENANT_ID, level: 'info', line: `Database: applied ${names.join(', ')} to ${schema}` });
+}
+const tenantList = await installation.tenants();
+const consoleWarning = await consoleBuildWarning(config.consoleDir);
+if (consoleWarning) report.push({ tenantId: DEFAULT_TENANT_ID, level: 'warn', line: consoleWarning });
+
+/** Admins may restart the server from the console only if a supervisor started it (main.ts, ADR 0033). */
+const restart =
+  process.env[SUPERVISED_VARIABLE] === '1'
+    ? // A moment later, so the admin's request is answered before the server closes.
+      () => void setTimeout(() => void shutdown(RESTART_EXIT_CODE), 500)
+    : null;
+
+/**
+ * Activates a tenant's policy file if it has no policy yet (ADR 0018), and notes how the file
+ * compares with the active policy.
+ */
+async function seedPolicy(tenantId: string, policyFile: string): Promise<void> {
+  const status = await new PolicyService(installation.pool(tenantId)).fromFile(await readFile(policyFile, 'utf8'), policyFile, SERVER);
+  report.push({ tenantId, level: status.kind === 'differs' ? 'warn' : 'info', line: describePolicyFile(status, policyFile) });
+}
+
+// The default tenant works with the environment; every other tenant with its file in the tenants
+// directory, or simulated without one (ADR 0023); what was set in the console goes over either (ADR 0031).
+const { box, created: keyCreated } = await SecretBox.load(process.env.TRIMTAB_SECRET_KEY, config.secretKeyFile);
+if (keyCreated) {
+  report.push({
+    tenantId: DEFAULT_TENANT_ID,
+    level: 'warn',
+    line: `Created ${config.secretKeyFile}, the key for secrets set in the console. Back it up apart from the database: without it, those secrets can't be read.`,
+  });
+}
+const setups = new Map<string, TenantSetup>();
+const settingsOf = new Map<string, Omit<SettingsOptions, 'tenantId'>>();
+for (const tenant of tenantList) {
+  const stored = await readStoredConfiguration(installation.pool(tenant.id), tenant.id, box);
+  const assembled = await assembleTenant(tenant.id, process.env, stored);
+  settingsOf.set(tenant.id, { ...(await settingsOptionsFor(tenant.id, process.env, box, assembled)), restart });
+  if (!assembled) {
+    report.push({ tenantId: tenant.id, level: 'info', line: `No ${tenantsDirOf(process.env)}/${tenant.id}.yaml and nothing set in the console: every action is simulated, no agents start, no mail is read` });
+    continue;
+  }
+  await seedPolicy(tenant.id, assembled.config.policyFile);
+  setups.set(tenant.id, assembled.setup);
+}
+
+const anchorsOf = (tenantId: string) => new FileAnchorSink(anchorFileFor(config.anchorFile, tenantId));
+/** A tenant without a setup still anchors its audit log, to its own file. */
+const optionsOf = (tenantId: string): TenantOptions => ({ ...setups.get(tenantId), settings: settingsOf.get(tenantId), anchors: anchorsOf(tenantId) });
+
+/**
+ * A fresh installation (ADR 0030): the first admin is created in the console with a one-time code,
+ * written to a file only whoever runs the server can read; the code itself never goes into the log.
+ */
+async function issueSetupCode(services: Services): Promise<void> {
+  if (!(await services.firstAdmin.needed())) return;
+  const code = services.firstAdmin.issueCode(() => void rm(config.setupCodeFile, { force: true }));
+  await mkdir(dirname(config.setupCodeFile), { recursive: true });
+  await writeFile(config.setupCodeFile, `${code}\n`, { mode: 0o600 });
+  // Runs while the server starts listening, after the startup report: `app` exists by then.
+  app.log.warn(`Nobody can log in yet. Open ${config.publicUrl} and create the first admin with the setup code in ${config.setupCodeFile}`);
+}
+
+const pool = installation.pool(DEFAULT_TENANT_ID);
+const app = buildApp({
+  ...optionsOf(DEFAULT_TENANT_ID),
+  pool,
+  policy: new StoredPolicy(pool),
+  installation,
+  tenantOptions: optionsOf,
+  publicUrl: config.publicUrl,
+  secureCookies: config.secureCookies,
+  sessionHours: config.sessionHours,
+  consoleDir: config.consoleDir,
+  anchorIntervalMs: config.anchorMinutes * 60_000,
+  runBackgroundJobs: true,
+  onReady: issueSetupCode,
+  logger: true,
+});
+
+let stopping = false;
+
+/**
+ * Stops once, however many signals arrive (a terminal and the supervisor may both send one):
+ * anchors the audit log, interrupts running agents and closes the database.
+ */
+async function shutdown(exitCode = 0): Promise<void> {
+  if (stopping) return;
+  stopping = true;
+  app.log.info(exitCode === RESTART_EXIT_CODE ? 'Restarting, as an admin asked in the console' : 'Stopping');
+  await app.close();
+  for (const setup of setups.values()) setup.close();
+  await installation.end();
+  process.exit(exitCode);
+}
+
+process.on('SIGINT', () => void shutdown());
+process.on('SIGTERM', () => void shutdown());
+
+if (!['127.0.0.1', 'localhost', '::1'].includes(config.host) && !config.secureCookies) {
+  app.log.warn('Listening beyond localhost without TRIMTAB_SECURE_COOKIES=true: session cookies would travel unencrypted. Put the server behind HTTPS.');
+}
+app.log.info(`Tenants: ${tenantList.map((tenant) => tenant.id).join(', ')}; audit anchors every ${config.anchorMinutes} min, the default tenant's to ${config.anchorFile}`);
+for (const [tenantId, setup] of setups) for (const line of setup.summary) report.push({ tenantId, level: 'info', line });
+for (const { tenantId, level, line } of report) app.log[level](`[${tenantId}] ${line}`);
+await app.listen({ host: config.host, port: config.port });

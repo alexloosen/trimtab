@@ -100,6 +100,7 @@ export function Shell({ route, version, queuedCount, incidentCount, children }: 
           <NavLink href="#/audit" label="Audit log" active={route.name === 'audit'} />
           <NavLink href="#/policy" label="Policy" active={route.name === 'policy'} />
           <NavLink href="#/reports" label="Reports" active={route.name === 'reports'} />
+          <NavLink href="#/setup" label="Setup" active={route.name === 'setup'} />
         </nav>
         <div className="sidebar-foot">
           <TenantSwitcher />

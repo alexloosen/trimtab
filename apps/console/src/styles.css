@@ -912,6 +912,11 @@ a:focus-visible {
   padding: 0 0 6px;
 }
 
+.login-title {
+  margin: 0;
+  font-size: 16px;
+}
+
 .login-card .muted {
   margin: 0;
 }
@@ -1343,8 +1348,134 @@ details[open] > summary {
 }
 
 /* Who works on what (ADR 0028). */
+.works-with {
+  min-width: 12rem;
+}
+
 .assignment-form {
   display: grid;
   gap: 8px;
   min-width: min(100%, 520px);
+}
+
+/* Setup: connectors and configuration (ADR 0029). */
+.connector-card {
+  display: grid;
+  gap: 12px;
+  padding: 16px 18px;
+  margin-bottom: 16px;
+}
+
+.connector-card header h3 {
+  margin: 0;
+}
+
+.facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 2px 16px;
+  margin: 0;
+}
+
+.facts div {
+  display: contents;
+}
+
+.facts dt {
+  color: var(--muted);
+}
+
+.facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.schema-details {
+  margin-top: 4px;
+}
+
+.schema-details h4 {
+  margin: 8px 0 2px;
+  font-size: 12px;
+  color: var(--muted);
+  text-transform: uppercase;
+}
+
+.schema-fields {
+  margin: 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 2px;
+}
+
+.schema-fields .badge {
+  margin-left: 6px;
+}
+
+.setting-name {
+  display: inline-block;
+  margin: 0 6px 2px 0;
+  overflow-wrap: anywhere;
+}
+
+.check-ok {
+  color: var(--ok);
+}
+
+@media (max-width: 760px) {
+  .facts {
+    grid-template-columns: 1fr;
+  }
+
+  .facts dd {
+    margin-bottom: 6px;
+  }
+}
+
+/* Configuration set in the console (ADR 0031). */
+.notice {
+  margin: 0 0 16px;
+  padding: 10px 14px;
+  border: 1px solid color-mix(in srgb, var(--t2) 45%, transparent);
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--t2) 10%, var(--surface));
+}
+
+.notice.row,
+.restart-row {
+  justify-content: space-between;
+}
+
+.restart-row {
+  margin: 0 0 16px;
+}
+
+.settings-form {
+  display: grid;
+  gap: 10px;
+  padding: 6px 0;
+}
+
+.field textarea.document-editor {
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 1.45;
+  tab-size: 2;
+}
+
+.plain-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 4px;
+}
+
+.inline-editor {
+  margin-top: 12px;
+  padding: 14px 16px;
+}
+
+.inline-editor h3 {
+  margin: 0;
 }

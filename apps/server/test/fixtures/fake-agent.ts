@@ -1,9 +1,10 @@
 /**
  * Stands in for the agent programs in launcher tests (`claude`, `codex`, `gemini`): writes what it
  * was given to the record file (argv[2]), then answers like the program the mode names. Modes:
- * `claude-ok`, `claude-fail`, `codex-ok`, `codex-fail`, `gemini-ok`, or `sleep` (waits until killed).
+ * `claude-ok`, `claude-fail`, `codex-ok`, `codex-fail`, `gemini-ok`, `gemini-no-auth`, or `sleep` (waits until killed).
  */
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 
 const [recordFile, mode, ...args] = process.argv.slice(2);
 const write = (value: unknown) => process.stdout.write(`${JSON.stringify(value)}\n`);
@@ -13,7 +14,7 @@ process.stdin.setEncoding('utf8');
 process.stdin.on('data', (chunk: string) => (prompt += chunk));
 process.stdin.on('end', () => {
   // Gemini CLI's settings for the run are removed when it ends; keep what they said.
-  const settingsFile = process.env.GEMINI_CLI_SYSTEM_SETTINGS_PATH;
+  const settingsFile = process.env.GEMINI_CLI_HOME ? join(process.env.GEMINI_CLI_HOME, '.gemini', 'settings.json') : undefined;
   const settings = settingsFile && existsSync(settingsFile) ? (JSON.parse(readFileSync(settingsFile, 'utf8')) as unknown) : null;
   writeFileSync(recordFile!, JSON.stringify({ args, env: process.env, cwd: process.cwd(), prompt, settings }));
   switch (mode) {
@@ -62,6 +63,12 @@ process.stdin.on('end', () => {
           2,
         )}\n`,
       );
+      return;
+    case 'gemini-no-auth':
+      // As Gemini CLI 0.71 reports a failure on stderr: log lines with JSON fragments, then its JSON.
+      process.stderr.write('Attempt 1 failed with status 503. Retrying with backoff... {"code":503}\n');
+      process.stderr.write(JSON.stringify({ session_id: 's-3', error: { type: 'Error', message: 'Please set an Auth method', code: 41 } }, null, 2));
+      process.exit(41);
       return;
     default:
       process.exit(2);

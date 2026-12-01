@@ -15,6 +15,7 @@ const APPROVER: Actor = { type: 'human', id: 'approver' };
 /** Fails every ticket it is asked to create, like a broken ticket system. */
 const brokenTickets: Connector = {
   id: 'broken-tickets',
+  describe: () => ({ name: 'Test', real: true, details: [] }),
   actionTypes: [actionType('ticket.create')],
   execute: async () => {
     throw new Error('The ticket system answered 503');

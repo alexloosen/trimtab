@@ -1,19 +1,11 @@
 import { RUNTIME_NAMES, type AgentRuntime } from '@trimtab/core/domain';
 import { useState, type FormEvent } from 'react';
-import { api, type RunnerInfo } from '../api.ts';
+import { api, type EffectiveAssignment, type RunnerInfo } from '../api.ts';
 import { useRefresh } from '../lib/refresh.ts';
+import { ModelField } from './ModelField.tsx';
 import { ActorName, Time } from './values.tsx';
 
-type Role = RunnerInfo['roles'][number];
-
-/** Examples to start from; any model name the runtime knows is accepted. */
-const MODEL_EXAMPLES: Record<AgentRuntime, string[]> = {
-  'claude-code': ['opus', 'sonnet', 'haiku'],
-  codex: ['gpt-5-codex', 'gpt-5'],
-  gemini: ['gemini-2.5-pro', 'gemini-2.5-flash'],
-};
-
-/** "Codex CLI (OpenAI) · gpt-5-codex", or the runtime's default model. */
+/** "Codex CLI (OpenAI) · gpt-6.2-sol", or the runtime's default model. */
 export function WorksWith({ runtime, model }: { runtime: AgentRuntime; model: string | null }) {
   return (
     <>
@@ -22,17 +14,43 @@ export function WorksWith({ runtime, model }: { runtime: AgentRuntime; model: st
   );
 }
 
+/** Why a role's runtime can't run here, if it can't. */
+function unavailableNote(runner: RunnerInfo, runtime: AgentRuntime): string {
+  const candidate = runner.runtimes.find((entry) => entry.id === runtime);
+  if (candidate?.available) return '';
+  return candidate?.setUp ? ' · no API key on this server' : ' · not set up on this server';
+}
+
 const price = (value: string) => (value.trim() === '' ? null : Number(value));
 
-function AssignmentForm({ role, runner, onDone }: { role: Role; runner: RunnerInfo; onDone: () => void }) {
+/**
+ * Changes what an agent works with. A role Trimtab starts can only get a runtime this server has, and
+ * needs prices for runtimes that report no cost; an agent that runs elsewhere can be on any.
+ */
+export function AssignmentForm({
+  agentId,
+  current,
+  runner,
+  startedByTrimtab,
+  onDone,
+}: {
+  agentId: string;
+  current: EffectiveAssignment;
+  runner: RunnerInfo;
+  startedByTrimtab: boolean;
+  onDone: () => void;
+}) {
   const { bump } = useRefresh();
-  const current = role.assignment;
   const [runtime, setRuntime] = useState<AgentRuntime>(current.runtime);
   const [model, setModel] = useState(current.model ?? '');
   const [input, setInput] = useState(current.pricing ? String(current.pricing.inputUsdPerMTok) : '');
   const [output, setOutput] = useState(current.pricing ? String(current.pricing.outputUsdPerMTok) : '');
   const [state, setState] = useState<{ busy: boolean; error: string | null }>({ busy: false, error: null });
-  const available = runner.runtimes.filter((candidate) => candidate.available || candidate.id === current.runtime);
+  const choices = startedByTrimtab
+    ? runner.runtimes.filter((candidate) => candidate.available || candidate.id === current.runtime)
+    : runner.runtimes.map((candidate) => ({ ...candidate, available: true }));
+  const priced = startedByTrimtab && runtime !== 'claude-code';
+  const keyless = runner.runtimes.filter((candidate) => candidate.setUp && !candidate.available);
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -44,10 +62,10 @@ function AssignmentForm({ role, runner, onDone }: { role: Role; runner: RunnerIn
     }
     setState({ busy: true, error: null });
     try {
-      await api.assignAgent(role.id, {
+      await api.assignAgent(agentId, {
         runtime,
         model: model.trim() || null,
-        pricing: inputPrice === null || outputPrice === null ? null : { inputUsdPerMTok: inputPrice, outputUsdPerMTok: outputPrice },
+        pricing: !priced || inputPrice === null || outputPrice === null ? null : { inputUsdPerMTok: inputPrice, outputUsdPerMTok: outputPrice },
       });
       bump();
       onDone();
@@ -61,25 +79,24 @@ function AssignmentForm({ role, runner, onDone }: { role: Role; runner: RunnerIn
       <div className="form-grid">
         <label className="field">
           <span>Runtime</span>
-          <select value={runtime} onChange={(e) => setRuntime(e.target.value as AgentRuntime)} disabled={state.busy}>
-            {available.map((candidate) => (
+          <select
+            value={runtime}
+            onChange={(e) => {
+              setRuntime(e.target.value as AgentRuntime);
+              setModel('');
+            }}
+            disabled={state.busy}
+          >
+            {choices.map((candidate) => (
               <option key={candidate.id} value={candidate.id} disabled={!candidate.available}>
                 {candidate.name}
-                {candidate.available ? '' : ' (not set up)'}
+                {candidate.available ? '' : candidate.setUp ? ' (no API key)' : ' (not set up)'}
               </option>
             ))}
           </select>
         </label>
-        <label className="field">
-          <span>Model</span>
-          <input value={model} onChange={(e) => setModel(e.target.value)} list={`models-${runtime}`} placeholder="The runtime's default" disabled={state.busy} />
-          <datalist id={`models-${runtime}`}>
-            {MODEL_EXAMPLES[runtime].map((example) => (
-              <option key={example} value={example} />
-            ))}
-          </datalist>
-        </label>
-        {runtime !== 'claude-code' && (
+        <ModelField key={runtime} runtime={runtime} value={model} onChange={setModel} disabled={state.busy} />
+        {priced && (
           <>
             <label className="field">
               <span>USD per million input tokens</span>
@@ -92,9 +109,15 @@ function AssignmentForm({ role, runner, onDone }: { role: Role; runner: RunnerIn
           </>
         )}
       </div>
-      {runtime !== 'claude-code' && (
+      {priced && (
         <p className="muted small">
           {RUNTIME_NAMES[runtime]} reports tokens, not money. With prices, its runs count against the policy's cost budgets; without, the policy must have none.
+        </p>
+      )}
+      {startedByTrimtab && keyless.length > 0 && (
+        <p className="muted small">
+          {keyless.map((candidate) => candidate.name).join(', ')} {keyless.length === 1 ? 'is' : 'are'} installed but can't run without an API key: enter
+          it on the <a href="#/setup">Setup</a> page, under Agent runs.
         </p>
       )}
       {state.error && (
@@ -140,7 +163,7 @@ export function AgentAssignments({ runner, mayAssign }: { runner: RunnerInfo; ma
                 </td>
                 <td className={editing === role.id ? 'wide' : undefined}>
                   {editing === role.id ? (
-                    <AssignmentForm role={role} runner={runner} onDone={() => setEditing(null)} />
+                    <AssignmentForm agentId={role.id} current={assignment} runner={runner} startedByTrimtab onDone={() => setEditing(null)} />
                   ) : (
                     <>
                       <WorksWith runtime={assignment.runtime} model={assignment.model} />
@@ -157,7 +180,7 @@ export function AgentAssignments({ runner, mayAssign }: { runner: RunnerInfo; ma
                         ) : (
                           'as the role file says'
                         )}
-                        {!runner.runtimes.find((candidate) => candidate.id === assignment.runtime)?.available && ' · not set up on this server'}
+                        {unavailableNote(runner, assignment.runtime)}
                       </p>
                     </>
                   )}

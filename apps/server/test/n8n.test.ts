@@ -27,6 +27,7 @@ let publishAnswer: JsonObject = { pullRequest: GOOD_PULL };
 before(async () => {
   fake = Fastify();
   fake.addContentTypeParser('application/json', { parseAs: 'string' }, (_request, body, done) => done(null, body));
+  fake.get('/healthz', async () => ({ status: 'ok' }));
   fake.post('/*', async (request, reply) => {
     const raw = String(request.body);
     const body = JSON.parse(raw) as JsonObject;
@@ -194,6 +195,37 @@ test('Trimtab calls back only the tenant own n8n, never an address a proposal na
     /callbackUrl must be a resume URL/,
   );
   assert.throws(() => new N8nConnector({ ...SETTINGS(), types: [{ ...SETTINGS().types[0]!, webhook: 'http://elsewhere.test/hook' }] }), /is not on the n8n instance/);
+});
+
+test('the setup page shows the n8n instance and each type with its webhook, without the secret or token', async () => {
+  const [n8n, outbox] = await services.setup.connectors();
+  assert.equal(n8n?.id, 'n8n');
+  assert.equal(n8n?.real, true);
+  assert.equal(outbox?.real, false, 'the outbox simulates the rest');
+  assert.ok(n8n?.details.some((detail) => detail.value === baseUrl));
+  assert.deepEqual(
+    n8n?.types.map((spec) => [spec.type, spec.route, spec.undo?.how ?? null, spec.policy.tier, spec.policy.decision]),
+    [
+      ['code.publish', '/webhook/code-publish', null, 'T2', 'queue'],
+      ['ticket.move', '/webhook/ticket-move', 'Runs the n8n undo workflow', 'T2', 'queue'],
+    ],
+  );
+  const shown = JSON.stringify(n8n);
+  assert.ok(!shown.includes(SECRET) && !shown.includes('for-n8n-header-auth'));
+});
+
+test('testing the n8n connection asks its health endpoint and calls no workflow; an unreachable instance is a failed check, not an error', async () => {
+  const check = await services.setup.check('n8n');
+  assert.equal(check.ok, true, check.detail);
+  assert.equal(calls.length, 0);
+
+  const unreachable = new N8nConnector({ ...SETTINGS(), baseUrl: 'http://127.0.0.1:9' });
+  const offline = createServices(context.pool, fixedPolicy(POLICY), { catalog: defaultCatalog([unreachable]) });
+  const failed = await offline.setup.check('n8n');
+  assert.equal(failed.ok, false);
+  assert.match(failed.detail, /fetch failed/);
+  await assert.rejects(offline.setup.check('outbox'), { name: 'ValidationError' });
+  await assert.rejects(offline.setup.check('jira'), { name: 'NotFoundError' });
 });
 
 test('the n8n file names the types; its secret is a reference to an environment variable', async () => {

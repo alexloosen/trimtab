@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { AGENT_RUNTIMES, isActorId, isAgentRuntime, ValidationError, type AgentRuntime } from '@trimtab/core';
@@ -70,13 +71,22 @@ export function parseRole(id: string, text: string): RoleDefinition {
   };
 }
 
-/** Every `*.md` in the directory, by id. An invalid file stops the server: a broken role should not go unnoticed. */
-export async function loadRoles(dir: string): Promise<Map<string, RoleDefinition>> {
+/** The text of every `*.md` in the directory, by id; none if the directory doesn't exist. */
+export async function readRoleFiles(dir: string): Promise<Map<string, string>> {
+  if (!existsSync(dir)) return new Map();
   const files = (await readdir(dir)).filter((file) => file.endsWith('.md')).sort();
+  const texts = new Map<string, string>();
+  for (const file of files) texts.set(basename(file, '.md'), await readFile(join(dir, file), 'utf8'));
+  return texts;
+}
+
+/**
+ * Every `*.md` in the directory, by id, with the roles set in the console (ADR 0031) replacing files
+ * of the same id. An invalid one stops the server: a broken role should not go unnoticed.
+ */
+export async function loadRoles(dir: string, fromConsole: ReadonlyMap<string, string> = new Map()): Promise<Map<string, RoleDefinition>> {
+  const texts = new Map([...(await readRoleFiles(dir)), ...fromConsole]);
   const roles = new Map<string, RoleDefinition>();
-  for (const file of files) {
-    const role = parseRole(basename(file, '.md'), await readFile(join(dir, file), 'utf8'));
-    roles.set(role.id, role);
-  }
+  for (const id of [...texts.keys()].sort()) roles.set(id, parseRole(id, texts.get(id) ?? ''));
   return roles;
 }

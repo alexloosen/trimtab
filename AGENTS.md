@@ -41,7 +41,7 @@ These are the product. Breaking one is a critical bug, whatever else the change 
 
 - **The audit log is append-only.** Never update or delete entries. Every state change writes its audit entry in the same transaction (`appendAudit` inside `withTransaction`).
 - **Agents never act directly.** Every external effect is an action that goes through the policy and, where required, a human.
-- **Identities come from credentials, not from request bodies.** Whoever is recorded as actor must have been authenticated as that actor: agents by their token, people by their session. Every route declares whom it accepts (`requireAgent`, `requireRole`, `requireAgentOrRole` in `apps/server/src/routes/auth.ts`); a route without a guard is a bug, except the few public ones (health, login). The CLI is recorded as `system:cli`, because it needs direct database access.
+- **Identities come from credentials, not from request bodies.** Whoever is recorded as actor must have been authenticated as that actor: agents by their token, people by their session. Every route declares whom it accepts (`requireAgent`, `requireRole`, `requireAgentOrRole` in `apps/server/src/routes/auth.ts`); a route without a guard is a bug, except the few public ones (health, login, creating the first admin with the setup code). The CLI is recorded as `system:cli`, because it needs direct database access.
 - **Secrets are shown once and stored as hashes.** Agent tokens and session tokens as SHA-256, passwords as salted scrypt. Never log them, never return them twice.
 - **Every decision records the policy version it was made under.**
 - **No secrets in the repository.** Configuration through environment variables; `.env` is ignored.

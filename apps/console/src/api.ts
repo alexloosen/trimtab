@@ -1,5 +1,6 @@
 import type {
   Action,
+  Actor,
   ActionStatus,
   Agent,
   AgentAssignment,
@@ -20,6 +21,8 @@ import type {
   PolicyVersionWithSource,
   PostmortemText,
   PullRequestWithEvents,
+  RiskTier,
+  RuntimeAccess,
   OutboxEntry,
   Role,
   Switches,
@@ -133,7 +136,11 @@ export interface EffectiveAssignment {
 
 export interface RunnerInfo {
   enabled: boolean;
-  runtimes: { id: AgentRuntime; name: string; available: boolean }[];
+  /**
+   * Every runtime: whether it is set up on this server, how it authenticates (ADR 0032), and so
+   * whether it is available: set up and with a key, a login or a cloud.
+   */
+  runtimes: { id: AgentRuntime; name: string; setUp: boolean; access: RuntimeAccess | null; available: boolean }[];
   roles: {
     id: string;
     description: string;
@@ -143,6 +150,55 @@ export interface RunnerInfo {
     defaults: { runtime: AgentRuntime; model: string | null };
     assignment: EffectiveAssignment;
   }[];
+  /** Every agent with a role or an assignment; agents without a role run outside Trimtab. */
+  worksWith: ({ agentId: string; role: boolean } & EffectiveAssignment)[];
+}
+
+/** What an agent runs on, given when it is registered (ADR 0028). */
+export interface WorksWith {
+  runtime: AgentRuntime;
+  model: string | null;
+}
+
+/** An action type on the setup page: its contract, where it goes, and what the policy does with it. */
+export interface ConnectorActionType {
+  type: string;
+  description: string;
+  readOnly: boolean;
+  undo: { how: string; restores: boolean } | null;
+  /** Where it goes in the connected system, e.g. an n8n webhook path. */
+  route: string | null;
+  target: JsonObject;
+  payload: JsonObject;
+  /** What the active policy does with it in general; rules for some agents or targets may differ. */
+  policy: { tier: RiskTier; decision: 'allow' | 'queue' | 'deny'; reason: string; rule: string };
+  /** The agents the policy lets propose it; null if it grants every type to every agent. */
+  grantedTo: string[] | null;
+}
+
+export interface ConnectorOverview {
+  id: string;
+  name: string;
+  /** False for the simulated outbox. */
+  real: boolean;
+  details: { label: string; value: string }[];
+  checkable: boolean;
+  types: ConnectorActionType[];
+}
+
+/** One part of the tenant's configuration besides the connectors, e.g. inbound mail. */
+export interface SetupArea {
+  name: string;
+  state: 'on' | 'off';
+  detail: string;
+  /** The settings that change it, by their environment names. */
+  settings: string[];
+}
+
+export interface ConnectionCheck {
+  ok: boolean;
+  detail: string;
+  checkedAt: string;
 }
 
 /** An action type, and whether and how Trimtab can undo it once it is carried out (ADRs 0017, 0027). */
@@ -178,6 +234,9 @@ export const api = {
   session: () => request<{ user: User; tenant: TenantRef }>('GET', '/auth/session'),
   login: (tenant: string, userId: string, password: string) =>
     request<{ user: User; tenant: TenantRef }>('POST', '/auth/login', { ...(tenant ? { tenant } : {}), userId, password }),
+  firstAdminNeeded: () => request<{ needed: boolean }>('GET', '/auth/first-admin'),
+  createFirstAdmin: (admin: { setupCode: string; id: string; displayName: string; password: string }) =>
+    request<{ user: User; tenant: TenantRef }>('POST', '/auth/first-admin', admin),
   /** The tenants this browser is logged in to. */
   tenantSessions: () => request<{ tenant: TenantRef; user: User }[]>('GET', '/auth/tenants'),
   logout: () => request<{ ok: true }>('POST', '/auth/logout'),
@@ -196,7 +255,8 @@ export const api = {
   agents: () => request<Agent[]>('GET', '/agents'),
   agent: (id: string) => request<Agent>('GET', `/agents/${id}`),
   trackRecord: (id: string) => request<TrackRecordWithRamp[]>('GET', `/agents/${id}/track-record`),
-  registerAgent: (id: string, description: string) => request<{ agent: Agent; token: string }>('POST', '/agents', { id, description }),
+  registerAgent: (id: string, description: string, worksWith: WorksWith | null) =>
+    request<{ agent: Agent; token: string }>('POST', '/agents', worksWith ? { id, description, worksWith } : { id, description }),
   pauseAgent: (id: string, reason: string) => request<Agent>('POST', `/agents/${id}/pause`, { reason }),
   resumeAgent: (id: string) => request<Agent>('POST', `/agents/${id}/resume`),
   rotateAgentToken: (id: string) => request<{ agent: Agent; token: string }>('POST', `/agents/${id}/rotate`),
@@ -215,6 +275,11 @@ export const api = {
   startRun: (caseId: string, run: { agentId: string; task: string }) => request<AgentRun>('POST', `/cases/${caseId}/runs`, run),
   cancelRun: (id: string) => request<AgentRun>('POST', `/runs/${id}/cancel`),
   runner: () => request<RunnerInfo>('GET', '/runner'),
+  setup: () => request<{ connectors: ConnectorOverview[]; areas: SetupArea[] }>('GET', '/setup'),
+  checkConnector: (id: string) => request<ConnectionCheck>('POST', `/connectors/${id}/check`),
+  settings: () => request<SettingsOverview>('GET', '/settings'),
+  changeSettings: (changes: SettingUpdate[]) => request<SettingsOverview>('PUT', '/settings', { changes }),
+  restartServer: () => request<{ restarting: true }>('POST', '/server/restart'),
   assignAgent: (agentId: string, assignment: { runtime: AgentRuntime; model: string | null; pricing: ModelPricing | null }) =>
     request<EffectiveAssignment>('PUT', `/agents/${agentId}/assignment`, assignment),
   casePipeline: (id: string) => request<CasePipeline>('GET', `/cases/${id}/pipeline`),
@@ -258,3 +323,54 @@ export const api = {
   verify: () => request<ChainStatus>('GET', '/audit/verify'),
   anchor: () => request<{ anchor: AuditAnchor | null }>('POST', '/audit/anchor'),
 };
+
+/** How a setting is entered (ADR 0031). */
+export type SettingKind =
+  | { type: 'text' }
+  | { type: 'number' }
+  | { type: 'secret' }
+  | { type: 'choice'; options: string[] }
+  | { type: 'set'; options: string[]; none: string };
+
+interface Changed {
+  changedBy: Actor;
+  changedAt: string;
+}
+
+export interface SettingView {
+  key: string;
+  area: string;
+  label: string;
+  kind: SettingKind;
+  help?: string;
+  /** What the console set: the value, or for a secret only that it is set. */
+  console: (({ value: string } | { secret: true }) & Changed) | null;
+  /** What the environment or the tenant's file says; for a secret, `set` or null. */
+  base: string | null;
+}
+
+export interface DocumentView {
+  console: ({ text: string } & Changed) | null;
+  base: { file: string; text: string } | null;
+}
+
+export interface SettingsOverview {
+  secretsEnabled: boolean;
+  /** Changed since the server started: applies on restart. */
+  pending: boolean;
+  /** When the running server started; it changes once a restart is done. */
+  startedAt: string;
+  /** Whether the server can be restarted from here. */
+  restartable: boolean;
+  settings: SettingView[];
+  variables: ({ name: string } & Changed)[];
+  n8n: DocumentView;
+  pipeline: DocumentView;
+  roles: ({ id: string } & DocumentView)[];
+}
+
+/** A new value, or null to go back to the environment or the tenant's file. */
+export interface SettingUpdate {
+  key: string;
+  value: string | null;
+}

@@ -68,6 +68,7 @@ test('each tenant carries out its actions with its own connectors', async () => 
   const carriedOut: string[] = [];
   const acmeTickets: Connector = {
     id: 'acme-tickets',
+    describe: () => ({ name: 'Test', real: true, details: [] }),
     actionTypes: ACTION_TYPES.filter((spec) => spec.type === 'ticket.create'),
     execute: async (action) => {
       carriedOut.push(String(action.payload.title));

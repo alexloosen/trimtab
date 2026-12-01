@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { parsePipeline, unknownRoles, type Pipeline } from '@trimtab/pipeline';
-import { AGENT_RUNTIMES, DEFAULT_TENANT_ID, isAgentRuntime, type AgentRuntime } from '@trimtab/core';
+import { AGENT_RUNTIMES, DEFAULT_TENANT_ID, isAgentRuntime, RUNTIME_API_KEYS, type AgentRuntime } from '@trimtab/core';
 import { parsePolicy, type Policy } from '@trimtab/policy';
 import type { GithubConnectorSettings, SmtpSettings } from '@trimtab/connectors';
 import type { ImapSettings } from './mail/imap-watcher.ts';
@@ -22,6 +22,10 @@ export interface Config {
   /** Where audit anchors are appended. Should live on a different disk or share than the database. */
   anchorFile: string;
   anchorMinutes: number;
+  /** Where the one-time setup code for the first admin is written while nobody can log in (ADR 0030). */
+  setupCodeFile: string;
+  /** Where the key for secrets set in the console is kept if TRIMTAB_SECRET_KEY is not set (ADR 0031). */
+  secretKeyFile: string;
   /** The mailbox customer mail arrives in; null leaves inbound mail off. */
   imap: ImapSettings | null;
   mailPollSeconds: number;
@@ -42,7 +46,8 @@ export interface Config {
    * null: Trimtab starts no agents.
    */
   runner: {
-    runtimes: Partial<Record<AgentRuntime, { command: string; commandArgs: string[] }>>;
+    /** Each with its API key (ADR 0032): Trimtab's setting, or the variable the runtime itself reads; null for none. */
+    runtimes: Partial<Record<AgentRuntime, { command: string; commandArgs: string[]; apiKey: string | null }>>;
     maxBudgetUsd: number | null;
     timeoutMinutes: number;
     concurrency: number;
@@ -80,6 +85,21 @@ const RUNTIME_COMMANDS: Record<AgentRuntime, { variable: string; command: string
   gemini: { variable: 'TRIMTAB_GEMINI_COMMAND', command: 'gemini' },
 };
 
+/** The variable each runtime reads its key from itself, still taken from the environment for compatibility. */
+const RUNTIME_KEY_FALLBACKS: Record<AgentRuntime, string[]> = {
+  'claude-code': ['ANTHROPIC_API_KEY'],
+  codex: ['CODEX_API_KEY', 'OPENAI_API_KEY'],
+  gemini: ['GEMINI_API_KEY', 'GOOGLE_API_KEY'],
+};
+
+function apiKeyOf(runtime: AgentRuntime, env: NodeJS.ProcessEnv): string | null {
+  for (const name of [RUNTIME_API_KEYS[runtime].setting, ...RUNTIME_KEY_FALLBACKS[runtime]]) {
+    const value = env[name]?.trim();
+    if (value) return value;
+  }
+  return null;
+}
+
 function runnerFrom(env: NodeJS.ProcessEnv): Config['runner'] {
   const setting = env.TRIMTAB_RUNNER ?? 'off';
   if (setting === 'off') return null;
@@ -95,6 +115,7 @@ function runnerFrom(env: NodeJS.ProcessEnv): Config['runner'] {
       command: env[variable] ?? command,
       // Arguments before the program's own, e.g. a script when the command is node (the drill's scripted agent).
       commandArgs: (env[`${variable}_ARGS`] ?? '').split(' ').filter(Boolean),
+      apiKey: apiKeyOf(name, env),
     };
   }
   return {
@@ -182,6 +203,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     sessionHours: positiveNumber('TRIMTAB_SESSION_HOURS', env.TRIMTAB_SESSION_HOURS, 12),
     anchorFile: env.TRIMTAB_ANCHOR_FILE ?? `${REPO_ROOT}data/audit-anchors.jsonl`,
     anchorMinutes: positiveNumber('TRIMTAB_ANCHOR_MINUTES', env.TRIMTAB_ANCHOR_MINUTES, 15),
+    setupCodeFile: env.TRIMTAB_SETUP_CODE_FILE ?? `${REPO_ROOT}data/setup-code.txt`,
+    secretKeyFile: env.TRIMTAB_SECRET_KEY_FILE ?? `${REPO_ROOT}data/secret.key`,
     imap: imapFrom(env),
     mailPollSeconds: positiveNumber('TRIMTAB_MAIL_POLL_SECONDS', env.TRIMTAB_MAIL_POLL_SECONDS, 60),
     mailOpensCases: onOff('TRIMTAB_MAIL_CASES', env.TRIMTAB_MAIL_CASES),
@@ -233,8 +256,13 @@ export function describePolicyFile(status: PolicyFileStatus, file: string): stri
 
 /** Loads a pipeline and checks that every agent it starts has a role definition. */
 export async function loadPipeline(file: string, roles: Iterable<string>): Promise<Pipeline> {
-  const pipeline = parsePipeline(await readFile(file, 'utf8'));
+  return pipelineFrom(await readFile(file, 'utf8'), file, roles);
+}
+
+/** A pipeline from text, e.g. as set in the console (ADR 0031); `where` names it in errors. */
+export function pipelineFrom(source: string, where: string, roles: Iterable<string>): Pipeline {
+  const pipeline = parsePipeline(source);
   const missing = unknownRoles(pipeline, roles);
-  if (missing.length > 0) throw new Error(`${file} starts agents without a role definition: ${missing.join(', ')}`);
+  if (missing.length > 0) throw new Error(`${where} starts agents without a role definition: ${missing.join(', ')}`);
   return pipeline;
 }

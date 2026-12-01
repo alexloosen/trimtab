@@ -59,7 +59,7 @@ test('the outbox records effects and leaves reads alone', async () => {
 });
 
 test('real connectors take over their types; the outbox simulates the rest', () => {
-  const real: Connector = { id: 'real-mail', actionTypes: [actionType('mail.send')], execute: async () => ({ summary: 'sent' }) };
+  const real: Connector = { id: 'real-mail', describe: () => ({ name: 'Test', real: true, details: [] }), actionTypes: [actionType('mail.send')], execute: async () => ({ summary: 'sent' }) };
   const layered = defaultCatalog([real]);
   assert.equal(layered.connectorFor('mail.send').id, 'real-mail');
   assert.equal(layered.connectorFor('ticket.create').id, 'outbox');

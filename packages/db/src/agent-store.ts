@@ -1,4 +1,5 @@
-import { ConflictError, NotFoundError, type Actor, type Agent, type AgentStatus } from '@trimtab/core';
+import { ConflictError, NotFoundError, type Actor, type Agent, type AgentRuntime, type AgentStatus } from '@trimtab/core';
+import { assignAgentWithin } from './assignment-store.ts';
 import { appendAudit } from './audit-store.ts';
 import { withTransaction, type Pool, type PoolClient } from './pool.ts';
 
@@ -33,6 +34,27 @@ export interface RegisterAgentInput {
   description: string;
   tokenHash: string;
   by: Actor;
+  /** What it runs on (ADR 0028), recorded as its assignment in the same transaction; none if absent. */
+  worksWith?: { runtime: AgentRuntime; model: string | null };
+}
+
+/**
+ * Registers agents that don't exist yet, without a token, e.g. the roles Trimtab starts, which
+ * authenticate with run tokens only (ADR 0010). Each one it adds is audited; existing ones are left
+ * as they are. Returns the ids it added.
+ */
+export async function ensureAgents(pool: Pool, agents: readonly { id: string; description: string }[], by: Actor): Promise<string[]> {
+  if (agents.length === 0) return [];
+  return withTransaction(pool, async (client) => {
+    const added: string[] = [];
+    for (const agent of agents) {
+      const inserted = await client.query('INSERT INTO agents (id, description) VALUES ($1, $2) ON CONFLICT (id) DO NOTHING', [agent.id, agent.description]);
+      if (inserted.rowCount === 0) continue;
+      await appendAudit(client, { actor: by, eventType: 'agent.registered', subject: { type: 'agent', id: agent.id }, payload: { description: agent.description } });
+      added.push(agent.id);
+    }
+    return added;
+  });
 }
 
 export async function registerAgent(pool: Pool, input: RegisterAgentInput): Promise<Agent> {
@@ -57,6 +79,7 @@ export async function registerAgent(pool: Pool, input: RegisterAgentInput): Prom
       subject: { type: 'agent', id: agent.id },
       payload: { description: agent.description },
     });
+    if (input.worksWith) await assignAgentWithin(client, { agentId: agent.id, ...input.worksWith, pricing: null, by: input.by });
     return agent;
   });
 }

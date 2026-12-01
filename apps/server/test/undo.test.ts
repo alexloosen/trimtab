@@ -65,7 +65,7 @@ test("rolling a case back pauses its pipeline and undoes what can be undone, new
   await context.services.switches.pauseAgent('clarifier', 'It went wrong.', { type: 'human', id: 'approver' });
 
   // A real mail can't be taken back; in this test it is simulated, so make mail.send irreversible.
-  const sender: Connector = { id: 'real-mail', actionTypes: [actionType('mail.send')], execute: async () => ({ summary: 'Sent.' }) };
+  const sender: Connector = { id: 'real-mail', describe: () => ({ name: 'Test', real: true, details: [] }), actionTypes: [actionType('mail.send')], execute: async () => ({ summary: 'Sent.' }) };
   const services = createServices(context.pool, fixedPolicy(context.defaultPolicy), { catalog: defaultCatalog([sender]) });
   const plan = await services.undo.rollback(caseId, 'The customer withdrew the request.', { type: 'human', id: 'approver' });
   assert.deepEqual(
@@ -93,7 +93,7 @@ test("rolling a case back pauses its pipeline and undoes what can be undone, new
 });
 
 test('without a compensation, an action the policy rates T1 counts as T2 and waits for a person', async () => {
-  const commenter: Connector = { id: 'real-tickets', actionTypes: [actionType('ticket.comment')], execute: async () => ({ summary: 'Commented.' }) };
+  const commenter: Connector = { id: 'real-tickets', describe: () => ({ name: 'Test', real: true, details: [] }), actionTypes: [actionType('ticket.comment')], execute: async () => ({ summary: 'Commented.' }) };
   const services = createServices(context.pool, fixedPolicy(context.policy), { catalog: defaultCatalog([commenter]) });
   const action = await services.actions.propose({ ...api.actionBody(caseId, { type: 'ticket.comment' }), agentId: 'clarifier' } as never);
   assert.deepEqual([action.riskTier, action.status], ['T2', 'queued']);

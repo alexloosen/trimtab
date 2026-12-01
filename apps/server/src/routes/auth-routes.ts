@@ -35,6 +35,25 @@ const LOGIN_BODY = {
   },
 } as const;
 
+interface FirstAdminBody {
+  setupCode: string;
+  id: string;
+  displayName: string;
+  password: string;
+}
+
+const FIRST_ADMIN_BODY = {
+  type: 'object',
+  required: ['setupCode', 'id', 'displayName', 'password'],
+  additionalProperties: false,
+  properties: {
+    setupCode: { type: 'string', minLength: 1, maxLength: 200 },
+    id: { type: 'string', minLength: 1, maxLength: 100 },
+    displayName: { type: 'string', minLength: 1, maxLength: 200 },
+    password: { type: 'string', minLength: 1, maxLength: 1000 },
+  },
+} as const;
+
 const PASSWORD_BODY = {
   type: 'object',
   required: ['currentPassword', 'newPassword'],
@@ -76,6 +95,20 @@ export const authRoutes: FastifyPluginAsync<AuthRoutesOptions> = async (api, { t
     const session = await services.auth.login(request.body.userId.trim().toLowerCase(), request.body.password);
     reply.setCookie(sessionCookieOf(services.tenantId), session.token, { ...cookieOptions, expires: session.expiresAt });
     return { user: session.user, tenant: await tenants.describe(services.tenantId), expiresAt: session.expiresAt.toISOString() };
+  });
+
+  /**
+   * The first admin of a fresh installation (ADR 0030), public like the login: whether it is still
+   * needed, and creating it with the setup code the server wrote out. Only for the default tenant;
+   * other tenants get their first admin from an admin or the CLI.
+   */
+  api.get('/auth/first-admin', async () => ({ needed: await tenants.default.firstAdmin.needed() }));
+
+  api.post<{ Body: FirstAdminBody }>('/auth/first-admin', { schema: { body: FIRST_ADMIN_BODY } }, async (request, reply) => {
+    const services = tenants.default;
+    const session = await services.firstAdmin.create(request.body);
+    reply.setCookie(sessionCookieOf(services.tenantId), session.token, { ...cookieOptions, expires: session.expiresAt });
+    return reply.code(201).send({ user: session.user, tenant: await tenants.describe(services.tenantId), expiresAt: session.expiresAt.toISOString() });
   });
 
   api.get('/auth/session', { onRequest: requireRole('auditor') }, async (request) => ({

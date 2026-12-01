@@ -1,3 +1,5 @@
+import { existsSync, readFileSync } from 'node:fs';
+import { dirname, extname, join } from 'node:path';
 import { spawn } from 'node:child_process';
 import type { LaunchSpec } from './agent-launcher.ts';
 
@@ -84,10 +86,43 @@ export type ProcessOutcome = { started: false; error: string } | { started: true
 
 const MAX_STDERR = 4000;
 
+/** The script an npm `.cmd` shim runs with Node, e.g. `"%dp0%\node_modules\@openai\codex\bin\codex.js"`. */
+const NPM_SHIM_SCRIPT = /"%dp0%\\(node_modules\\[^"]+\.(?:c|m)?js)"/;
+
+/**
+ * The program to start and its arguments. On Windows, npm installs programs such as Codex CLI and
+ * Gemini CLI as `.cmd` shims, which Node can't start without a shell, and a shell would have to
+ * quote every argument right. So a shim, named with its path or found on the PATH, is replaced by
+ * the script it runs, started with this Node. Programs with an `.exe` (Claude Code) and every other
+ * platform are left alone.
+ */
+export function resolveProgram(
+  command: string,
+  args: string[],
+  options: { platform?: NodeJS.Platform; path?: string; nodePath?: string } = {},
+): { command: string; args: string[] } {
+  const { platform = process.platform, path = process.env.PATH ?? process.env.Path ?? '', nodePath = process.execPath } = options;
+  if (platform !== 'win32') return { command, args };
+  const viaShim = (shim: string) => {
+    const script = NPM_SHIM_SCRIPT.exec(readFileSync(shim, 'utf8'))?.[1];
+    return script ? { command: nodePath, args: [join(dirname(shim), script), ...args] } : { command, args };
+  };
+  if (/[\\/]/.test(command) || extname(command) !== '') {
+    return extname(command).toLowerCase() === '.cmd' && existsSync(command) ? viaShim(command) : { command, args };
+  }
+  for (const dir of path.split(';').filter(Boolean)) {
+    if (existsSync(join(dir, `${command}.exe`))) return { command, args };
+    const shim = join(dir, `${command}.cmd`);
+    if (existsSync(shim)) return viaShim(shim);
+  }
+  return { command, args };
+}
+
 /** Runs an agent program to its end, or until the signal aborts, which kills it with what it started. */
 export function runAgentProcess(run: ProcessRun): Promise<ProcessOutcome> {
   return new Promise((resolve) => {
-    const child = spawn(run.command, run.args, { cwd: run.cwd, env: run.env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+    const program = resolveProgram(run.command, run.args);
+    const child = spawn(program.command, program.args, { cwd: run.cwd, env: run.env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
     let stdout = '';
     let stderr = '';
     child.stdout.setEncoding('utf8').on('data', (chunk: string) => (stdout += chunk));

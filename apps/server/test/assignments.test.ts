@@ -72,7 +72,7 @@ test('each role works as its file says until an admin assigns it another runtime
   assert.equal((await assign('planner', { runtime: 'codex' }, 'approver')).statusCode, 403, 'only admins');
   const refused = await assign('planner', { runtime: 'gemini', model: 'gemini-2.5-pro' });
   assert.equal(refused.statusCode, 400);
-  assert.match(refused.json<{ error: string }>().error, /Gemini CLI \(Google\) is not set up on this server; it has Claude Code \(Anthropic\), Codex CLI \(OpenAI\)/);
+  assert.match(refused.json<{ error: string }>().error, /Gemini CLI \(Google\) is not set up on this server\. Available: Claude Code \(Anthropic\), Codex CLI \(OpenAI\)/);
   assert.equal((await assign('planner', { runtime: 'codex', model: 'gpt 5; rm -rf' })).statusCode, 400, 'not a model name');
 
   const saved = await assign('planner', { runtime: 'codex', model: 'gpt-5-codex', pricing: { inputUsdPerMTok: 1.25, outputUsdPerMTok: 10 } });
@@ -130,4 +130,56 @@ test("under cost budgets, a runtime that reports no cost needs the model's price
   const ended = await services.runs.get(run.id);
   // 200,000 × 1.25 + 10,000 × 10, per million tokens.
   assert.deepEqual([ended.status, ended.inputTokens, ended.outputTokens, ended.costUsd], ['succeeded', 200_000, 10_000, 0.35]);
+});
+
+test('an agent registered with a runtime and model records it as its assignment in the same step, audited', async () => {
+  const registered = await api.inject(
+    { method: 'POST', url: '/api/agents', payload: { id: 'triage', description: 'Sorts tickets', worksWith: { runtime: 'gemini', model: 'flash' } } },
+    'admin',
+  );
+  assert.equal(registered.statusCode, 201, registered.body);
+  const entries = (await api.auditEntries()).filter((e: AuditEntry) => e.subject.id === 'triage');
+  assert.deepEqual(
+    entries.map((e: AuditEntry) => [e.eventType, e.payload.runtime ?? null, e.payload.model ?? null]),
+    [
+      ['agent.registered', null, null],
+      ['agent.assigned', 'gemini', 'flash'],
+    ],
+  );
+  // It runs outside Trimtab, so a runtime this server lacks is fine; it is listed with the roles.
+  const runner = (await api.inject({ method: 'GET', url: '/api/runner' }, 'auditor')).json<RunnerView & { worksWith: { agentId: string; role: boolean; runtime: string; model: string | null }[] }>();
+  assert.deepEqual(
+    runner.worksWith.map((entry) => [entry.agentId, entry.role, entry.runtime, entry.model]),
+    [
+      ['clarifier', true, 'claude-code', null],
+      ['planner', true, 'claude-code', 'opus'],
+      ['triage', false, 'gemini', 'flash'],
+    ],
+  );
+  assert.equal((await assign('triage', { runtime: 'gemini', model: 'pro' })).statusCode, 200, 'admins change it later');
+});
+
+test('an agent registered with a malformed model name is not registered at all', async () => {
+  const refused = await api.inject(
+    { method: 'POST', url: '/api/agents', payload: { id: 'triage', worksWith: { runtime: 'codex', model: 'gpt 6; rm -rf' } } },
+    'admin',
+  );
+  assert.equal(refused.statusCode, 400);
+  assert.equal((await api.inject({ method: 'GET', url: '/api/agents/triage' }, 'auditor')).statusCode, 404);
+});
+
+test('on a fresh installation, the roles are registered as agents by Trimtab, so they can be assigned and run', async () => {
+  const runner: RunnerOptions = { ...RUNNER, roles: new Map([...RUNNER.roles, ['reviewer', testRole('reviewer')]]) };
+  const services = createServices(context.pool, fixedPolicy(context.policy), { runner });
+  await services.runs.assign({ agentId: 'reviewer', runtime: 'codex', model: 'gpt-6.2-sol', pricing: null, by: TEST_SETUP });
+  const reviewer = await services.agents.get('reviewer');
+  assert.equal(reviewer.hasToken, false, 'its runs authenticate with run tokens');
+  const registered = (await api.auditEntries()).filter((e: AuditEntry) => e.eventType === 'agent.registered' && e.subject.id === 'reviewer');
+  assert.deepEqual(
+    registered.map((e: AuditEntry) => e.actor),
+    [{ type: 'system', id: 'runner' }],
+    'once, by the runner',
+  );
+  await services.runs.assignments();
+  assert.equal((await api.auditEntries()).filter((e: AuditEntry) => e.eventType === 'agent.registered' && e.subject.id === 'reviewer').length, 1);
 });

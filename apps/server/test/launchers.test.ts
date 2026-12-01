@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import type { LaunchSpec } from '../src/runner/agent-launcher.ts';
-import { agentEnvironment } from '../src/runner/agent-process.ts';
+import { agentEnvironment, resolveProgram } from '../src/runner/agent-process.ts';
 import { ClaudeCodeLauncher, claudeArguments } from '../src/runner/claude-code-launcher.ts';
 import { CodexLauncher, codexArguments } from '../src/runner/codex-launcher.ts';
 import { GeminiLauncher, geminiSettings } from '../src/runner/gemini-launcher.ts';
@@ -113,6 +113,7 @@ test('Codex runs sandboxed with Trimtab as its only MCP server, and reports toke
   assert.equal(what.args[what.args.indexOf('--model') + 1], 'gpt-5-codex');
   assert.ok(what.args.includes('mcp_servers.trimtab.bearer_token_env_var="TRIMTAB_RUN_TOKEN"'), 'the token is named, not given');
   assert.ok(what.args.includes('approval_policy="never"'));
+  assert.ok(what.args.includes('mcp_servers.trimtab.default_tools_approval_mode="approve"'), "Trimtab's tools aren't refused for want of an approval");
   assert.equal(what.args.at(-1), '-', 'the prompt comes on stdin');
   assert.ok(what.prompt.startsWith('You are implementer.'), "the role's instructions come first");
   assert.ok(what.prompt.endsWith(spec().prompt));
@@ -125,7 +126,7 @@ test('Codex runs sandboxed with Trimtab as its only MCP server, and reports toke
   assert.deepEqual([failed.ok, failed.error], [false, 'stream disconnected']);
 });
 
-test("Gemini CLI gets only the role's tools and Trimtab's MCP server, from settings that never hold the token", async () => {
+test("Gemini CLI gets only the role's tools and Trimtab's MCP server, in a home of its own whose settings never hold the token", async () => {
   const coder = role('implementer', {
     workspace: true,
     tools: ['Read', 'Edit', 'Bash'],
@@ -144,8 +145,11 @@ test("Gemini CLI gets only the role's tools and Trimtab's MCP server, from setti
     outputTokens: 400,
   });
   const what = seen();
-  assert.deepEqual(what.args, ['--output-format', 'json', '--model', 'gemini-2.5-pro']);
+  assert.deepEqual(what.args, ['--output-format', 'json', '--skip-trust', '--prompt', 'Begin with the task above.', '--model', 'gemini-2.5-pro']);
   assert.deepEqual(what.settings, geminiSettings(spec({ role: coder })));
+  assert.equal(geminiSettings(spec(), null).security, undefined, 'without a key or Vertex AI, no auth type');
+  assert.deepEqual(geminiSettings(spec(), 'api-key').security, { auth: { selectedType: 'gemini-api-key' } }, 'it authenticates with the key, not with a login of the server account');
+  assert.deepEqual(geminiSettings(spec(), 'cloud').security, { auth: { selectedType: 'vertex-ai' } });
   assert.deepEqual(what.settings?.mcpServers, {
     trimtab: { httpUrl: 'http://127.0.0.1:4100/mcp', headers: { Authorization: 'Bearer $TRIMTAB_RUN_TOKEN' }, trust: true },
   });
@@ -154,11 +158,14 @@ test("Gemini CLI gets only the role's tools and Trimtab's MCP server, from setti
     allowed: ['read_file', 'read_many_files', 'list_directory', 'replace', 'run_shell_command(git commit)', 'run_shell_command(git status)'],
   });
   assert.doesNotMatch(JSON.stringify(what.settings), /ttr_secret/);
-  assert.ok(!existsSync(what.env.GEMINI_CLI_SYSTEM_SETTINGS_PATH ?? ''), 'the settings are removed after the run');
-  assert.ok(!what.env.GEMINI_CLI_SYSTEM_SETTINGS_PATH?.startsWith(work), 'outside the working directory');
+  assert.ok(what.env.GEMINI_CLI_HOME && !existsSync(what.env.GEMINI_CLI_HOME), 'the home is removed after the run');
+  assert.ok(!what.env.GEMINI_CLI_HOME?.startsWith(work), 'outside the working directory');
   assertKeepsSecrets(what);
 
   assert.deepEqual((geminiSettings(spec()).tools as { core: string[] }).core, [], 'a role without tools has none');
+
+  const noAuth = await new GeminiLauncher(program('gemini-no-auth')).launch(spec());
+  assert.deepEqual([noAuth.ok, noAuth.error], [false, 'Please set an Auth method'], 'the message, not the JSON around it');
 });
 
 test('a stopped run ends its process, whichever runtime it is', async () => {
@@ -190,4 +197,61 @@ test('a role names its runtime; Claude Code if it names none', () => {
   assert.equal(parseRole('planner', '---\ndescription: Plans.\nruntime: gemini\nmodel: gemini-2.5-pro\n---\nPlan.').runtime, 'gemini');
   assert.equal(parseRole('planner', '---\ndescription: Plans.\n---\nPlan.').runtime, 'claude-code');
   assert.throws(() => parseRole('planner', '---\ndescription: Plans.\nruntime: gpt\n---\nPlan.'), /runtime must be one of claude-code, codex, gemini/);
+});
+
+test('on Windows, an npm shim like codex.cmd is started as the script it runs, with Node; programs with an .exe are left alone', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'trimtab-shims-'));
+  try {
+    writeFileSync(
+      join(dir, 'codex.cmd'),
+      '@ECHO off\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js" %*\r\n',
+    );
+    writeFileSync(join(dir, 'claude.exe'), '');
+    const options = { platform: 'win32' as const, path: `C:\\elsewhere;${dir}`, nodePath: 'C:\\node\\node.exe' };
+    assert.deepEqual(resolveProgram('codex', ['exec', '-'], options), {
+      command: 'C:\\node\\node.exe',
+      args: [join(dir, 'node_modules\\@openai\\codex\\bin\\codex.js'), 'exec', '-'],
+    });
+    assert.deepEqual(
+      resolveProgram(join(dir, 'codex.cmd'), ['exec'], { ...options, path: '' }),
+      { command: 'C:\\node\\node.exe', args: [join(dir, 'node_modules\\@openai\\codex\\bin\\codex.js'), 'exec'] },
+      'also when TRIMTAB_CODEX_COMMAND names the shim with its path',
+    );
+    assert.deepEqual(resolveProgram('claude', ['-p'], options), { command: 'claude', args: ['-p'] });
+    assert.deepEqual(resolveProgram('codex', ['exec'], { ...options, platform: 'linux' }), { command: 'codex', args: ['exec'] }, 'only Windows has shims');
+    assert.deepEqual(resolveProgram('node', ['script.js'], options), { command: 'node', args: ['script.js'] }, 'not found: left to spawn');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("each runtime gets its API key from Trimtab under the name it reads, and none of the others'", async () => {
+  const withKey = (mode: string, apiKey: string) => ({ ...program(mode), apiKey });
+  await new ClaudeCodeLauncher(withKey('claude-ok', 'sk-ant-test')).launch(spec());
+  assert.equal(seen().env.ANTHROPIC_API_KEY, 'sk-ant-test');
+  await new CodexLauncher(withKey('codex-ok', 'sk-openai-test')).launch(spec());
+  assert.deepEqual([seen().env.CODEX_API_KEY, seen().env.OPENAI_API_KEY, seen().env.ANTHROPIC_API_KEY], ['sk-openai-test', 'sk-openai-test', undefined]);
+  await new GeminiLauncher(withKey('gemini-ok', 'gemini-test')).launch(spec());
+  assert.equal(seen().env.GEMINI_API_KEY, 'gemini-test');
+  assert.deepEqual(seen().settings?.security, { auth: { selectedType: 'gemini-api-key' } });
+});
+
+test('a runtime is available with an API key, a login it can use or a cloud; Gemini CLI never with a login', () => {
+  const home = mkdtempSync(join(tmpdir(), 'trimtab-codex-home-'));
+  try {
+    const plain = program('codex-ok');
+    assert.equal(new CodexLauncher({ ...plain, apiKey: 'sk' }, {}).access, 'api-key');
+    assert.equal(new CodexLauncher(plain, { CODEX_HOME: home }).access, null, 'no codex login yet');
+    writeFileSync(join(home, 'auth.json'), '{}');
+    assert.equal(new CodexLauncher(plain, { CODEX_HOME: home }).access, 'login');
+
+    assert.equal(new ClaudeCodeLauncher(plain, {}).access, 'login', "Claude Code's login is assumed");
+    assert.equal(new ClaudeCodeLauncher(plain, { CLAUDE_CODE_USE_VERTEX: '1' }).access, 'cloud');
+
+    assert.equal(new GeminiLauncher(plain, {}).access, null);
+    assert.equal(new GeminiLauncher(plain, { GOOGLE_GENAI_USE_VERTEXAI: 'true' }).access, 'cloud');
+    assert.equal(new GeminiLauncher({ ...plain, apiKey: 'g' }, {}).access, 'api-key');
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
 });

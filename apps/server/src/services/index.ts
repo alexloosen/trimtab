@@ -12,6 +12,7 @@ import { BreakerService, DEFAULT_BREAKER_OPTIONS, type BreakerOptions } from './
 import { CallbackService, DEFAULT_CALLBACK_OPTIONS, type CallbackOptions } from './callback-service.ts';
 import { CaseService } from './case-service.ts';
 import { DEFAULT_EXECUTION_OPTIONS, ExecutionService, type ExecutionOptions } from './execution-service.ts';
+import { FirstAdminService } from './first-admin-service.ts';
 import { MessageService } from './message-service.ts';
 import { DEFAULT_PIPELINE_OPTIONS, PipelineService, type PipelineOptions } from './pipeline-service.ts';
 import { IncidentService } from './incident-service.ts';
@@ -21,6 +22,8 @@ import { PolicyService } from './policy-service.ts';
 import type { PolicySource } from './policy-source.ts';
 import { PullRequestService } from './pull-request-service.ts';
 import { ReportService } from './report-service.ts';
+import { DEFAULT_SETTINGS_OPTIONS, SettingsService, type SettingsOptions } from './settings-service.ts';
+import { SetupService, type SetupArea } from './setup-service.ts';
 import { SwitchService } from './switch-service.ts';
 import { DEFAULT_TRUST_RAMP_OPTIONS, TrustRampService, type TrustRampOptions } from './trust-ramp-service.ts';
 import { UndoService } from './undo-service.ts';
@@ -38,6 +41,7 @@ export * from './breaker-service.ts';
 export * from './callback-service.ts';
 export * from './case-service.ts';
 export * from './execution-service.ts';
+export * from './first-admin-service.ts';
 export * from './message-service.ts';
 export * from './pipeline-service.ts';
 export * from './pipeline-events.ts';
@@ -52,6 +56,8 @@ export * from './switch-service.ts';
 export * from './trust-ramp-service.ts';
 export * from './undo-service.ts';
 export * from './run-scope.ts';
+export * from './settings-service.ts';
+export * from './setup-service.ts';
 export * from './user-service.ts';
 
 /** Everything the adapters (REST routes, CLI, MCP) need, for one tenant (ADR 0022). */
@@ -66,6 +72,8 @@ export interface Services {
   undo: UndoService;
   users: UserService;
   auth: AuthService;
+  /** Creating the first admin of a fresh installation (ADR 0030). */
+  firstAdmin: FirstAdminService;
   cases: CaseService;
   messages: MessageService;
   pullRequests: PullRequestService;
@@ -85,6 +93,10 @@ export interface Services {
   approvals: ApprovalMailService;
   execution: ExecutionService;
   audit: AuditService;
+  /** What the tenant is connected to and how it is set up, for people to see. */
+  setup: SetupService;
+  /** Configuration set in the console (ADR 0031). */
+  settings: SettingsService;
 }
 
 export interface ServiceOptions {
@@ -107,6 +119,10 @@ export interface ServiceOptions {
   callbacks: CallbackOptions;
   /** Notifying approvers by mail and reading their replies; off without a mailer. */
   notifications: { mailer: Mailer | null } & ApprovalMailOptions;
+  /** How the tenant's configuration set it up, area by area; nothing by default. */
+  setup: readonly SetupArea[];
+  /** Configuration set in the console; nothing can be checked against startup by default. */
+  settings: Omit<SettingsOptions, 'tenantId'>;
 }
 
 export const DEFAULT_NOTIFICATION_OPTIONS: ServiceOptions['notifications'] = {
@@ -147,6 +163,7 @@ export function createServices(pool: Pool, policy: PolicySource, options: Partia
   const cases = new CaseService(pool);
   const policyChanges = new PolicyChangeService(actions, agents, cases, policyVersions);
   const trustRamp: TrustRampService = new TrustRampService(pool, policy, policyVersions, policyChanges, actions, options.trustRamp ?? DEFAULT_TRUST_RAMP_OPTIONS);
+  const auth = new AuthService(pool, { ...(options.auth ?? DEFAULT_AUTH_OPTIONS), tenantId });
   const breakers = new BreakerService(pool, policy, switches, options.breakers ?? DEFAULT_BREAKER_OPTIONS);
   return {
     tenantId,
@@ -158,7 +175,8 @@ export function createServices(pool: Pool, policy: PolicySource, options: Partia
     breakers,
     undo: new UndoService(pool, actions, agents),
     users: new UserService(pool),
-    auth: new AuthService(pool, { ...(options.auth ?? DEFAULT_AUTH_OPTIONS), tenantId }),
+    auth,
+    firstAdmin: new FirstAdminService(pool, auth),
     cases,
     messages: new MessageService(pool),
     pullRequests: new PullRequestService(pool),
@@ -172,5 +190,7 @@ export function createServices(pool: Pool, policy: PolicySource, options: Partia
     approvals,
     execution,
     audit,
+    setup: new SetupService(catalog, actions, policy, options.setup ?? []),
+    settings: new SettingsService(pool, { ...(options.settings ?? DEFAULT_SETTINGS_OPTIONS), tenantId }),
   };
 }

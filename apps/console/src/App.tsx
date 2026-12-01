@@ -2,6 +2,7 @@ import type { User } from '@trimtab/core';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ApiError, api, setActiveTenant, setUnauthorizedHandler, type TenantRef } from './api.ts';
 import { ErrorNote } from './components/page.tsx';
+import { PageErrorBoundary } from './components/PageErrorBoundary.tsx';
 import { Shell } from './components/Shell.tsx';
 import { RefreshContext } from './lib/refresh.ts';
 import { useResource } from './lib/resource.ts';
@@ -20,6 +21,7 @@ import { LoginView } from './views/LoginView.tsx';
 import { OutboxView } from './views/OutboxView.tsx';
 import { PolicyView } from './views/PolicyView.tsx';
 import { ReportsView } from './views/ReportsView.tsx';
+import { SetupView } from './views/SetupView.tsx';
 import { UsersView } from './views/UsersView.tsx';
 
 function Page({ route, user }: { route: Route; user: User }) {
@@ -50,6 +52,8 @@ function Page({ route, user }: { route: Route; user: User }) {
       return <PolicyView />;
     case 'reports':
       return <ReportsView />;
+    case 'setup':
+      return <SetupView />;
   }
 }
 
@@ -72,7 +76,9 @@ function LoggedIn({ session }: { session: SessionState }) {
               The API is not reachable. Start it with <code>npm run dev</code> and make sure Postgres runs (<code>npm run services:up</code>).
             </div>
           ) : (
-            <Page route={route} user={session.user} />
+            <PageErrorBoundary key={JSON.stringify(route)}>
+              <Page route={route} user={session.user} />
+            </PageErrorBoundary>
           )}
         </Shell>
       </RefreshContext.Provider>

@@ -31,7 +31,12 @@ One short record per decision a newcomer would otherwise question. Records are n
 | [0025](0025-evidence-reports.md) | Evidence reports, as HTML and PDF | Accepted |
 | [0026](0026-cases-for-things-in-other-systems.md) | Cases for things in other systems | Accepted |
 | [0027](0027-undo-every-step-and-link-its-commits.md) | Every step can be undone, and links the commits it made | Accepted, extends 0017 |
-| [0028](0028-runtimes-and-models-per-role.md) | Agents on Claude Code, Codex CLI or Gemini CLI, chosen per role | Accepted, extends 0010 |
+| [0028](0028-runtimes-and-models-per-role.md) | Agents on Claude Code, Codex CLI or Gemini CLI, chosen per role | Accepted, extends 0010, extended by 0029 |
+| [0029](0029-setup-page-and-models-to-choose-from.md) | A setup page, and models to choose from | Accepted, extends 0023, 0024, 0028, extended by 0031 |
+| [0030](0030-first-admin-in-the-console.md) | The first admin is created in the console with a setup code | Accepted, extends 0004 |
+| [0031](0031-configuration-in-the-console.md) | Configuration in the console, over the environment | Accepted, extends 0023, 0029, extended by 0032, 0033 |
+| [0032](0032-one-way-to-give-runtimes-their-keys.md) | One way to give runtimes their keys | Accepted, extends 0028, 0031 |
+| [0033](0033-one-process-that-restarts-itself.md) | One process that restarts itself | Accepted, extends 0031 |
 
 ## Template
 

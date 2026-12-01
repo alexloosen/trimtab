@@ -30,7 +30,7 @@ Target architecture. What exists today is listed in the [roadmap](roadmap.md).
 
 - **Action gateway:** the only place where anything has an external effect. Agents get their tools as an **MCP server** from Trimtab and nothing else. Every tool call becomes an action that the policy engine decides on. That makes the governance work for any agent that speaks MCP: Claude Code, Codex CLI, Gemini CLI, the Agent SDK and third-party agents.
 - **Policy engine:** checks capabilities, budgets and risk tier and returns `allow`, `queue` or `deny` with a reason. Policies are written in YAML; the active version and its history live in the database ([ADR 0018](decisions/0018-policy-versions-in-the-database.md)), seeded from the file in the repository, and services read the active version whenever they decide.
-- **Connectors:** each wraps one system, with execution and compensation. The n8n connector is the glue for everything that has no dedicated connector yet, which also lets an existing agent pipeline be put under Trimtab's governance.
+- **Connectors:** each wraps one system, with execution and compensation, and describes what it reaches (never its secrets) for the console's setup page, where admins can test its connection ([ADR 0029](decisions/0029-setup-page-and-models-to-choose-from.md)). The n8n connector is the glue for everything that has no dedicated connector yet, which also lets an existing agent pipeline be put under Trimtab's governance.
 - **Pipeline engine:** state machines in the database that react to events (new mail, approval granted, PR merged). Every step is idempotent and can be retried.
 - **Agent runner:** starts agent runs in isolation, in their own worktrees or containers, on the runtime and model an admin chose for the role: Claude Code, Codex CLI or Gemini CLI ([ADR 0028](decisions/0028-runtimes-and-models-per-role.md)). It meters tokens and cost against the budget and attaches every run to the case as an artifact.
 - **Approval inbox:** the web console shows the queue. Each action is shown with context: case, the agent's reason, diff or mail draft, risk rationale. One click approves, rejects or edits it. A notification also goes out by email, and replying "ok" or "no" counts as the decision.
@@ -63,6 +63,8 @@ apps/server      ✅ Server process and CLI
   src/github         Pull request ingress: polls tracked pull requests for comments, reviews and merges
   src/runner         Agent runner adapters: role definitions, the launcher strategy, Claude Code headless
   src/app.ts         wires services to the adapters
+  src/server.ts      starts the server: migrates, assembles each tenant, serves (ADR 0033)
+  src/main.ts        the supervisor npm start and the service run: restarts server.ts on request
 packages/core    ✅ Domain model: actions, cases, agents, users, roles, audit chain, errors (pure)
 packages/db      ✅ Postgres: migrations and one store per area (all SQL)
 packages/policy  ✅ Policy parser and evaluator (pure), with capabilities and budgets

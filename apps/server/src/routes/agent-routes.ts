@@ -1,4 +1,4 @@
-import { actorOf, ACTOR_ID_PATTERN_SOURCE } from '@trimtab/core';
+import { actorOf, ACTOR_ID_PATTERN_SOURCE, AGENT_RUNTIMES, type AgentRuntime } from '@trimtab/core';
 import type { FastifyPluginAsync } from 'fastify';
 import { humanOf, requireRole, servicesOf } from './auth.ts';
 import { REASON_BODY, type ReasonBody } from './schemas.ts';
@@ -12,6 +12,7 @@ const AGENT_PARAMS = {
 interface RegisterAgentBody {
   id: string;
   description?: string;
+  worksWith?: { runtime: AgentRuntime; model: string | null };
 }
 
 const REGISTER_AGENT_BODY = {
@@ -21,6 +22,12 @@ const REGISTER_AGENT_BODY = {
   properties: {
     id: { type: 'string', pattern: ACTOR_ID_PATTERN_SOURCE },
     description: { type: 'string', maxLength: 500 },
+    worksWith: {
+      type: 'object',
+      required: ['runtime', 'model'],
+      additionalProperties: false,
+      properties: { runtime: { enum: AGENT_RUNTIMES }, model: { type: ['string', 'null'], maxLength: 100 } },
+    },
   },
 } as const;
 
@@ -40,7 +47,8 @@ export const agentRoutes: FastifyPluginAsync = async (api) => {
   );
 
   api.post<{ Body: RegisterAgentBody }>('/agents', { onRequest: admin, schema: { body: REGISTER_AGENT_BODY } }, async (request, reply) => {
-    const created = await servicesOf(request).agents.register(request.body.id, request.body.description ?? '', actorOf(humanOf(request).user));
+    const { id, description, worksWith } = request.body;
+    const created = await servicesOf(request).agents.register(id, description ?? '', actorOf(humanOf(request).user), worksWith);
     return reply.code(201).send(created);
   });
 

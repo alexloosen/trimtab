@@ -14,7 +14,7 @@ Elsewhere
  └─ the anchor file's disk/share  what exposes a rewritten audit log (ADR 0008)
 ```
 
-Trimtab is one process. It serves the console itself once built, so there is no separate web server, and its background jobs (executor, watchers, breakers, callbacks, anchoring) run in the same process.
+Trimtab is one service. It serves the console itself once built, so there is no separate web server, and its background jobs (executor, watchers, breakers, callbacks, anchoring) run in the same process. A small supervisor around it restarts it when an admin presses **Restart now** on the Setup page, and the server brings the database up to date on every start ([ADR 0033](decisions/0033-one-process-that-restarts-itself.md)): once installed, nothing needs a command line.
 
 ## 1. Prerequisites
 
@@ -32,7 +32,7 @@ npm run build
 docker compose up -d --wait postgres
 ```
 
-The compose file binds Postgres to `127.0.0.1` and creates the user `trimtab` with the password `trimtab`. Change it before anything real is stored:
+The compose file binds Postgres to `127.0.0.1`, starts it again with Docker after a reboot, and creates the user `trimtab` with the password `trimtab`. Change it before anything real is stored:
 
 ```powershell
 docker compose exec postgres psql -U trimtab -c "ALTER USER trimtab PASSWORD '<new password>'"
@@ -51,24 +51,26 @@ Copy [.env.example](../.env.example) to `.env` (it is ignored by git) and set at
 | `TRIMTAB_ANCHOR_FILE` | A path on the other disk or share, e.g. `\\backup\trimtab\audit-anchors.jsonl`. |
 | `TRIMTAB_PUBLIC_URL` | How people reach the console, for links in notification mails. |
 | `TRIMTAB_SECURE_COOKIES` | `true` as soon as anyone reaches the console from another machine (always over HTTPS). |
+| `TRIMTAB_SECRET_KEY` | Optional. Encrypts the passwords, tokens and API keys set on the console's **Setup** page ([ADR 0031](decisions/0031-configuration-in-the-console.md)); without it, the server creates `data/secret.key` on first start. Either way, keep a copy apart from the database backups: without it, the secrets set in the console can't be read. |
 
-Then what the installation does:
+What the installation does can be set here or later in the console, on the **Setup** page, which goes over this file and applies when you press **Restart now** there:
 
 - **Approvals by mail:** a mailbox Trimtab reads over IMAP and sends from over SMTP (`TRIMTAB_IMAP_*`, `TRIMTAB_SMTP_*`, `TRIMTAB_MAIL_FROM`). If requests don't arrive by mail, set `TRIMTAB_MAIL_CASES=off`: Trimtab then only takes the replies to its notifications.
 - **An n8n pipeline:** `TRIMTAB_N8N_FILE` and the secrets it references ([pipeline.md](pipeline.md)).
-- **Agents Trimtab starts itself:** `TRIMTAB_RUNNER`, GitHub and the pipeline file ([Reference](reference.md#agent-runs)).
+- **Agents Trimtab starts itself:** install the programs (Claude Code, `npm install -g @openai/codex`, `npm install -g @google/gemini-cli`), list them in `TRIMTAB_RUNNER`, and enter each provider's API key on the **Setup** page ([ADR 0032](decisions/0032-one-way-to-give-runtimes-their-keys.md)); GitHub and the pipeline file as in the [Reference](reference.md#agent-runs).
 
 Secrets go into `.env` or the service's environment, never into a file in a repository.
 
 ## 4. First start
 
 ```powershell
-npm run trimtab -- db migrate
 npm run trimtab -- policy check
-npm run trimtab -- user add <id> --name "<name>" --role admin    # prints a password once
-npm run trimtab -- agent add <id> --description "<what it does>"  # prints a token once, per agent
 npm start
 ```
+
+The server creates its tables on the first start, and adds new ones on every later start.
+
+Nobody can log in yet: the server writes a one-time setup code to `data/setup-code.txt` (`TRIMTAB_SETUP_CODE_FILE`) and says so in its log. Open the console, enter the code and create the first admin ([ADR 0030](decisions/0030-first-admin-in-the-console.md)); the file is deleted once that is done. Then register agents on the **Agents** page, or with `npm run trimtab -- agent add <id>`. Without the console, `npm run trimtab -- user add <id> --name "<name>" --role admin` does the same as the setup code.
 
 The log lists what runs for real and what is simulated, e.g. `n8n: clickup.triage.reply, … through http://localhost:5678` and `Inbound mail: …, approval replies only`. Read it once after every configuration change: anything you expected to be real but find simulated is a missing setting. Stop with Ctrl+C, then install the service.
 
@@ -134,15 +136,14 @@ A restore is checked the same way: restore the dump into an empty database, poin
 ## 8. Updates
 
 ```powershell
-nssm stop trimtab
 git pull
 npm ci
 npm run build
-npm run trimtab -- db migrate
-nssm start trimtab
 ```
 
-Migrations only add; they never change an audit entry. Read the log's summary lines after the start, and the roadmap for what changed.
+Then press **Restart now** on the Setup page. The server applies new migrations as it starts; they only add, and never change an audit entry. If `npm ci` can't replace a file the running server holds, stop the service first (`nssm stop trimtab`) and start it afterwards.
+
+The log warns if the console build is missing or older than its sources: run `npm run build` and restart. Read the log's summary lines after the start, and the roadmap for what changed.
 
 ## 9. Kill switches when the console is down
 

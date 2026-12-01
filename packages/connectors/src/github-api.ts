@@ -68,6 +68,12 @@ export class GithubApi {
     this.#settings = settings;
   }
 
+  /** Whether the token may push to the repository; throws if it can't see it at all. */
+  async canPush(repo: string): Promise<boolean> {
+    const found = await this.#request<{ permissions?: { push?: boolean } }>('GET', `/repos/${repo}`);
+    return found.permissions?.push === true;
+  }
+
   getPull(repo: string, number: number): Promise<GithubPull> {
     return this.#request('GET', `/repos/${repo}/pulls/${number}`);
   }

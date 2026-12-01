@@ -24,9 +24,9 @@ On Windows, if PowerShell refuses to run `npm` ("running scripts is disabled"), 
 
 | Command | Purpose |
 |---|---|
-| `npm run dev` | API server and console with hot reload |
-| `npm run build` then `npm start` | Build the console; the API server then serves it at http://127.0.0.1:4100 |
-| `npm run check` | Lint, typecheck and all tests (the tests need Postgres running) |
+| `npm run build` then `npm start` | Run Trimtab: one process serves the API and the console at http://127.0.0.1:4100, migrates the database on start, and restarts when an admin presses **Restart now** on the Setup page ([ADR 0033](decisions/0033-one-process-that-restarts-itself.md)) |
+| `npm run dev` | For working on Trimtab: API server and console with hot reload, the console on http://127.0.0.1:5173. Not next to an installed service, which already has port 4100 |
+| `npm run check` | Lint, typecheck and all tests (the tests need Postgres running; they use `DATABASE_URL_TEST` from `.env`, a database whose name ends in `_test`) |
 | `npm run demo:seed` | Add the demo cases again (new ones on every run; agents only once) |
 | `npm run trimtab -- agent add <id> --description "…"` | Register an agent and print its token, once |
 | `npm run trimtab -- agent list` · `pause <id> --reason "…"` · `resume <id>` · `rotate <id>` | Manage agents; `rotate` issues a new token and invalidates the old one |
@@ -40,7 +40,7 @@ On Windows, if PowerShell refuses to run `npm` ("running scripts is disabled"), 
 | `npm run trimtab -- policy propose --reason "…"` | Propose the policy file as a change, approved by someone else in the console |
 | `npm run trimtab -- policy activate --reason "…"` | Make the policy file the active policy at once (setup and recovery) |
 | `npm run trimtab -- pipeline check` | Validate the pipeline file against the known events and roles |
-| `npm run trimtab -- db migrate` | Apply pending migrations, to the shared schema and every tenant |
+| `npm run trimtab -- db migrate` | Apply pending migrations, to the shared schema and every tenant; the server also does it on every start |
 | `npm run trimtab -- tenant add <id> --name "…"` · `tenant list` | Add a tenant with its own schema and audit log ([ADR 0021](decisions/0021-tenants-as-schemas.md)); every command takes `--tenant <id>`, the default tenant otherwise |
 
 Configuration via environment variables or `.env`, see [.env.example](../.env.example).
@@ -146,7 +146,7 @@ Admins register agents in the console under **Agents**, or with the CLI:
 npm run trimtab -- agent add clarifier --description "Asks customers follow-up questions"
 ```
 
-The token is shown once and only its hash is stored.
+The token is shown once and only its hash is stored. The console can also record what the agent runs on, a runtime and a model picked from that runtime's common models or typed; for an agent that connects with its own token this is a record for people, while for a role Trimtab starts (below) it decides what Trimtab starts it with.
 
 **Over MCP** (Claude Code, Codex CLI, Gemini CLI, the Agent SDK, any MCP client): connect to `http://127.0.0.1:4100/mcp` with the header `Authorization: Bearer <token>`. The agent gets one tool per action type (`mail_send`, `ticket_create`, …) plus `open_case`, `action_status`, `case_actions`, `case_messages` and `case_pull_requests`; each tool's description says what the policy does with it. Step-by-step setup, including how to keep the agent from bypassing Trimtab: [docs/agents/claude-code.md](agents/claude-code.md).
 
@@ -164,7 +164,7 @@ A paused agent's token is refused (`403`) until it is resumed; an unknown or rot
 
 Trimtab can start agents itself ([ADR 0010](decisions/0010-agent-runner-and-run-tokens.md)). `TRIMTAB_RUNNER` names the runtimes the server has: `claude-code` (Anthropic's Claude Code), `codex` (OpenAI's Codex CLI, for ChatGPT's models) and `gemini` (Google's Gemini CLI), each installed and logged in, or with its API key set, for the account that runs the server. An approver picks a role and a task on a case page under **Agent runs**. Each role is a file in [`agents/roles`](../agents/roles): a description, the tools it may use (in Claude Code's names), and its instructions. Trimtab starts the role's runtime headless with a token valid only for that run and that case, passed in the environment, never on the command line; the agent's process doesn't inherit the server's secrets. Everything the agent does outside goes through the MCP tools and the policy, as with any agent. Roles that write code (`implementer`, `reviewer`) work in a git worktree on the case's branch `agent/tt-<n>` and need GitHub configured. Runs are queued, limited in number (`TRIMTAB_RUN_CONCURRENCY`), time (`TRIMTAB_RUN_TIMEOUT_MINUTES`) and cost (`TRIMTAB_RUN_MAX_USD`), can be stopped from the case page, and are recorded with their runtime, model, result, turns, tokens and cost.
 
-**Who works on what** ([ADR 0028](decisions/0028-runtimes-and-models-per-role.md)). Each role is a task of the pipeline, and an admin decides on the **Agents** page which runtime and model take it on: say Claude for implementing, a ChatGPT model through Codex for planning, and Gemini for a second opinion in review. A role file may set its own `runtime` and `model`; the page overrides it, every change is in the audit log, and runs already waiting keep what they were started with. Each runtime is held to what it can enforce: Claude Code to the role's tool list, Codex to its sandbox (the worktree writable for roles that write code, read-only otherwise, no network), Gemini CLI to the role's tools mapped to its own. Codex and Gemini report tokens but no cost, so the assignment takes the model's prices per million tokens; under cost budgets, a role on them runs only with prices set.
+**Who works on what** ([ADR 0028](decisions/0028-runtimes-and-models-per-role.md)). Each role is a task of the pipeline, and an admin decides on the **Agents** page which runtime and model take it on: say Claude for implementing, a ChatGPT model through Codex for planning, and Gemini for a second opinion in review. Models are offered from each runtime's common ones (aliases such as `opus` or `pro` follow the maker's latest model), and any other name the runtime takes can be typed. A role file may set its own `runtime` and `model`; the page overrides it, every change is in the audit log, and runs already waiting keep what they were started with. Each runtime authenticates with its API key, entered on the **Setup** page, or with the server account's login where the program has one (Claude Code, `codex login`), or a cloud; only runtimes that can authenticate are offered ([ADR 0032](decisions/0032-one-way-to-give-runtimes-their-keys.md)). Each runtime is held to what it can enforce: Claude Code to the role's tool list, Codex to its sandbox (the worktree writable for roles that write code, read-only otherwise, no network), Gemini CLI to the role's tools mapped to its own. Codex and Gemini report tokens but no cost, so the assignment takes the model's prices per million tokens; under cost budgets, a role on them runs only with prices set.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/agent-assignments-dark.png">
@@ -214,13 +214,17 @@ Once an incident is resolved, an approver writes its **postmortem** on the incid
 | `approver` | also approve and reject queued actions, and open cases |
 | `admin` | also manage users and agents |
 
-Passwords are stored as salted scrypt hashes and need at least 12 characters. A login lasts 12 hours (`TRIMTAB_SESSION_HOURS`) in an `HttpOnly`, `SameSite=Strict` cookie; ten wrong passwords in a row lock the account for 15 minutes. Disabling a user or resetting their password ends their sessions at once. The last active admin can't be demoted or disabled. Logins, failed logins and every account change are in the audit log.
+On a fresh installation the console asks for the setup code the server wrote to `data/setup-code.txt` and creates the first admin with it ([ADR 0030](decisions/0030-first-admin-in-the-console.md)); after that, admins create accounts under **Users**. Passwords are stored as salted scrypt hashes and need at least 12 characters. A login lasts 12 hours (`TRIMTAB_SESSION_HOURS`) in an `HttpOnly`, `SameSite=Strict` cookie; ten wrong passwords in a row lock the account for 15 minutes. Disabling a user or resetting their password ends their sessions at once. The last active admin can't be demoted or disabled. Logins, failed logins and every account change are in the audit log.
 
 ### Approving by email reply
 
 With SMTP configured, approvers who entered an email address and turned on notifications (under their name in the sidebar, or by an admin under **Users**) get a mail for every action that waits for a decision. For T2 actions its subject carries a one-time code, `[Trimtab approval XXXX-XXXX]`; replying with **APPROVE** or **REJECT** as the first word decides, and the rest of the reply becomes the comment. Quoted text is ignored. A reply only counts if it comes from the address the code was sent to, the code is unused and less than 72 hours old, and the action is still queued; otherwise nothing is decided and the attempt is audited. The approver gets a short confirmation either way. T3 actions only get a notice: they are decided in the console. The same people get a notice when an action opens a pull request, with its link and whether it is a draft. Inbound mail must be configured too, since replies arrive through the watched mailbox ([ADR 0011](decisions/0011-human-decisions-outside-the-console.md)).
 
 The server listens on `127.0.0.1` by default. Before making it reachable from other machines, put it behind HTTPS and set `TRIMTAB_SECURE_COOKIES=true`.
+
+## Configuration in the console
+
+The **Setup** page shows each connector with its action types, and what else the tenant works with. Admins change it there ([ADR 0031](decisions/0031-configuration-in-the-console.md)): each area's settings (mail, GitHub, agent runs, pipeline), the n8n action types, the pipeline and the roles, and the secrets those files refer to as `${NAME}`. What is set there goes over the environment (default tenant) or `tenants/<id>.yaml`; removing it hands the setting back. Saving checks that the server could start with the result and refuses it otherwise. Passwords, tokens and API keys are stored encrypted under `TRIMTAB_SECRET_KEY`, or the key file the server creates without it, and never shown again. Every change is in the audit log, secrets without their value. Changes apply when the server restarts: the page says when some are waiting, and admins press **Restart now** there, which also reads `.env` again ([ADR 0033](decisions/0033-one-process-that-restarts-itself.md)). It restarts the whole installation for a few seconds; running agents are recorded as interrupted.
 
 ## Tenants
 
@@ -247,6 +251,7 @@ All routes are under `/api`. Agents authenticate with `Authorization: Bearer <to
 |---|---|---|---|
 | `GET` | `/health` | anyone | Liveness check |
 | `POST` | `/auth/login` · `/auth/logout` | anyone · logged in | Start or end a session (`userId`, `password`, optional `tenant`); browsers then name the tenant in `x-trimtab-tenant` |
+| `GET` · `POST` | `/auth/first-admin` (`setupCode`, `id`, `displayName`, `password`) | anyone | Whether the installation still needs its first admin; create it with the setup code and log in ([ADR 0030](decisions/0030-first-admin-in-the-console.md)) |
 | `GET` | `/auth/session` | logged in | The current user and tenant |
 | `GET` | `/auth/tenants` | anyone | The tenants this browser is logged in to |
 | `POST` | `/auth/password` | logged in | Change one's own password (`currentPassword`, `newPassword`) |
@@ -254,7 +259,11 @@ All routes are under `/api`. Agents authenticate with `Authorization: Bearer <to
 | `GET` | `/cases` · `/cases/:id` · `/cases/:id/actions` | auditor | Cases, with action counts, and their actions |
 | `GET` | `/cases/:id/messages` · `/cases/:id/pull-requests` | auditor | A case's conversation; its pull requests with comments, reviews and merge |
 | `GET` · `POST` | `/cases/:id/runs` | auditor · approver | A case's agent runs; start one (`agentId`, `task`, optional `repo`) |
-| `GET` | `/runs/:id` · `/runner` | auditor | One run; whether runs are on, the runtimes the server has, and each role with what it works with |
+| `GET` | `/runs/:id` · `/runner` | auditor | One run; whether runs are on, the runtimes the server has, each role with what it works with, and every agent's runtime and model (`worksWith`) |
+| `GET` | `/setup` | auditor | Each connector with what it reaches and its action types, and each area of the configuration with its state ([ADR 0029](decisions/0029-setup-page-and-models-to-choose-from.md)) |
+| `POST` | `/connectors/:id/check` | admin | Test a connector's connection without carrying anything out |
+| `GET` · `PUT` | `/settings` (`changes`: `[{ key, value }]`, `null` to remove) | admin | Configuration set in the console, without secrets' values; changes are checked and apply on restart ([ADR 0031](decisions/0031-configuration-in-the-console.md)) |
+| `POST` | `/server/restart` | admin | Restart the server to apply changes; 202, then the server goes down for a few seconds; 409 if it was not started by `npm start` or a service ([ADR 0033](decisions/0033-one-process-that-restarts-itself.md)) |
 | `PUT` | `/agents/:id/assignment` (`runtime`, `model`, `pricing`) | admin | Which runtime and model the agent works with |
 | `POST` | `/runs/:id/cancel` | approver | Stop a queued or running run |
 | `GET` | `/pipeline` · `/cases/:id/pipeline` | auditor | The pipeline; a case's stage, pause state and fired rules |
@@ -267,7 +276,7 @@ All routes are under `/api`. Agents authenticate with `Authorization: Bearer <to
 | `GET` | `/audit?afterSeq=&limit=&caseId=` · `/audit/verify` | auditor | Read the audit log page by page; verify the hash chain and its anchors |
 | `POST` | `/audit/anchor` | admin | Anchor the newest entry now |
 | `GET` | `/agents` · `/agents/:id` | auditor | Agents and their status (never their tokens) |
-| `POST` | `/agents` · `/agents/:id/rotate` | admin | Register agents and issue tokens; new tokens are returned once |
+| `POST` | `/agents` (`id`, `description`, `worksWith`) · `/agents/:id/rotate` | admin | Register agents and issue tokens; new tokens are returned once |
 | `POST` | `/agents/:id/pause` (`reason`) · `/agents/:id/resume` | approver | Kill switch for one agent: tokens refused, runs stopped, approved actions held |
 | `GET` | `/switches` | auditor | Which global kill switches are engaged, by whom and why |
 | `GET` · `POST` | `/cases/:id/rollback` (`reason`, optional `from`, `payload`) | auditor · approver | A case's executed actions, and whether and how each can be undone; roll the case back, or back to before the action `from` |

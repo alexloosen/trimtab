@@ -74,6 +74,18 @@ export interface OpenedPullRequest {
   draft?: boolean;
 }
 
+/** What a connector is connected to, for people to see in the console. Never holds secrets. */
+export interface ConnectorDescription {
+  /** How people call it, e.g. "n8n workflows". */
+  name: string;
+  /** False for the outbox: what it carries out happens only in Trimtab's outbox. */
+  real: boolean;
+  /** What it reaches and how, one line each, e.g. `{ label: 'Instance', value: 'http://localhost:5678' }`. */
+  details: { label: string; value: string }[];
+  /** Where each action type goes, e.g. its n8n webhook, by type. */
+  routes?: Record<string, string>;
+}
+
 /**
  * Carries out actions of the types it declares against one system. Connectors are strategies:
  * the executor doesn't know which system it talks to. `execute` must be idempotent per action id
@@ -82,6 +94,13 @@ export interface OpenedPullRequest {
 export interface Connector {
   id: string;
   actionTypes: readonly ActionTypeSpec[];
+  describe(): ConnectorDescription;
+  /**
+   * Checks that the system answers and accepts the connector's credentials, without changing
+   * anything. Returns one line saying what it found; throws with the reason if it can't connect.
+   * Connectors with nothing to reach have none.
+   */
+  check?(): Promise<string>;
   /**
    * Returns a JSON result that is stored with the action and shown in the audit log. It always has
    * `summary`, one line saying what happened. Throws on failure.

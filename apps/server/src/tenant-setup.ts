@@ -1,17 +1,18 @@
-import { GithubApi, GitWorkspace, type ConnectorCatalog, type N8nConnector } from '@trimtab/connectors';
+import { GithubApi, GitWorkspace, type ConnectorCatalog, type N8nConnector, type N8nSettings } from '@trimtab/connectors';
 import type { Pipeline } from '@trimtab/pipeline';
-import { loadPipeline, type Config } from './config.ts';
+import { loadPipeline, pipelineFrom, type Config } from './config.ts';
 import { connectorsFrom } from './connectors.ts';
 import type { ImapSettings } from './mail/imap-watcher.ts';
 import { SmtpMailer, type Mailer } from './mail/mailer.ts';
-import { loadN8nSettings } from './n8n-config.ts';
-import { AGENT_RUNTIMES, RUNTIME_NAMES, type AgentRuntime } from '@trimtab/core';
+import { loadN8nSettings, parseN8nSettings } from './n8n-config.ts';
+import { AGENT_RUNTIMES, RUNTIME_NAMES, type AgentRuntime, type RuntimeAccess } from '@trimtab/core';
 import type { AgentLauncher } from './runner/agent-launcher.ts';
 import { ClaudeCodeLauncher, type LauncherSettings } from './runner/claude-code-launcher.ts';
 import { CodexLauncher } from './runner/codex-launcher.ts';
 import { GeminiLauncher } from './runner/gemini-launcher.ts';
 import { loadRoles } from './runner/roles.ts';
-import type { RunnerOptions } from './services/index.ts';
+import type { RunnerOptions, SetupArea } from './services/index.ts';
+import { NOTHING_STORED, type TenantDocuments } from './settings/stored.ts';
 
 /** What a tenant works with besides its data (ADR 0023): connectors, mail, agents and pipeline. */
 export interface TenantSetup {
@@ -23,6 +24,8 @@ export interface TenantSetup {
   github?: { api: GithubApi; pollMs: number };
   /** Sends callbacks to the workflows that wait for their actions (ADR 0024); null without n8n. */
   callbacks: N8nConnector | null;
+  /** What is on and off besides the connectors, for the console's setup page. */
+  areas: SetupArea[];
   /** One line each on what is real and what is off, for the server's log. */
   summary: string[];
   /** Releases the connections the setup holds. */
@@ -44,19 +47,106 @@ function launchersFrom(runner: Config['runner']): AgentLauncher[] {
   });
 }
 
-/** Builds a tenant's setup from its configuration: the default tenant's environment, or a tenant's file. */
-export async function setUpTenant(config: Config, env: NodeJS.ProcessEnv = process.env): Promise<TenantSetup> {
-  const n8n = config.n8nFile ? await loadN8nSettings(config.n8nFile, env) : null;
+const ACCESS_NAMES: Record<RuntimeAccess, string> = { 'api-key': 'API key', login: "the server account's login", cloud: 'cloud credentials' };
+
+function area(name: string, on: boolean, detail: string, settings: string[]): SetupArea {
+  return { name, state: on ? 'on' : 'off', detail, settings };
+}
+
+/** What the configuration switched on besides the connectors, area by area, with the settings that change each. */
+function areasOf(
+  config: Config,
+  built: { n8n: N8nSettings | null; n8nFrom: string; mailer: boolean; pipeline: Pipeline | null; pipelineFrom: string; launchers: AgentLauncher[] },
+): SetupArea[] {
+  const { runner, github, imap } = config;
+  // Each runtime set up here, and how it authenticates (ADR 0032).
+  const runtimes = built.launchers.map(({ runtime, access }) =>
+    access ? `${RUNTIME_NAMES[runtime]} with ${ACCESS_NAMES[access]}` : `${RUNTIME_NAMES[runtime]} without an API key (can't run)`,
+  );
+  const agentsMail = config.simulateMail ? "agents' mail stays simulated (TRIMTAB_SIMULATE_MAIL)" : "agents' mail is sent";
+  let pipelineDetail = 'Off (TRIMTAB_PIPELINE=off): nothing starts agents when things happen on cases';
+  if (built.pipeline) {
+    pipelineDetail = runner
+      ? `${built.pipeline.version}, ${built.pipeline.rules.length} rules, from ${built.pipelineFrom}`
+      : 'Off: it needs agent runs (TRIMTAB_RUNNER)';
+  }
+  return [
+    area(
+      'Outgoing mail',
+      built.mailer,
+      built.mailer ? `From ${config.mailFrom?.address}: approvers are notified, ${agentsMail}` : "No SMTP server: approvers get no notifications and agents' mail is simulated",
+      ['TRIMTAB_SMTP_HOST', 'TRIMTAB_SMTP_PORT', 'TRIMTAB_SMTP_USER', 'TRIMTAB_SMTP_PASSWORD', 'TRIMTAB_MAIL_FROM', 'TRIMTAB_SIMULATE_MAIL'],
+    ),
+    area(
+      'Inbound mail',
+      imap !== null,
+      imap
+        ? `${imap.user} on ${imap.host}, checked every ${config.mailPollSeconds} s; ${config.mailOpensCases ? 'new mail opens cases' : 'approval replies only'}`
+        : 'No mailbox: mail opens no cases, and approvers decide in the console only',
+      ['TRIMTAB_IMAP_HOST', 'TRIMTAB_IMAP_USER', 'TRIMTAB_IMAP_PASSWORD', 'TRIMTAB_IMAP_MAILBOX', 'TRIMTAB_MAIL_CASES'],
+    ),
+    area(
+      'GitHub',
+      github !== null,
+      github ? `${github.repos.join(', ')}; pull requests checked every ${github.pollSeconds} s` : 'No token: pushes and pull requests are simulated',
+      ['TRIMTAB_GITHUB_TOKEN', 'TRIMTAB_GITHUB_REPOS', 'TRIMTAB_WORKSPACE_DIR'],
+    ),
+    area(
+      'n8n',
+      built.n8n !== null,
+      built.n8n ? `${built.n8n.types.length} action types through ${built.n8n.baseUrl}, from ${built.n8nFrom}` : 'No workflows set: no action types run through n8n',
+      ['TRIMTAB_N8N_FILE'],
+    ),
+    area(
+      'Agent runs',
+      runner !== null,
+      runner
+        ? `${runtimes.join('; ')}. ${runner.concurrency} at a time, at most ${runner.timeoutMinutes} min${runner.maxBudgetUsd === null ? '' : ` and ${runner.maxBudgetUsd} USD`} each`
+        : 'Trimtab starts no agents; agents connect with their own tokens',
+      ['TRIMTAB_RUNNER', 'TRIMTAB_RUN_CONCURRENCY', 'TRIMTAB_RUN_TIMEOUT_MINUTES', 'TRIMTAB_RUN_MAX_USD', 'TRIMTAB_ROLES_DIR'],
+    ),
+    area('Pipeline', built.pipeline !== null && runner !== null, pipelineDetail, ['TRIMTAB_PIPELINE', 'TRIMTAB_PIPELINE_FILE']),
+  ];
+}
+
+/** The n8n action types: as set in the console, or from the file `TRIMTAB_N8N_FILE` names; none without either. */
+async function n8nOf(config: Config, env: NodeJS.ProcessEnv, documents: TenantDocuments): Promise<N8nSettings | null> {
+  if (documents.n8n) return parseN8nSettings(documents.n8n, 'The n8n workflows set in the console', env);
+  return config.n8nFile ? loadN8nSettings(config.n8nFile, env) : null;
+}
+
+/** The pipeline, if it is on: as set in the console, or from its file. */
+async function pipelineOf(config: Config, roles: Iterable<string>, documents: TenantDocuments): Promise<Pipeline | null> {
+  if (!config.pipelineFile) return null;
+  if (documents.pipeline) return pipelineFrom(documents.pipeline, 'The pipeline set in the console', roles);
+  return loadPipeline(config.pipelineFile, roles);
+}
+
+/**
+ * Builds a tenant's setup from its configuration: the default tenant's environment, or a tenant's
+ * file, with what was set in the console over either (ADR 0031). `env` resolves `${VARIABLE}` references.
+ */
+export async function setUpTenant(config: Config, env: NodeJS.ProcessEnv = process.env, documents: TenantDocuments = NOTHING_STORED.documents): Promise<TenantSetup> {
+  const n8n = await n8nOf(config, env, documents);
   const connectors = connectorsFrom(config, n8n);
-  const roles = await loadRoles(config.rolesDir);
-  const pipeline = config.pipelineFile ? await loadPipeline(config.pipelineFile, roles.keys()) : null;
+  const roles = await loadRoles(config.rolesDir, documents.roles);
+  const pipeline = await pipelineOf(config, roles.keys(), documents);
   const mailer = config.smtp && config.mailFrom ? new SmtpMailer(config.smtp, config.mailFrom) : null;
   const runner = config.runner;
+  const launchers = launchersFrom(runner);
+  const areas = areasOf(config, {
+    launchers,
+    n8n,
+    n8nFrom: documents.n8n ? 'the console' : (config.n8nFile ?? ''),
+    mailer: mailer !== null,
+    pipeline,
+    pipelineFrom: documents.pipeline ? 'the console' : (config.pipelineFile ?? ''),
+  });
   return {
     catalog: connectors.catalog,
     mailer,
     runner: {
-      launchers: launchersFrom(runner),
+      launchers,
       roles,
       workspace: config.github ? new GitWorkspace(config.github) : null,
       repos: config.github?.repos ?? [],
@@ -71,23 +161,10 @@ export async function setUpTenant(config: Config, env: NodeJS.ProcessEnv = proce
       ? { api: new GithubApi({ token: config.github.token, baseUrl: config.github.apiUrl }), pollMs: config.github.pollSeconds * 1000 }
       : undefined,
     callbacks: connectors.n8n,
+    areas,
     summary: [
       connectors.real.length > 0 ? `Carried out for real: ${connectors.real.join(', ')}; everything else is simulated` : 'All connectors are simulated (outbox)',
-      mailer ? `Approvers with an email address are notified from ${config.mailFrom?.address}` : 'Notifications are off (no SMTP)',
-      config.github
-        ? `GitHub: ${config.github.repos.join(', ')}, working copies in ${config.github.workspaceDir}, pull requests checked every ${config.github.pollSeconds} s`
-        : 'GitHub is simulated (TRIMTAB_GITHUB_TOKEN not set)',
-      runner
-        ? `Agent runs: ${AGENT_RUNTIMES.flatMap((runtime) => {
-            const program = runner.runtimes[runtime];
-            return program ? [`${RUNTIME_NAMES[runtime]} (${program.command})`] : [];
-          }).join(', ')}, ${runner.concurrency} at a time, at most ${runner.timeoutMinutes} min${runner.maxBudgetUsd === null ? '' : ` and ${runner.maxBudgetUsd} USD`} each`
-        : 'Agent runs are off (TRIMTAB_RUNNER not set)',
-      pipeline && runner
-        ? `Pipeline: ${pipeline.version}, ${pipeline.rules.length} rules`
-        : `The pipeline is off (${pipeline ? 'needs TRIMTAB_RUNNER' : 'TRIMTAB_PIPELINE=off'})`,
-      n8n ? `n8n: ${n8n.types.map((spec) => spec.type).join(', ')} through ${n8n.baseUrl}` : 'n8n is off (TRIMTAB_N8N_FILE not set)',
-      config.imap ? `Inbound mail: ${config.imap.user}@${config.imap.host}, every ${config.mailPollSeconds} s${config.mailOpensCases ? '' : ', approval replies only'}` : 'Inbound mail is off (TRIMTAB_IMAP_HOST not set)',
+      ...areas.map((entry) => `${entry.name}: ${entry.detail}`),
     ],
     close: () => {
       connectors.close();

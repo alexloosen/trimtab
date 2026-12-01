@@ -1,22 +1,26 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import type { RuntimeAccess } from '@trimtab/core';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { failedLaunch, type AgentLauncher, type LaunchResult, type LaunchSpec } from './agent-launcher.ts';
 import { agentEnvironment, numberOrNull, promptWithRole, RUN_TOKEN_VARIABLE, runAgentProcess } from './agent-process.ts';
 import type { LauncherSettings } from './claude-code-launcher.ts';
 
-/** How Gemini CLI authenticates (ADR 0028): an API key, or Vertex AI. */
+/** Vertex AI, which Gemini CLI may run through. Its API key comes from Trimtab (ADR 0032). */
 const GEMINI_VARIABLES = [
-  'GEMINI_API_KEY',
-  'GOOGLE_API_KEY',
   'GOOGLE_CLOUD_PROJECT',
   'GOOGLE_CLOUD_LOCATION',
   'GOOGLE_GENAI_USE_VERTEXAI',
   'GOOGLE_APPLICATION_CREDENTIALS',
 ];
 
-/** Read by Gemini CLI: settings that override every other settings file. */
-const SYSTEM_SETTINGS_VARIABLE = 'GEMINI_CLI_SYSTEM_SETTINGS_PATH';
+/**
+ * Read by Gemini CLI: the home its `.gemini` folder is in. Each run gets one of its own, with
+ * Trimtab's settings as its user settings and nothing of the server account's: no other MCP
+ * servers, extensions or settings. System settings would be stronger, but Gemini CLI only reads them
+ * from a folder an administrator owns, which a run's folder is not (found on a real run, 0.71).
+ */
+const HOME_VARIABLE = 'GEMINI_CLI_HOME';
 
 /** Claude Code's tool names, as roles write them, to Gemini CLI's. */
 const GEMINI_TOOLS: Record<string, string[]> = {
@@ -41,24 +45,31 @@ function geminiAllowed(rule: string): string[] {
  * role's tools. Shell commands are limited to the role's `Bash(...)` rules; a role without any has
  * no shell. Tools the role may use run without asking, since nobody is there to answer.
  */
-export function geminiSettings(spec: LaunchSpec): Record<string, unknown> {
+export function geminiSettings(spec: LaunchSpec, access: RuntimeAccess | null = null): Record<string, unknown> {
   const { role } = spec;
   const shellRules = role.allow.filter((rule) => rule.startsWith('Bash('));
   const core = role.tools.flatMap((tool) => (tool === 'Bash' ? shellRules.flatMap(geminiAllowed) : (GEMINI_TOOLS[tool] ?? [])));
   const allowed = [...new Set([...role.tools.filter((tool) => tool !== 'Bash' && !['Edit', 'Write'].includes(tool)), ...role.allow].flatMap(geminiAllowed))];
+  const auth = access === 'api-key' ? 'gemini-api-key' : access === 'cloud' ? 'vertex-ai' : null;
   return {
     mcpServers: {
       trimtab: { httpUrl: spec.mcpUrl, headers: { Authorization: `Bearer $${RUN_TOKEN_VARIABLE}` }, trust: true },
     },
     mcp: { allowed: ['trimtab'] },
     tools: { core, allowed },
+    ...(auth ? { security: { auth: { selectedType: auth } } } : {}),
     // No reporting home: what the agent does is recorded by Trimtab.
     privacy: { usageStatisticsEnabled: false },
   };
 }
 
+/**
+ * `--skip-trust`: a run's directory is new each time, and Gemini CLI refuses untrusted folders
+ * without a terminal to ask in. `--prompt` forces headless mode; it is appended to the prompt that
+ * comes on stdin, so it only says to begin.
+ */
 export function geminiArguments(spec: LaunchSpec): string[] {
-  return ['--output-format', 'json', ...(spec.model ? ['--model', spec.model] : [])];
+  return ['--output-format', 'json', '--skip-trust', '--prompt', 'Begin with the task above.', ...(spec.model ? ['--model', spec.model] : [])];
 }
 
 /** What `gemini --output-format json` reports: one object with the answer and per-model token counts. */
@@ -88,49 +99,60 @@ export function parseGeminiOutput(stdout: string): Omit<LaunchResult, 'ok'> {
 
 /** The JSON object Gemini CLI prints, pretty-printed over many lines, possibly after a notice. */
 function outermostObject(stdout: string): Record<string, unknown> | null {
-  const start = stdout.indexOf('{');
   const end = stdout.lastIndexOf('}');
-  if (start < 0 || end < start) return null;
-  try {
-    const parsed: unknown = JSON.parse(stdout.slice(start, end + 1));
-    return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
-  } catch {
-    return null;
+  // The whole output, or else the last object that starts a line: on stderr, retry logs come first.
+  for (const start of [stdout.indexOf('{'), stdout.lastIndexOf('\n{') + 1]) {
+    if (start < 0 || end < start) continue;
+    try {
+      const parsed: unknown = JSON.parse(stdout.slice(start, end + 1));
+      if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) return parsed as Record<string, unknown>;
+    } catch {
+      // Not JSON from here; try the next start.
+    }
   }
+  return null;
 }
 
 /** Runs Google's Gemini CLI headless for one run (ADR 0028). */
 export class GeminiLauncher implements AgentLauncher {
   readonly runtime = 'gemini';
   readonly enforcesBudget = false;
+  /**
+   * An API key set in Trimtab, or Vertex AI. A run has a home of its own (see launch), so a login of
+   * the server account isn't there to use.
+   */
+  readonly access: RuntimeAccess | null;
   readonly #settings: LauncherSettings;
 
-  constructor(settings: LauncherSettings) {
+  constructor(settings: LauncherSettings, env: NodeJS.ProcessEnv = process.env) {
     this.#settings = settings;
+    this.access = settings.apiKey ? 'api-key' : env.GOOGLE_GENAI_USE_VERTEXAI === 'true' ? 'cloud' : null;
   }
 
   async launch(spec: LaunchSpec): Promise<LaunchResult> {
     // Outside the working directory: a worktree must not pick up, or commit, the run's settings.
-    const settingsDir = await mkdtemp(join(tmpdir(), `trimtab-gemini-${spec.runId}-`));
+    const home = await mkdtemp(join(tmpdir(), `trimtab-gemini-${spec.runId}-`));
     try {
-      const settingsFile = join(settingsDir, 'settings.json');
-      await writeFile(settingsFile, JSON.stringify(geminiSettings(spec), null, 2), 'utf8');
+      await mkdir(join(home, '.gemini'));
+      await writeFile(join(home, '.gemini', 'settings.json'), JSON.stringify(geminiSettings(spec, this.access), null, 2), 'utf8');
       const outcome = await runAgentProcess({
         command: this.#settings.command,
         args: [...this.#settings.commandArgs, ...geminiArguments(spec)],
         cwd: spec.workDir,
-        env: agentEnvironment(spec, GEMINI_VARIABLES, process.env, { [SYSTEM_SETTINGS_VARIABLE]: settingsFile }),
-        // Headless when stdin is not a terminal: the prompt comes on stdin.
+        env: agentEnvironment(spec, GEMINI_VARIABLES, process.env, { [HOME_VARIABLE]: home, ...(this.#settings.apiKey ? { GEMINI_API_KEY: this.#settings.apiKey } : {}) }),
+        // The prompt comes on stdin; --prompt only adds that it should begin (see geminiArguments).
         input: promptWithRole(spec),
         signal: spec.signal,
       });
       if (!outcome.started) return failedLaunch(outcome.error);
       const parsed = parseGeminiOutput(outcome.stdout);
       const ok = outcome.code === 0 && parsed.error === null && parsed.result !== null;
-      const error = ok ? null : (parsed.error ?? (outcome.stderr || `Gemini CLI exited with code ${outcome.code ?? 'none'} without an answer`));
+      // Errors before the session starts, e.g. a missing API key, come as the same JSON on stderr.
+      const reported = parsed.error ?? parseGeminiOutput(outcome.stderr).error;
+      const error = ok ? null : (reported ?? (outcome.stderr || `Gemini CLI exited with code ${outcome.code ?? 'none'} without an answer`));
       return { ...parsed, ok, error };
     } finally {
-      await rm(settingsDir, { recursive: true, force: true });
+      await rm(home, { recursive: true, force: true });
     }
   }
 }

@@ -336,6 +336,65 @@ export function isAgentRuntime(value: string): value is AgentRuntime {
   return (AGENT_RUNTIMES as readonly string[]).includes(value);
 }
 
+/**
+ * How a runtime authenticates on this server (ADR 0032): an API key set in Trimtab, the login of the
+ * account the server runs as (Claude Code, `codex login`), or a cloud's credentials (Vertex AI,
+ * Bedrock). A runtime without any can't run.
+ */
+export const RUNTIME_ACCESS = ['api-key', 'login', 'cloud'] as const;
+export type RuntimeAccess = (typeof RUNTIME_ACCESS)[number];
+
+/** What each runtime's API key is called in Trimtab's settings, and who issues it. */
+export const RUNTIME_API_KEYS: Record<AgentRuntime, { setting: string; issuer: string }> = {
+  'claude-code': { setting: 'TRIMTAB_ANTHROPIC_API_KEY', issuer: 'Anthropic' },
+  codex: { setting: 'TRIMTAB_OPENAI_API_KEY', issuer: 'OpenAI' },
+  gemini: { setting: 'TRIMTAB_GEMINI_API_KEY', issuer: 'Google AI Studio' },
+};
+
+/** Model names and aliases as the runtimes take them, e.g. `opus`, `gpt-6.2-sol`, `flash`. */
+const MODEL_NAME = /^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,99}$/;
+
+export function isModelName(value: string): boolean {
+  return MODEL_NAME.test(value);
+}
+
+/** A model people pick from a list rather than type. */
+export interface ModelPreset {
+  /** What the runtime is started with (`--model`). */
+  id: string;
+  label: string;
+}
+
+/**
+ * The common models of each runtime, offered in the console (as of December 2026). Aliases follow
+ * the maker's latest model and don't go stale; any other name the runtime knows is accepted too,
+ * so a model released later needs no change here.
+ */
+export const MODEL_PRESETS: Record<AgentRuntime, readonly ModelPreset[]> = {
+  'claude-code': [
+    { id: 'opus', label: 'Claude Opus, latest' },
+    { id: 'sonnet', label: 'Claude Sonnet, latest' },
+    { id: 'haiku', label: 'Claude Haiku, latest (fast, low cost)' },
+    { id: 'claude-fable-5-2', label: 'Claude Fable 5.2' },
+    { id: 'claude-opus-5-5', label: 'Claude Opus 5.5' },
+    { id: 'claude-sonnet-5-5', label: 'Claude Sonnet 5.5' },
+    { id: 'claude-haiku-5-5', label: 'Claude Haiku 5.5' },
+  ],
+  codex: [
+    { id: 'gpt-6.2-sol', label: 'GPT-6.2 Sol (everyday coding)' },
+    { id: 'gpt-6.2-astra', label: 'GPT-6.2 Astra (hardest tasks)' },
+    { id: 'gpt-6.1-sol', label: 'GPT-6.1 Sol' },
+    { id: 'gpt-6.1-terra', label: 'GPT-6.1 Terra (small, fast)' },
+    { id: 'gpt-6-luna', label: 'GPT-6 Luna (most efficient)' },
+  ],
+  gemini: [
+    { id: 'auto', label: 'Auto (Gemini CLI picks per request)' },
+    { id: 'pro', label: 'Gemini Pro, latest' },
+    { id: 'flash', label: 'Gemini Flash, latest' },
+    { id: 'flash-lite', label: 'Gemini Flash-Lite, latest (fast, low cost)' },
+  ],
+};
+
 /** What a model costs, for runtimes that report tokens but no price (ADR 0028). */
 export interface ModelPricing {
   inputUsdPerMTok: number;

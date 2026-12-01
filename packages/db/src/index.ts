@@ -19,3 +19,4 @@ export * from './policy-store.ts';
 export * from './track-record-store.ts';
 export * from './installation.ts';
 export * from './report-store.ts';
+export * from './settings-store.ts';

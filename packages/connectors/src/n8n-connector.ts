@@ -1,6 +1,6 @@
 import { createHmac } from 'node:crypto';
 import type { Action, JsonObject, JsonValue } from '@trimtab/core';
-import type { ActionTypeSpec, Connector, ConnectorResult, ExecutionContext, OpenedPullRequest, UndoMethod } from './connector.ts';
+import type { ActionTypeSpec, Connector, ConnectorDescription, ConnectorResult, ExecutionContext, OpenedPullRequest, UndoMethod } from './connector.ts';
 
 /** One action type an n8n workflow carries out (ADR 0024). */
 export interface N8nActionType extends ActionTypeSpec {
@@ -82,6 +82,32 @@ export class N8nConnector implements Connector {
       this.#url(spec.webhook);
       if (spec.undo) this.#url(spec.undo);
     }
+  }
+
+  describe(): ConnectorDescription {
+    const routes: Record<string, string> = {};
+    for (const spec of this.#settings.types) {
+      routes[spec.type] = this.#url(spec.webhook).pathname;
+      if (spec.undo) routes[`${spec.type}.undo`] = this.#url(spec.undo).pathname;
+    }
+    return {
+      name: 'n8n workflows',
+      real: true,
+      details: [
+        { label: 'Instance', value: this.#base.origin },
+        { label: 'Authentication', value: this.#settings.token ? 'Signed with the shared secret, plus a header token' : 'Signed with the shared secret' },
+        { label: 'Timeout', value: `${Math.round((this.#settings.timeoutMs ?? 30_000) / 1000)} s per call` },
+      ],
+      routes,
+    };
+  }
+
+  /** n8n's health endpoint, which answers without credentials; the webhooks are only called for actions. */
+  async check(): Promise<string> {
+    const url = new URL('/healthz', this.#base);
+    const response = await fetch(url, { signal: AbortSignal.timeout(10_000) });
+    if (!response.ok) throw new Error(`n8n at ${this.#base.origin} answered ${response.status} on /healthz`);
+    return `n8n at ${this.#base.origin} is up`;
   }
 
   /** Whether a URL points at this n8n instance, e.g. a workflow's resume URL. */

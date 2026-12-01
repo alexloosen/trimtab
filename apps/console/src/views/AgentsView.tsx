@@ -1,7 +1,9 @@
 import type { Agent } from '@trimtab/core';
+import { AGENT_RUNTIMES, RUNTIME_NAMES, type AgentRuntime } from '@trimtab/core/domain';
 import { useState, type FormEvent } from 'react';
-import { api } from '../api.ts';
-import { AgentAssignments } from '../components/AgentAssignments.tsx';
+import { api, type RunnerInfo } from '../api.ts';
+import { AgentAssignments, AssignmentForm, WorksWith } from '../components/AgentAssignments.tsx';
+import { ModelField } from '../components/ModelField.tsx';
 import { AgentStatusBadge } from '../components/badges.tsx';
 import { Empty, ErrorNote, PageHeader } from '../components/page.tsx';
 import { SecretNotice } from '../components/SecretNotice.tsx';
@@ -18,6 +20,8 @@ interface Secret {
 function RegisterAgentForm({ onRegistered }: { onRegistered: (secret: Secret) => void }) {
   const [id, setId] = useState('');
   const [description, setDescription] = useState('');
+  const [runtime, setRuntime] = useState<AgentRuntime | ''>('');
+  const [model, setModel] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -26,9 +30,11 @@ function RegisterAgentForm({ onRegistered }: { onRegistered: (secret: Secret) =>
     setBusy(true);
     setError(null);
     try {
-      const { agent, token } = await api.registerAgent(id.trim(), description.trim());
+      const { agent, token } = await api.registerAgent(id.trim(), description.trim(), runtime ? { runtime, model: model.trim() || null } : null);
       setId('');
       setDescription('');
+      setRuntime('');
+      setModel('');
       onRegistered({ title: `Token for agent ${agent.id}`, value: token });
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -48,7 +54,30 @@ function RegisterAgentForm({ onRegistered }: { onRegistered: (secret: Secret) =>
           <span>What it does</span>
           <input value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Asks customers follow-up questions" disabled={busy} />
         </label>
+        <label className="field">
+          <span>Runs on</span>
+          <select
+            value={runtime}
+            onChange={(e) => {
+              setRuntime(e.target.value as AgentRuntime | '');
+              setModel('');
+            }}
+            disabled={busy}
+          >
+            <option value="">Not recorded</option>
+            {AGENT_RUNTIMES.map((candidate) => (
+              <option key={candidate} value={candidate}>
+                {RUNTIME_NAMES[candidate]}
+              </option>
+            ))}
+          </select>
+        </label>
+        {runtime && <ModelField key={runtime} runtime={runtime} value={model} onChange={setModel} disabled={busy} />}
       </div>
+      <p className="muted small">
+        If Trimtab starts it (a role of the same id), this is what it runs on; an agent that connects with its own token is not changed by it, but
+        everyone sees what it runs on. Admins can change it later.
+      </p>
       {error && (
         <p className="error-note" role="alert">
           {error}
@@ -115,6 +144,33 @@ function AgentActions({ agent, onSecret, onError }: { agent: Agent; onSecret: (s
   );
 }
 
+/**
+ * What an agent runs on. Roles are changed under "Who works on what"; an agent that connects with
+ * its own token is changed here, by admins.
+ */
+function WorksWithCell({ agentId, runner, mayAssign }: { agentId: string; runner: RunnerInfo | null; mayAssign: boolean }) {
+  const [editing, setEditing] = useState(false);
+  if (!runner) return <span className="muted">…</span>;
+  const current = runner.worksWith.find((entry) => entry.agentId === agentId);
+  if (editing) {
+    const startingPoint = current ?? { runtime: 'claude-code' as const, model: null, pricing: null, assigned: null };
+    return <AssignmentForm agentId={agentId} current={startingPoint} runner={runner} startedByTrimtab={false} onDone={() => setEditing(false)} />;
+  }
+  return (
+    <>
+      {current ? <WorksWith runtime={current.runtime} model={current.model} /> : <span className="muted">not recorded</span>}
+      {current?.role && <p className="muted small">a role Trimtab starts</p>}
+      {mayAssign && !current?.role && (
+        <p>
+          <button type="button" className="link-button small" onClick={() => setEditing(true)}>
+            {current ? 'Change' : 'Record'}
+          </button>
+        </p>
+      )}
+    </>
+  );
+}
+
 /** Registered agents; approvers pause and resume them; admins register them and rotate their tokens. */
 export function AgentsView() {
   const { user } = useSession();
@@ -148,6 +204,7 @@ export function AgentsView() {
               <tr>
                 <th>Agent</th>
                 <th>Description</th>
+                <th>Works with</th>
                 <th>Status</th>
                 <th>Token</th>
                 <th>Registered</th>
@@ -163,6 +220,9 @@ export function AgentsView() {
                     </a>
                   </td>
                   <td className="wide">{agent.description || <span className="muted">—</span>}</td>
+                  <td className="works-with">
+                    <WorksWithCell agentId={agent.id} runner={runner.data ?? null} mayAssign={isAdmin} />
+                  </td>
                   <td>
                     <AgentStatusBadge status={agent.status} />
                     {agent.pausedReason && <p className="muted small">{agent.pausedReason}</p>}
@@ -198,7 +258,7 @@ export function AgentsView() {
             Google's Gemini CLI. Whatever runs it, it acts only through Trimtab, under the same policy.
             {isAdmin ? ' Changes are recorded in the audit log and apply to the next run.' : ' Admins change this.'}
           </p>
-          <AgentAssignments runner={runner.data} mayAssign={isAdmin} />
+          <AgentAssignments runner={runner.data ?? null} mayAssign={isAdmin} />
         </section>
       )}
       {isAdmin && (

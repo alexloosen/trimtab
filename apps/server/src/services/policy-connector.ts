@@ -1,5 +1,5 @@
 import { EXECUTOR, type Action } from '@trimtab/core';
-import { POLICY_CHANGE, type Connector, type ConnectorResult, type UndoMethod } from '@trimtab/connectors';
+import { POLICY_CHANGE, type Connector, type ConnectorDescription, type ConnectorResult, type UndoMethod } from '@trimtab/connectors';
 import type { PolicyService } from './policy-service.ts';
 
 /**
@@ -15,6 +15,10 @@ export class PolicyConnector implements Connector {
 
   constructor(versions: PolicyService) {
     this.#versions = versions;
+  }
+
+  describe(): ConnectorDescription {
+    return { name: 'Trimtab policy', real: true, details: [{ label: 'Effect', value: 'Activates a new policy version once it is approved' }] };
   }
 
   async execute(action: Action): Promise<ConnectorResult> {

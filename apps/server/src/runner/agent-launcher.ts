@@ -1,4 +1,4 @@
-import type { AgentRuntime } from '@trimtab/core';
+import type { AgentRuntime, RuntimeAccess } from '@trimtab/core';
 import type { RoleDefinition } from './roles.ts';
 
 /** Everything a launcher needs to run an agent once (ADR 0010). */
@@ -48,6 +48,8 @@ export interface AgentLauncher {
    * doesn't, cost budgets are checked between runs only, from tokens and the assignment's pricing.
    */
   readonly enforcesBudget: boolean;
+  /** How it authenticates here (ADR 0032); null if it can't, and then it is offered for no role. */
+  readonly access: RuntimeAccess | null;
   launch(spec: LaunchSpec): Promise<LaunchResult>;
 }
 

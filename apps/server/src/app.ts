@@ -24,6 +24,7 @@ import { metaRoutes } from './routes/meta-routes.ts';
 import { pipelineRoutes } from './routes/pipeline-routes.ts';
 import { reportRoutes } from './routes/report-routes.ts';
 import { runRoutes } from './routes/run-routes.ts';
+import { setupRoutes } from './routes/setup-routes.ts';
 import { switchRoutes } from './routes/switch-routes.ts';
 import { undoRoutes } from './routes/undo-routes.ts';
 import { userRoutes } from './routes/user-routes.ts';
@@ -43,6 +44,8 @@ import {
   type RunnerOptions,
   type AnchorSink,
   type CallbackSender,
+  type SetupArea,
+  type SettingsOptions,
   type PolicySource,
   type ServiceOptions,
   type Services,
@@ -71,6 +74,10 @@ export interface TenantOptions {
   anchors?: AnchorSink;
   /** Calls back n8n workflows that wait for their actions (ADR 0024); off if not given. */
   callbacks?: CallbackSender | null;
+  /** How the tenant's configuration set it up, for the setup page; nothing if not given. */
+  areas?: SetupArea[];
+  /** Configuration set in the console (ADR 0031): its key, its baseline and how to check it. */
+  settings?: Omit<SettingsOptions, 'tenantId'>;
 }
 
 export interface AppOptions extends TenantOptions {
@@ -99,6 +106,11 @@ export interface AppOptions extends TenantOptions {
   sessionHours?: number;
   /** Options of the MCP endpoint for agents at /mcp. */
   mcp?: McpOptions;
+  /**
+   * Called once the app is ready with the default tenant's services, e.g. to issue the setup code
+   * for the first admin (ADR 0030).
+   */
+  onReady?: (defaultServices: Services) => Promise<void>;
   /** Serve the built console from here at /, if the directory exists. */
   consoleDir?: string;
   logger?: boolean;
@@ -155,6 +167,8 @@ export function buildApp(options: AppOptions): FastifyInstance {
       trustRamp: { onError: logged(`Trust ramp error${label}`) },
       callbacks: { ...DEFAULT_CALLBACK_OPTIONS, sender: tenant.callbacks ?? null, onError: logged(`Callback error${label}`) },
       catalog: tenant.catalog,
+      setup: tenant.areas ?? [],
+      ...(tenant.settings ? { settings: tenant.settings } : {}),
       anchors: tenant.anchors ?? new MemoryAnchorSink(),
       runner: { ...(tenant.runner ?? DEFAULT_RUNNER_OPTIONS), onError: logged(`Runner error${label}`) },
       pipeline: { ...DEFAULT_PIPELINE_OPTIONS, pipeline: tenant.pipeline ?? null, onError: logged(`Pipeline error${label}`) },
@@ -211,6 +225,7 @@ export function buildApp(options: AppOptions): FastifyInstance {
       await api.register(caseRoutes);
       await api.register(actionRoutes);
       await api.register(runRoutes);
+      await api.register(setupRoutes);
       await api.register(pipelineRoutes);
       await api.register(switchRoutes);
       await api.register(incidentRoutes);
@@ -239,6 +254,9 @@ export function buildApp(options: AppOptions): FastifyInstance {
       for (const tenant of running) await stopTenant(tenant);
     });
   }
+
+  const { onReady } = options;
+  if (onReady) app.addHook('onReady', () => onReady(running[0]!.services));
 
   return app;
 }

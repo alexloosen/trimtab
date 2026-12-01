@@ -1,6 +1,6 @@
 import type { Action } from '@trimtab/core';
 import { ACTION_TYPES, RETRACTION_PAYLOAD } from './action-types.ts';
-import type { ActionTypeSpec, Connector, ConnectorResult, ExecutionContext, UndoMethod } from './connector.ts';
+import type { ActionTypeSpec, Connector, ConnectorDescription, ConnectorResult, ExecutionContext, UndoMethod } from './connector.ts';
 
 const str = (value: unknown) => String(value ?? '');
 
@@ -42,6 +42,14 @@ export class OutboxConnector implements Connector {
   /** `except`: types a real connector carries out instead. */
   constructor(except: readonly string[] = []) {
     this.actionTypes = ACTION_TYPES.filter((spec) => !except.includes(spec.type));
+  }
+
+  describe(): ConnectorDescription {
+    return {
+      name: 'Outbox (simulated)',
+      real: false,
+      details: [{ label: 'Effect', value: 'Nothing leaves Trimtab: the outbox page shows what would have happened' }],
+    };
   }
 
   /** Everything it records can be undone in the outbox; reads changed nothing to undo. */

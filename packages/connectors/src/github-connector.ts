@@ -1,6 +1,6 @@
 import type { Action, CommitRef, JsonObject } from '@trimtab/core';
 import { actionType } from './action-types.ts';
-import type { ActionTypeSpec, Connector, ConnectorResult, ExecutionContext, UndoMethod } from './connector.ts';
+import type { ActionTypeSpec, Connector, ConnectorDescription, ConnectorResult, ExecutionContext, UndoMethod } from './connector.ts';
 import { GitWorkspace, type CommitInfo } from './git-workspace.ts';
 import { GithubApi } from './github-api.ts';
 
@@ -54,6 +54,26 @@ export class GithubConnector implements Connector {
     this.#settings = settings;
     this.#api = new GithubApi({ token: settings.token, baseUrl: settings.apiUrl });
     this.#workspace = new GitWorkspace(settings);
+  }
+
+  describe(): ConnectorDescription {
+    return {
+      name: 'GitHub',
+      real: true,
+      details: [
+        { label: 'Repositories', value: this.#settings.repos.join(', ') },
+        { label: 'API', value: this.#settings.apiUrl },
+        { label: 'Working copies', value: this.#settings.workspaceDir },
+      ],
+    };
+  }
+
+  /** Every repository must be visible to the token, and writable, or pushes and pull requests fail later. */
+  async check(): Promise<string> {
+    const readOnly: string[] = [];
+    for (const repo of this.#settings.repos) if (!(await this.#api.canPush(repo))) readOnly.push(repo);
+    if (readOnly.length > 0) throw new Error(`The token can't push to ${readOnly.join(', ')}`);
+    return `The token can push to ${this.#settings.repos.join(', ')}`;
   }
 
   async compensate(original: Action, _context: ExecutionContext, undo: Action): Promise<ConnectorResult> {

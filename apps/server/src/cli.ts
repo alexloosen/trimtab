@@ -11,6 +11,7 @@ import { resetDemo } from './demo-reset.ts';
 import { SmtpMailer } from './mail/mailer.ts';
 import { parseMail } from './mail/parse-mail.ts';
 import { loadRoles } from './runner/roles.ts';
+import { SecretBox } from './settings/secret-box.ts';
 import { seedDemo } from './demo.ts';
 import { checkedPolicy, createServices, FileAnchorSink, StoredPolicy, type AgentWithToken, type Services, type UserWithPassword } from './services/index.ts';
 import { configForTenant } from './tenant-config.ts';
@@ -31,6 +32,7 @@ Commands:
   policy propose --reason <text>          Propose the policy file as a change; a person approves it in the console
   policy activate --reason <text>         Make the policy file the active policy at once (setup and recovery)
   pipeline check                          Validate the pipeline file against the known events and roles
+  secret-key                              Print a new key for TRIMTAB_SECRET_KEY, which encrypts secrets set in the console
   demo seed                               Add demo agents and cases from the reference pipeline
   demo reset --yes [--main]               Reset the end-to-end demo (a database ending in _demo, see docs/demo.md);
                                           --main also forces the demo repository's main back to its demo-start tag
@@ -54,8 +56,10 @@ Commands:
 
 Every command works on one tenant: the default one, or the one --tenant <id> names.
 
-Day-to-day management happens in the console. The CLI is for setting up the first admin and for
-recovery; it needs direct database access, and its changes are recorded as system:cli.`;
+Day-to-day management happens in the console, including the first admin of a fresh installation
+(with the setup code the server writes out) and the configuration. The CLI is for recovery; it needs
+direct database access, and its changes are recorded as system:cli. Its checks read the files, not
+what was set in the console.`;
 
 /**
  * The actor recorded for changes made through the CLI. Whoever runs it has direct database access,
@@ -427,6 +431,11 @@ ${mail.text.trim()}
     } finally {
       await client.logout();
     }
+    return 0;
+  }
+
+  if (name === 'secret-key') {
+    console.log(SecretBox.newKey());
     return 0;
   }
 

@@ -20,14 +20,14 @@
     "demo:start": "npm run build && node --env-file=.env.demo apps/server/src/main.ts",
     "demo:trimtab": "node --env-file=.env.demo apps/server/src/cli.ts",
     "dev": "concurrently --names server,console --prefix-colors blue,magenta \"npm:dev:server\" \"npm:dev:console\"",
-    "dev:server": "node --env-file-if-exists=.env --watch apps/server/src/main.ts",
+    "dev:server": "node --env-file-if-exists=.env --watch apps/server/src/server.ts",
     "dev:console": "npm run dev -w @trimtab/console",
     "build": "npm run build -w @trimtab/console",
     "start": "node --env-file-if-exists=.env apps/server/src/main.ts",
     "trimtab": "node --env-file-if-exists=.env apps/server/src/cli.ts",
     "typecheck": "tsc -p tsconfig.json && tsc -p apps/console/tsconfig.json",
     "lint": "eslint .",
-    "test": "node --test --test-concurrency=1 --test-timeout=60000 \"packages/*/test/**/*.test.ts\" \"apps/server/test/**/*.test.ts\"",
+    "test": "node --env-file-if-exists=.env --test --test-concurrency=1 --test-timeout=60000 \"packages/*/test/**/*.test.ts\" \"apps/server/test/**/*.test.ts\"",
     "check": "npm run lint && npm run typecheck && npm test"
   },
   "devDependencies": {

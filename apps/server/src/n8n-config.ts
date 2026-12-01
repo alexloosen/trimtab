@@ -42,7 +42,12 @@ function objectSchema(value: unknown, where: string): JsonSchema {
  * file `TRIMTAB_N8N_FILE` names. The shared secret is a `${VARIABLE}` reference, read from `env`.
  */
 export async function loadN8nSettings(file: string, env: NodeJS.ProcessEnv): Promise<N8nSettings> {
-  const doc = record(parse(await readFile(file, 'utf8')) ?? {}, file);
+  return parseN8nSettings(await readFile(file, 'utf8'), file, env);
+}
+
+/** The same from text, e.g. as set in the console (ADR 0031); `file` names where it came from in errors. */
+export function parseN8nSettings(source: string, file: string, env: NodeJS.ProcessEnv): N8nSettings {
+  const doc = record(parse(source) ?? {}, file);
   for (const key of Object.keys(doc)) if (!['baseUrl', 'secret', 'token', 'types', 'timeoutSeconds'].includes(key)) throw new Error(`${file}: ${key} is not a known field`);
   const secret = secretFrom(file, 'secret', doc.secret, env);
   const token = doc.token === undefined ? undefined : secretFrom(file, 'token', doc.token, env);

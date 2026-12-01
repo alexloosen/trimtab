@@ -42,10 +42,23 @@ export interface CreateUserInput {
   role: Role;
   passwordHash: string;
   by: Actor;
+  /** Refuse unless the tenant has no users yet: the first admin of an installation (ADR 0030). */
+  onlyIfFirst?: boolean;
+}
+
+export async function hasUsers(pool: Pool): Promise<boolean> {
+  const result = await pool.query('SELECT 1 FROM users LIMIT 1');
+  return (result.rowCount ?? 0) > 0;
 }
 
 export async function createUser(pool: Pool, input: CreateUserInput): Promise<User> {
   return withTransaction(pool, async (client) => {
+    if (input.onlyIfFirst) {
+      // Two people racing for the first account: the lock makes the second one see the first.
+      await client.query('LOCK TABLE users IN SHARE ROW EXCLUSIVE MODE');
+      const existing = await client.query('SELECT 1 FROM users LIMIT 1');
+      if ((existing.rowCount ?? 0) > 0) throw new ConflictError('Trimtab already has users; an admin creates further accounts');
+    }
     let row: UserRow | undefined;
     try {
       const inserted = await client.query<UserRow>(

@@ -3,6 +3,7 @@
   ConflictError,
   DEFAULT_TENANT_ID,
   isActorId,
+  isModelName,
   NotFoundError,
   PermissionError,
   TRIMTAB_AGENT_ID,
@@ -10,6 +11,7 @@
   type Actor,
   type Agent,
   type AgentRun,
+  type AgentRuntime,
 } from '@trimtab/core';
 import {
   findAgentByTokenHash,
@@ -69,10 +71,19 @@ export class AgentService {
     }
   }
 
-  async register(id: string, description: string, by: Actor): Promise<AgentWithToken> {
+  /** Registers an agent and issues its token; `worksWith` records what it runs on (ADR 0028), in the same step. */
+  async register(id: string, description: string, by: Actor, worksWith?: { runtime: AgentRuntime; model: string | null }): Promise<AgentWithToken> {
     if (!isActorId(id)) throw new ValidationError(`"${id}" is not a valid agent id: use lower case letters, digits, ".", "_" or "-"`);
+    const model = worksWith?.model?.trim() || null;
+    if (model !== null && !isModelName(model)) throw new ValidationError(`"${model}" is not a model name`);
     const token = newToken(TOKEN_PREFIX, this.#tenantId);
-    const agent = await registerAgent(this.#pool, { id, description: description.trim(), tokenHash: hashToken(token), by });
+    const agent = await registerAgent(this.#pool, {
+      id,
+      description: description.trim(),
+      tokenHash: hashToken(token),
+      by,
+      ...(worksWith ? { worksWith: { runtime: worksWith.runtime, model } } : {}),
+    });
     return { agent, token };
   }
 

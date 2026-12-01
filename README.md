@@ -95,12 +95,11 @@ You need Node.js 24 or later and Docker (for Postgres and a local test mail serv
 npm install
 npm run services:up      # Postgres on :5432 and a local test mail server (GreenMail)
 npm run db:migrate
-npm run trimtab -- user add jane --name "Jane Doe" --role admin   # prints a password once
 npm run demo:seed        # demo agents and three cases from the reference pipeline
 npm run dev              # API on :4100, console on http://127.0.0.1:5173
 ```
 
-Open http://127.0.0.1:5173 and log in with `jane` and the printed password, then change it under your name in the sidebar. The demo cases show what agents did and what waits for you; approve or reject something in the **Inbox** and watch it appear in the case's timeline and the audit log. Without connectors configured, approved actions are simulated and show up on the **Outbox** page, so nothing leaves your machine.
+Open http://127.0.0.1:5173 and create the first admin with the setup code the server wrote to `data/setup-code.txt` (its log says so). The demo cases show what agents did and what waits for you; approve or reject something in the **Inbox** and watch it appear in the case's timeline and the audit log. Without connectors configured, approved actions are simulated and show up on the **Outbox** page, so nothing leaves your machine.
 
 On Windows, if PowerShell refuses to run `npm` ("running scripts is disabled"), use `npm.cmd` or allow local scripts with `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`.
 
@@ -132,7 +131,7 @@ For an installation people rely on (a service, HTTPS, backups, updates), follow 
 
 | Command | Purpose |
 |---|---|
-| `npm run dev` | API server and console with hot reload |
-| `npm run build` then `npm start` | Build the console; the API server then serves it at http://127.0.0.1:4100 |
-| `npm run check` | Lint, typecheck and all tests (the tests need Postgres running) |
+| `npm run build` then `npm start` | Run Trimtab: one process serves the API and the console at http://127.0.0.1:4100, migrates the database on start, and restarts when an admin presses **Restart now** on the Setup page |
+| `npm run dev` | For working on Trimtab: API server and console with hot reload, the console on http://127.0.0.1:5173. Not next to an installed service, which already has port 4100 |
+| `npm run check` | Lint, typecheck and all tests (the tests need Postgres running; they use `DATABASE_URL_TEST` from `.env`, a database whose name ends in `_test`) |
 | `npm run trimtab -- --help` | The command line for agents, people, kill switches, policy, audit log and tenants ([all commands](docs/reference.md#command-line)) |

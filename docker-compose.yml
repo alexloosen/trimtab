@@ -3,6 +3,8 @@ name: trimtab
 services:
   postgres:
     image: postgres:17-alpine
+    # Comes back with Docker after a reboot, so Trimtab finds its database without anyone starting it.
+    restart: unless-stopped
     environment:
       POSTGRES_USER: trimtab
       POSTGRES_PASSWORD: trimtab

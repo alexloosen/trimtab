@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { parse } from 'yaml';
 import { DEFAULT_TENANT_ID } from '@trimtab/core';
 import { loadConfig, type Config } from './config.ts';
+import { isEmpty, NOTHING_STORED, type StoredConfiguration } from './settings/stored.ts';
 
 /**
  * Settings that belong to the installation and are the same for every tenant: where the database
@@ -18,8 +19,10 @@ const INSTALLATION_SETTINGS = [
   'TRIMTAB_SESSION_HOURS',
   'TRIMTAB_ANCHOR_FILE',
   'TRIMTAB_ANCHOR_MINUTES',
+  'TRIMTAB_SETUP_CODE_FILE',
   'TRIMTAB_PUBLIC_URL',
   'TRIMTAB_PASSWORD_HASH_COST',
+  'TRIMTAB_SECRET_KEY_FILE',
 ] as const;
 
 /** Settings a tenant has of its own (ADR 0023): its policy, mailbox, GitHub, runner and pipeline. */
@@ -54,6 +57,9 @@ const TENANT_SETTINGS = new Set([
   'TRIMTAB_CODEX_COMMAND_ARGS',
   'TRIMTAB_GEMINI_COMMAND',
   'TRIMTAB_GEMINI_COMMAND_ARGS',
+  'TRIMTAB_ANTHROPIC_API_KEY',
+  'TRIMTAB_OPENAI_API_KEY',
+  'TRIMTAB_GEMINI_API_KEY',
   'TRIMTAB_RUN_MAX_USD',
   'TRIMTAB_RUN_TIMEOUT_MINUTES',
   'TRIMTAB_RUN_CONCURRENCY',
@@ -64,8 +70,18 @@ const TENANT_SETTINGS = new Set([
   'TRIMTAB_N8N_FILE',
 ]);
 
+/** The environment with what was set in the console over it (ADR 0031): variables, then settings. */
+export function environmentWith(env: NodeJS.ProcessEnv, stored: StoredConfiguration): NodeJS.ProcessEnv {
+  return { ...env, ...stored.variables, ...stored.settings };
+}
+
+/** Whether a tenant may set this in its file or the console: the settings it has of its own. */
+export function isTenantSetting(name: string): boolean {
+  return TENANT_SETTINGS.has(name);
+}
+
 /** Settings that hold secrets: only references to environment variables, never values. */
-const SECRET = /_(PASSWORD|TOKEN)$/;
+const SECRET = /_(PASSWORD|TOKEN|API_KEY)$/;
 const REFERENCE = /^\$\{([A-Z_][A-Z0-9_]*)\}$/;
 
 /** Where tenants' configuration files are: `<dir>/<tenant>.yaml`. */
@@ -79,10 +95,18 @@ export function tenantsDirOf(env: NodeJS.ProcessEnv): string {
  * of its own; installation settings come from the environment, and nothing tenant-specific is
  * inherited from it. Secrets are written as `${VARIABLE}` and read from the environment.
  */
-export async function loadTenantConfig(tenantId: string, env: NodeJS.ProcessEnv, dir = tenantsDirOf(env)): Promise<Config | null> {
+export async function loadTenantConfig(
+  tenantId: string,
+  env: NodeJS.ProcessEnv,
+  dir = tenantsDirOf(env),
+  stored: StoredConfiguration = NOTHING_STORED,
+): Promise<Config | null> {
   const file = join(dir, `${tenantId}.yaml`);
-  if (!existsSync(file)) return null;
-  const doc: unknown = parse(await readFile(file, 'utf8')) ?? {};
+  const hasFile = existsSync(file);
+  if (!hasFile && isEmpty(stored)) return null;
+  const doc: unknown = hasFile ? (parse(await readFile(file, 'utf8')) ?? {}) : {};
+  // Variables set in the console resolve references like those from the environment.
+  const resolving = { ...env, ...stored.variables };
   if (typeof doc !== 'object' || Array.isArray(doc)) throw new Error(`${file} must be a mapping of settings`);
   const tenantEnv: NodeJS.ProcessEnv = {
     // Kept apart per tenant unless the file says otherwise.
@@ -98,8 +122,10 @@ export async function loadTenantConfig(tenantId: string, env: NodeJS.ProcessEnv,
       throw new Error(`${file}: ${name} ${why}`);
     }
     if (typeof raw !== 'string' && typeof raw !== 'number' && typeof raw !== 'boolean') throw new Error(`${file}: ${name} must be a single value`);
-    tenantEnv[name] = resolveValue(file, name, String(raw), env);
+    tenantEnv[name] = resolveValue(file, name, String(raw), resolving);
   }
+  // What was set in the console goes over the file (ADR 0031).
+  Object.assign(tenantEnv, stored.settings);
   return loadConfig(tenantEnv);
 }
 
@@ -116,9 +142,9 @@ function resolveValue(file: string, name: string, value: string, env: NodeJS.Pro
  * The configuration a tenant works with: the environment for the default tenant, its file for
  * the others, and only the installation settings for a tenant without a file (it runs simulated).
  */
-export async function configForTenant(tenantId: string, env: NodeJS.ProcessEnv, dir = tenantsDirOf(env)): Promise<Config> {
-  if (tenantId === DEFAULT_TENANT_ID) return loadConfig(env);
-  const configured = await loadTenantConfig(tenantId, env, dir);
+export async function configForTenant(tenantId: string, env: NodeJS.ProcessEnv, dir = tenantsDirOf(env), stored: StoredConfiguration = NOTHING_STORED): Promise<Config> {
+  if (tenantId === DEFAULT_TENANT_ID) return loadConfig(environmentWith(env, stored));
+  const configured = await loadTenantConfig(tenantId, env, dir, stored);
   if (configured) return configured;
   const installationOnly: NodeJS.ProcessEnv = { TRIMTAB_PIPELINE: 'off' };
   for (const name of INSTALLATION_SETTINGS) if (env[name] !== undefined) installationOnly[name] = env[name];

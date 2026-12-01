@@ -6,7 +6,10 @@ import {
   caseReference,
   ConflictError,
   DEFAULT_TENANT_ID,
+  isModelName,
   PermissionError,
+  RUNNER,
+  RUNTIME_API_KEYS,
   RUNTIME_NAMES,
   ValidationError,
   type Actor,
@@ -16,11 +19,13 @@ import {
   type Case,
   type FinishedRunStatus,
   type ModelPricing,
+  type RuntimeAccess,
 } from '@trimtab/core';
 import {
   assignAgent,
   claimNextQueuedRun,
   createRun,
+  ensureAgents,
   finishRun,
   getAssignment,
   getCase,
@@ -108,9 +113,6 @@ export interface AssignCommand {
   by: Actor;
 }
 
-/** Model names and aliases as the runtimes take them, e.g. `opus`, `gpt-5-codex`, `gemini-2.5-pro`. */
-const MODEL_NAME = /^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,99}$/;
-
 /** Tokens times price per million: what a run cost on a runtime that reports tokens only. */
 function costOf(inputTokens: number | null, outputTokens: number | null, pricing: ModelPricing | null): number | null {
   if (!pricing || (inputTokens === null && outputTokens === null)) return null;
@@ -158,6 +160,8 @@ export class AgentRunService {
   readonly #costBudgets: () => Promise<readonly CostBudget[]>;
 
   readonly #tenantId: string;
+  /** Registers the roles as agents once per service, so they can be assigned and run on a fresh installation. */
+  #rolesRegistered: Promise<void> | null = null;
 
   /**
    * `costBudgets` reads the active policy's cost budgets, which can change while the server runs.
@@ -199,43 +203,88 @@ export class AgentRunService {
     return allowance?.usd ?? null;
   }
 
+  /** Whether any runtime can run here: set up, with a key, a login or a cloud (ADR 0032). */
   get enabled(): boolean {
-    return this.#options.launchers.length > 0;
+    return this.runtimes().length > 0;
   }
 
   /** The runtimes this server can start agents with (ADR 0028). */
   runtimes(): AgentRuntime[] {
-    return this.#options.launchers.map((launcher) => launcher.runtime);
+    return this.#ready().map((launcher) => launcher.runtime);
+  }
+
+  /** Every runtime set up on this server, and how it authenticates; null where it can't (ADR 0032). */
+  runtimeAccess(): Map<AgentRuntime, RuntimeAccess | null> {
+    return new Map(this.#options.launchers.map((launcher) => [launcher.runtime, launcher.access]));
+  }
+
+  #ready(): AgentLauncher[] {
+    return this.#options.launchers.filter((launcher) => launcher.access !== null);
   }
 
   roles(): RoleDefinition[] {
     return [...this.#options.roles.values()];
   }
 
+  /**
+   * Every role is an agent of the same id (ADR 0010). Roles without one are registered by Trimtab,
+   * without a token: Trimtab authenticates their runs with run tokens. An admin can still issue one.
+   */
+  #ensureRoleAgents(): Promise<void> {
+    this.#rolesRegistered ??= ensureAgents(
+      this.#pool,
+      this.roles().map((role) => ({ id: role.id, description: role.description })),
+      RUNNER,
+    ).then(
+      () => undefined,
+      (error: unknown) => {
+        // Try again next time rather than remember the failure.
+        this.#rolesRegistered = null;
+        throw error;
+      },
+    );
+    return this.#rolesRegistered;
+  }
+
   /** Every role with what it works with now. */
   async assignments(): Promise<{ role: RoleDefinition; assignment: EffectiveAssignment }[]> {
+    await this.#ensureRoleAgents();
     const stored = new Map((await listAssignments(this.#pool)).map((assignment) => [assignment.agentId, assignment]));
     return this.roles().map((role) => ({ role, assignment: this.#effective(role, stored.get(role.id) ?? null) }));
   }
 
   /**
-   * Sets which runtime and model an agent works with (ADR 0028), audited as `agent.assigned`. Only
-   * runtimes this server has; runs already requested keep theirs.
+   * What every agent with a role or an assignment works with, by agent id. Agents without a role
+   * run outside Trimtab; their assignment records what they run on, for people to see.
+   */
+  async worksWith(): Promise<({ agentId: string; role: boolean } & EffectiveAssignment)[]> {
+    const stored = await listAssignments(this.#pool);
+    const ofRoles = (await this.assignments()).map(({ role, assignment }) => ({ agentId: role.id, role: true, ...assignment }));
+    const ofOthers = stored
+      .filter((assignment) => !this.#options.roles.has(assignment.agentId))
+      .map((assignment) => ({ agentId: assignment.agentId, role: false, runtime: assignment.runtime, model: assignment.model, pricing: assignment.pricing, assigned: assignment }));
+    return [...ofRoles, ...ofOthers].sort((a, b) => a.agentId.localeCompare(b.agentId));
+  }
+
+  /**
+   * Sets which runtime and model an agent works with (ADR 0028), audited as `agent.assigned`; runs
+   * already requested keep theirs. A role must get a runtime this server has, since Trimtab starts
+   * it; an agent without a role runs elsewhere, so its assignment only records what it runs on.
    */
   async assign(command: AssignCommand): Promise<EffectiveAssignment> {
+    await this.#ensureRoleAgents();
     const role = this.#options.roles.get(command.agentId);
-    if (!role) throw new ValidationError(`There is no role ${command.agentId}; roles: ${[...this.#options.roles.keys()].join(', ') || 'none'}`);
-    if (!this.#launcherFor(command.runtime)) {
-      throw new ValidationError(`${RUNTIME_NAMES[command.runtime]} is not set up on this server; it has ${this.#runtimeList()}`);
+    if (role && !this.#launcherFor(command.runtime)) {
+      throw new ValidationError(this.#unavailable(command.runtime));
     }
     const model = command.model?.trim() || null;
-    if (model !== null && !MODEL_NAME.test(model)) throw new ValidationError(`"${model}" is not a model name`);
+    if (model !== null && !isModelName(model)) throw new ValidationError(`"${model}" is not a model name`);
     const { pricing } = command;
     if (pricing && ![pricing.inputUsdPerMTok, pricing.outputUsdPerMTok].every((usd) => Number.isFinite(usd) && usd >= 0 && usd < 100_000_000)) {
       throw new ValidationError('Prices are US dollars per million tokens, zero or more');
     }
-    const assigned = await assignAgent(this.#pool, { agentId: role.id, runtime: command.runtime, model, pricing, by: command.by });
-    return this.#effective(role, assigned);
+    const assigned = await assignAgent(this.#pool, { agentId: command.agentId, runtime: command.runtime, model, pricing, by: command.by });
+    return { runtime: assigned.runtime, model: assigned.model, pricing: assigned.pricing, assigned };
   }
 
   #effective(role: RoleDefinition, assigned: AgentAssignment | null): EffectiveAssignment {
@@ -244,7 +293,14 @@ export class AgentRunService {
   }
 
   #launcherFor(runtime: AgentRuntime): AgentLauncher | undefined {
-    return this.#options.launchers.find((launcher) => launcher.runtime === runtime);
+    return this.#ready().find((launcher) => launcher.runtime === runtime);
+  }
+
+  /** Why a runtime can't run here, and what can. */
+  #unavailable(runtime: AgentRuntime): string {
+    const setUp = this.#options.launchers.some((launcher) => launcher.runtime === runtime);
+    const why = setUp ? `has no API key on this server; set ${RUNTIME_API_KEYS[runtime].setting} on the Setup page` : 'is not set up on this server';
+    return `${RUNTIME_NAMES[runtime]} ${why}. Available: ${this.#runtimeList()}`;
   }
 
   #runtimeList(): string {
@@ -284,10 +340,11 @@ export class AgentRunService {
     if (task === '') throw new ValidationError('A run needs a task');
     if (task.length > MAX_TASK_LENGTH) throw new ValidationError(`A task has at most ${MAX_TASK_LENGTH} characters`);
     const caseOfRun = await getCase(this.#pool, command.caseId);
+    await this.#ensureRoleAgents();
     const assignment = this.#effective(role, await getAssignment(this.#pool, role.id));
     const launcher = this.#launcherFor(assignment.runtime);
     if (!launcher) {
-      throw new ValidationError(`${role.id} works with ${RUNTIME_NAMES[assignment.runtime]}, which is not set up on this server; it has ${this.#runtimeList()}`);
+      throw new ValidationError(`${role.id} can't run: ${this.#unavailable(assignment.runtime)}`);
     }
     await this.#assertCostCounts(role.id, launcher, assignment);
     await this.#assertAllowance(role.id);

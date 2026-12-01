@@ -1,4 +1,4 @@
-import type { AgentRuntime } from '@trimtab/core';
+import type { AgentRuntime, RuntimeAccess } from '@trimtab/core';
 import type { AgentLauncher, LaunchResult, LaunchSpec } from '../src/runner/agent-launcher.ts';
 import type { RoleDefinition } from '../src/runner/roles.ts';
 
@@ -6,6 +6,8 @@ import type { RoleDefinition } from '../src/runner/roles.ts';
 export class ScriptedLauncher implements AgentLauncher {
   readonly runtime: AgentRuntime;
   readonly enforcesBudget: boolean;
+  /** Settable, to stand for a runtime without a key (ADR 0032). */
+  access: RuntimeAccess | null = 'api-key';
   readonly launches: LaunchSpec[] = [];
   script: (spec: LaunchSpec) => Promise<Partial<LaunchResult>> = async () => ({ result: 'Done.' });
 

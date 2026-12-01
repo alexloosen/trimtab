@@ -11,6 +11,8 @@ interface Entry {
   connector: Connector;
   /** How the connector undoes it, for types it can undo. */
   undo: UndoMethod | null;
+  /** Whether it is the `<type>.undo` the catalog offers for a type its connector can undo. */
+  isUndo: boolean;
   validateTarget: ValidateFunction;
   validatePayload: ValidateFunction;
 }
@@ -40,16 +42,17 @@ export class ConnectorCatalog {
     for (const connector of connectors) {
       const methods = (connector.undo ?? []).filter((method) => connector.actionTypes.some((spec) => spec.type === method.type));
       const offered = [
-        ...connector.actionTypes.map((spec) => ({ spec, undo: methods.find((method) => method.type === spec.type) ?? null })),
-        ...methods.map((method) => ({ spec: undoSpec(method), undo: null })),
+        ...connector.actionTypes.map((spec) => ({ spec, undo: methods.find((method) => method.type === spec.type) ?? null, isUndo: false })),
+        ...methods.map((method) => ({ spec: undoSpec(method), undo: null, isUndo: true })),
       ];
-      for (const { spec, undo } of offered) {
+      for (const { spec, undo, isUndo } of offered) {
         const existing = this.#entries.get(spec.type);
         if (existing) throw new Error(`Action type ${spec.type} is offered by both ${existing.connector.id} and ${connector.id}`);
         this.#entries.set(spec.type, {
           spec,
           connector,
           undo,
+          isUndo,
           validateTarget: ajv.compile(spec.target),
           validatePayload: ajv.compile(spec.payload),
         });
@@ -61,6 +64,21 @@ export class ConnectorCatalog {
   with(...connectors: Connector[]): ConnectorCatalog {
     return new ConnectorCatalog([...this.#connectors, ...connectors]);
   }
+
+  /**
+   * Every connector with the action types it carries out, in the order they were given (the
+   * simulated outbox last in the default catalog). Undo types appear as their type's `undo`.
+   */
+  connectors(): { connector: Connector; types: { spec: ActionTypeSpec; undo: UndoMethod | null }[] }[] {
+    return this.#connectors.map((connector) => ({
+      connector,
+      types: [...this.#entries.values()]
+        .filter((entry) => entry.connector === connector && !entry.isUndo)
+        .map(({ spec, undo }) => ({ spec, undo }))
+        .sort((a, b) => a.spec.type.localeCompare(b.spec.type)),
+    }));
+  }
+
 
   /** All action types, sorted by name. */
   specs(): ActionTypeSpec[] {

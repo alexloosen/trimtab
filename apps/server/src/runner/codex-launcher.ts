@@ -1,9 +1,18 @@
+import { existsSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import type { RuntimeAccess } from '@trimtab/core';
 import { failedLaunch, type AgentLauncher, type LaunchResult, type LaunchSpec } from './agent-launcher.ts';
 import { agentEnvironment, jsonLines, numberOrNull, promptWithRole, RUN_TOKEN_VARIABLE, runAgentProcess } from './agent-process.ts';
 import type { LauncherSettings } from './claude-code-launcher.ts';
 
-/** How Codex authenticates and where it keeps its login (ADR 0028). */
-const CODEX_VARIABLES = ['OPENAI_API_KEY', 'CODEX_API_KEY', 'OPENAI_BASE_URL', 'CODEX_HOME'];
+/** Where Codex keeps its login (ADR 0028). Its API key comes from Trimtab (ADR 0032). */
+const CODEX_VARIABLES = ['OPENAI_BASE_URL', 'CODEX_HOME'];
+
+/** Whether `codex login` was run for the account the server runs as. */
+function hasCodexLogin(env: NodeJS.ProcessEnv): boolean {
+  return existsSync(join(env.CODEX_HOME ?? join(homedir(), '.codex'), 'auth.json'));
+}
 
 /** A TOML string for a `-c key=value` override. */
 const toml = (value: string) => JSON.stringify(value);
@@ -36,6 +45,10 @@ export function codexArguments(spec: LaunchSpec): string[] {
     `mcp_servers.trimtab.bearer_token_env_var=${toml(RUN_TOKEN_VARIABLE)}`,
     '-c',
     'mcp_servers.trimtab.required=true',
+    // Codex asks before every MCP tool call, and with approvals off it refuses them. Trimtab's tools
+    // are the one place the policy decides, so Codex lets them through (found on a real run, 0.172).
+    '-c',
+    `mcp_servers.trimtab.default_tools_approval_mode=${toml('approve')}`,
     // The prompt comes on stdin.
     '-',
   ];
@@ -72,10 +85,13 @@ export function parseCodexEvents(stdout: string): Omit<LaunchResult, 'ok'> & { f
 export class CodexLauncher implements AgentLauncher {
   readonly runtime = 'codex';
   readonly enforcesBudget = false;
+  /** An API key set in Trimtab, else a `codex login` (a ChatGPT plan), else none. */
+  readonly access: RuntimeAccess | null;
   readonly #settings: LauncherSettings;
 
-  constructor(settings: LauncherSettings) {
+  constructor(settings: LauncherSettings, env: NodeJS.ProcessEnv = process.env) {
     this.#settings = settings;
+    this.access = settings.apiKey ? 'api-key' : hasCodexLogin(env) ? 'login' : null;
   }
 
   async launch(spec: LaunchSpec): Promise<LaunchResult> {
@@ -83,7 +99,8 @@ export class CodexLauncher implements AgentLauncher {
       command: this.#settings.command,
       args: [...this.#settings.commandArgs, ...codexArguments(spec)],
       cwd: spec.workDir,
-      env: agentEnvironment(spec, CODEX_VARIABLES),
+      // codex exec reads CODEX_API_KEY; OPENAI_API_KEY for what it calls besides.
+      env: agentEnvironment(spec, CODEX_VARIABLES, process.env, this.#settings.apiKey ? { CODEX_API_KEY: this.#settings.apiKey, OPENAI_API_KEY: this.#settings.apiKey } : {}),
       input: promptWithRole(spec),
       signal: spec.signal,
     });
