@@ -25,12 +25,14 @@ export function AssignmentForm({
   runner,
   startedByTrimtab,
   onDone,
+  onCancel,
 }: {
   agentId: string;
   current: EffectiveAssignment;
   runner: RunnerInfo;
   startedByTrimtab: boolean;
   onDone: () => void;
+  onCancel?: () => void;
 }) {
   const { bump } = useRefresh();
   const [runtime, setRuntime] = useState<AgentRuntime>(current.runtime);
@@ -59,6 +61,7 @@ export function AssignmentForm({
         model: model.trim() || null,
         pricing: !priced || inputPrice === null || outputPrice === null ? null : { inputUsdPerMTok: inputPrice, outputUsdPerMTok: outputPrice },
       });
+      setState({ busy: false, error: null });
       bump();
       onDone();
     } catch (e) {
@@ -121,9 +124,11 @@ export function AssignmentForm({
         <button type="submit" className="button primary small" disabled={state.busy}>
           {state.busy ? 'Saving…' : 'Save'}
         </button>
-        <button type="button" className="button small" onClick={onDone} disabled={state.busy}>
-          Cancel
-        </button>
+        {onCancel && (
+          <button type="button" className="button small" onClick={onCancel} disabled={state.busy}>
+            Cancel
+          </button>
+        )}
       </div>
     </form>
   );
