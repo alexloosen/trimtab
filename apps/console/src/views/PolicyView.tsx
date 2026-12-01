@@ -2,95 +2,143 @@ import { RISK_TIERS, type PolicyVersion } from '@trimtab/core/domain';
 import type { Breaker, Capability, Policy, PolicyRule } from '@trimtab/policy';
 import { useState } from 'react';
 import { api } from '../api.ts';
-import { TierBadge } from '../components/badges.tsx';
-import { ErrorNote, PageHeader } from '../components/page.tsx';
 import { PolicyDiff } from '../components/PolicyDiff.tsx';
 import { ProposeChangeForm } from '../components/ProposeChangeForm.tsx';
+import { TierBadge } from '../components/badges.tsx';
+import { ErrorNote, PageHeader } from '../components/page.tsx';
+import { PlusIcon } from '../components/ui/Icons.tsx';
+import { Tabs } from '../components/ui/Primitives.tsx';
 import { ActorName, Time } from '../components/values.tsx';
 import { useResource } from '../lib/resource.ts';
 import { can, useSession } from '../lib/session.ts';
 
 const DECISION_LABELS = { allow: 'runs automatically', queue: 'waits for a human', deny: 'is rejected' } as const;
 
-/** The active policy as a table a non-developer can read. */
+type PolicyTab = 'active' | 'history';
+
+/** The active policy as readable tables, plus guided T3 change proposals and full version history. */
 export function PolicyView() {
+  const { user } = useSession();
+  const isAdmin = can(user, 'admin');
   const policy = useResource('policy', api.policy);
+  const versions = useResource('policy-versions', api.policyVersions);
+  const [tab, setTab] = useState<PolicyTab>('active');
+  const [proposing, setProposing] = useState(false);
+
   if (policy.error) return <ErrorNote error={policy.error} />;
   if (!policy.data) return <p className="muted">Loading…</p>;
   const { data } = policy;
 
   return (
     <>
-      <PageHeader title="Policy">
-        <code>{data.version}</code>
-      </PageHeader>
-      {data.description && <p className="lead">{data.description}</p>}
+      <PageHeader
+        title="Policy"
+        subtitle={
+          <div className="row">
+            <code>{data.version}</code>
+            {data.description && <span className="muted">{data.description}</span>}
+          </div>
+        }
+        actions={
+          isAdmin && !proposing && (
+            <button type="button" className="button primary" onClick={() => setProposing(true)}>
+              <PlusIcon size={14} /> Propose change
+            </button>
+          )
+        }
+      />
 
-      <section className="section">
-        <h2>Tiers</h2>
-        <ul className="tier-list">
-          {RISK_TIERS.map((tier) => (
-            <li key={tier}>
-              <TierBadge tier={tier} /> {DECISION_LABELS[data.tiers[tier]]}
-            </li>
-          ))}
-        </ul>
-      </section>
+      {proposing && isAdmin && (
+        <section className="card card-pad stack" style={{ marginBottom: 22 }}>
+          <div>
+            <h2>Propose a policy change</h2>
+            <p className="muted small">
+              A policy change is a critical (T3) action: it waits in the inbox until another person approves it, then applies immediately.
+            </p>
+          </div>
+          <ProposeChangeForm onCancel={() => setProposing(false)} propose={api.proposePolicyChange} />
+        </section>
+      )}
 
-      <section className="section">
-        <h2>Rules</h2>
-        <p className="muted small">
-          Checked top to bottom; the first rule that applies wins. A rule can apply to one agent or to some targets only. Anything no rule covers falls
-          back to the last row.
-        </p>
-        <div className="table-wrap">
-          <table className="table">
-            <thead>
-              <tr>
-                <th>Action type</th>
-                <th>For</th>
-                <th>Tier</th>
-                <th>Decision</th>
-                <th>Reason</th>
-              </tr>
-            </thead>
-            <tbody>
-              {data.rules.map((rule, i) => (
-                // Rules can share a type pattern when they apply to different agents or targets.
-                <tr key={i}>
-                  <td>
-                    <code>{rule.match}</code>
-                  </td>
-                  <td className={rule.agent || rule.target ? undefined : 'muted'}>{ruleScope(rule)}</td>
-                  <td>
-                    <TierBadge tier={rule.tier} />
-                  </td>
-                  <td className={rule.decision ? 'override' : 'muted'}>{rule.decision ?? data.tiers[rule.tier]}</td>
-                  <td>{rule.reason}</td>
-                </tr>
+      <div style={{ marginBottom: 20 }}>
+        <Tabs
+          active={tab}
+          onChange={setTab}
+          tabs={[
+            { id: 'active', label: 'Active Policy' },
+            { id: 'history', label: 'Version History', count: versions.data?.length },
+          ]}
+        />
+      </div>
+
+      {tab === 'active' ? (
+        <>
+          <section className="section" style={{ marginTop: 0 }}>
+            <h2>Tiers</h2>
+            <ul className="tier-list">
+              {RISK_TIERS.map((tier) => (
+                <li key={tier}>
+                  <TierBadge tier={tier} /> {DECISION_LABELS[data.tiers[tier]]}
+                </li>
               ))}
-              <tr className="fallback-row">
-                <td>
-                  <em>anything else</em>
-                </td>
-                <td className="muted">anyone</td>
-                <td>
-                  <TierBadge tier={data.fallback.tier} />
-                </td>
-                <td className="muted">{data.tiers[data.fallback.tier]}</td>
-                <td>{data.fallback.reason}</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </section>
+            </ul>
+          </section>
 
-      <AgentsSection policy={data} />
-      <BudgetsSection policy={data} />
-      <BreakersSection policy={data} />
-      <TrustRampSection policy={data} />
-      <ProposeChange />
-      <HistorySection />
+          <section className="section">
+            <h2>Rules</h2>
+            <p className="muted small">
+              Checked top to bottom; the first rule that applies wins. A rule can apply to one agent or to some targets only. Anything no rule covers
+              falls back to the last row.
+            </p>
+            <div className="table-wrap">
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>Action type</th>
+                    <th>For</th>
+                    <th>Tier</th>
+                    <th>Decision</th>
+                    <th>Reason</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.rules.map((rule, i) => (
+                    <tr key={i}>
+                      <td>
+                        <code>{rule.match}</code>
+                      </td>
+                      <td className={rule.agent || rule.target ? undefined : 'muted'}>{ruleScope(rule)}</td>
+                      <td>
+                        <TierBadge tier={rule.tier} />
+                      </td>
+                      <td className={rule.decision ? 'override' : 'muted'}>{rule.decision ?? data.tiers[rule.tier]}</td>
+                      <td>{rule.reason}</td>
+                    </tr>
+                  ))}
+                  <tr className="fallback-row">
+                    <td>
+                      <em>anything else</em>
+                    </td>
+                    <td className="muted">anyone</td>
+                    <td>
+                      <TierBadge tier={data.fallback.tier} />
+                    </td>
+                    <td className="muted">{data.tiers[data.fallback.tier]}</td>
+                    <td>{data.fallback.reason}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <AgentsSection policy={data} />
+          <BudgetsSection policy={data} />
+          <BreakersSection policy={data} />
+          <TrustRampSection policy={data} />
+        </>
+      ) : (
+        <HistorySection versions={versions.data} error={versions.error} />
+      )}
     </>
   );
 }
@@ -129,7 +177,9 @@ function AgentsSection({ policy }: { policy: Policy }) {
                 {Object.entries(policy.agents).map(([agentId, grant]) => (
                   <tr key={agentId}>
                     <td>
-                      <code>{agentId}</code>
+                      <a href={`#/agents/${encodeURIComponent(agentId)}`}>
+                        <code>{agentId}</code>
+                      </a>
                     </td>
                     <td className="wide">
                       <div className="chips">
@@ -201,8 +251,6 @@ function BudgetsSection({ policy }: { policy: Policy }) {
 }
 
 const SCOPE_LABELS = { agent: 'pauses the agent', pipeline: 'pauses the pipeline', halt: 'halts everything' } as const;
-
-/** `mail.* ` for a restricted breaker, nothing for one that covers every type. */
 const typesOf = (match: string) => (match === '**' ? '' : `${match} `);
 
 function breakerCondition(breaker: Breaker): string {
@@ -218,7 +266,6 @@ function breakerCondition(breaker: Breaker): string {
   }
 }
 
-/** What Trimtab treats as abnormal (ADR 0015); a tripped breaker stops its scope and opens an incident. */
 function BreakersSection({ policy }: { policy: Policy }) {
   if (policy.breakers.length === 0) return null;
   return (
@@ -253,7 +300,6 @@ function BreakersSection({ policy }: { policy: Policy }) {
   );
 }
 
-/** Which action types can earn trust (ADR 0020), and after how many clean approvals in a row. */
 function TrustRampSection({ policy }: { policy: Policy }) {
   if (policy.trustRamp.length === 0) return null;
   return (
@@ -289,19 +335,17 @@ function TrustRampSection({ policy }: { policy: Policy }) {
   );
 }
 
-/** Every version the policy has had (ADR 0018), the active one first, with what each one changed. */
-function HistorySection() {
-  const versions = useResource('policy-versions', api.policyVersions);
+function HistorySection({ versions, error }: { versions: PolicyVersion[] | undefined; error: Error | undefined }) {
   const [shown, setShown] = useState<number | null>(null);
-  if (versions.error) return <ErrorNote error={versions.error} />;
-  if (!versions.data) return null;
-  const list = versions.data;
-  const previousOf = (seq: number): PolicyVersion | undefined => list[list.findIndex((version) => version.seq === seq) + 1];
+  if (error) return <ErrorNote error={error} />;
+  if (!versions) return <p className="muted">Loading history…</p>;
+  const previousOf = (seq: number): PolicyVersion | undefined => versions[versions.findIndex((version) => version.seq === seq) + 1];
 
   return (
-    <section className="section">
-      <h2>History</h2>
-      <p className="muted small">The newest version is the one that applies. Each decision in the audit log names the version it was made under.</p>
+    <section className="section" style={{ marginTop: 0 }}>
+      <p className="muted small" style={{ marginBottom: 12 }}>
+        The newest version is active. Every decision in the audit log records the exact policy version it was made under.
+      </p>
       <div className="table-wrap">
         <table className="table">
           <thead>
@@ -313,12 +357,11 @@ function HistorySection() {
             </tr>
           </thead>
           <tbody>
-            {list.map((version, i) => (
+            {versions.map((version, i) => (
               <tr key={version.seq}>
                 <td className="nowrap">
                   {version.seq} <code className="policy-version">{version.version}</code>
                   {i === 0 && <span className="badge active-badge">active</span>}
-                  {/* In the first column, so it stays in view where the table scrolls on a phone. */}
                   {previousOf(version.seq) && (
                     <div className="version-changes">
                       <button
@@ -335,9 +378,7 @@ function HistorySection() {
                 <td className="nowrap">
                   <Time iso={version.activatedAt} />
                 </td>
-                <td>
-                  {version.change ? <ChangeAuthors change={version.change} /> : <ActorName actor={version.activatedBy} />}
-                </td>
+                <td>{version.change ? <ChangeAuthors change={version.change} /> : <ActorName actor={version.activatedBy} />}</td>
                 <td>{version.reason}</td>
               </tr>
             ))}
@@ -349,7 +390,6 @@ function HistorySection() {
   );
 }
 
-/** Who asked for a change and who approved it, with a link to its case. */
 function ChangeAuthors({ change }: { change: NonNullable<PolicyVersion['change']> }) {
   return (
     <span className="change-authors">
@@ -374,29 +414,4 @@ function VersionChanges({ seq, previous }: { seq: number; previous: number }) {
   if (!sources.data) return <p className="muted">Loading…</p>;
   const [before, after] = sources.data;
   return <PolicyDiff before={before.source} after={after.source} label={`Version ${after.seq} compared with version ${before.seq}`} />;
-}
-
-/**
- * Admins propose a new version (ADR 0019): the whole YAML, edited here, with what changes shown as it
- * is typed. It becomes a T3 action that someone else approves in the inbox.
- */
-function ProposeChange() {
-  const { user } = useSession();
-  const [open, setOpen] = useState(false);
-  if (!can(user, 'admin')) return null;
-  return (
-    <section className="section">
-      <h2>Change the policy</h2>
-      {open ? (
-        <ProposeChangeForm onCancel={() => setOpen(false)} propose={api.proposePolicyChange} />
-      ) : (
-        <>
-          <p className="muted small">A change is a critical (T3) action: it waits in the inbox until another person approves it, then applies at once.</p>
-          <button type="button" className="button" onClick={() => setOpen(true)}>
-            Propose a change
-          </button>
-        </>
-      )}
-    </section>
-  );
 }

@@ -1,21 +1,39 @@
-import type { ChainStatus } from '@trimtab/core';
+import type { AuditEntry, ChainStatus } from '@trimtab/core';
 import { useState } from 'react';
 import { api } from '../api.ts';
-import { ErrorNote, PageHeader } from '../components/page.tsx';
+import { Empty, ErrorNote, PageHeader } from '../components/page.tsx';
+import { SearchIcon } from '../components/ui/Icons.tsx';
 import { ActorName, Hash, Time } from '../components/values.tsx';
 import { useRefresh } from '../lib/refresh.ts';
 import { useResource } from '../lib/resource.ts';
 import { can, useSession } from '../lib/session.ts';
 
-const PAGE_SIZE = 1000;
+const PAGE_SIZE = 50;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/** UUIDs are shortened like hashes; readable ids such as agent names are shown in full. */
+const COMMON_EVENTS = [
+  'action.proposed',
+  'action.evaluated',
+  'action.approved',
+  'action.rejected',
+  'action.amended',
+  'action.executed',
+  'action.failed',
+  'agent.registered',
+  'agent.paused',
+  'agent.resumed',
+  'setting.changed',
+  'policy.activated',
+  'incident.opened',
+  'incident.resolved',
+  'switch.halted',
+  'switch.released',
+];
+
 function SubjectId({ id }: { id: string }) {
   return UUID.test(id) ? <Hash value={id} length={8} /> : <code>{id}</code>;
 }
 
-/** Anchors the newest entry now; admins only (the server also anchors on a schedule). */
 function AnchorButton() {
   const { bump } = useRefresh();
   const [state, setState] = useState<{ busy: boolean; message: string | null }>({ busy: false, message: null });
@@ -74,69 +92,183 @@ function ChainPanel({ status, isAdmin }: { status: ChainStatus; isAdmin: boolean
   );
 }
 
-/** The whole audit log, newest first, with the result of verifying the hash chain and its anchors. */
+/** The audit log, newest first with true cursor pagination and event/actor filters. */
 export function AuditView() {
   const { user } = useSession();
   const { version } = useRefresh();
-  const audit = useResource(`audit:${version}`, () => api.audit({ limit: PAGE_SIZE }), 10000);
+  const [eventType, setEventType] = useState('');
+  const [actorId, setActorId] = useState('');
+  const filterKey = `${version}:${eventType.trim()}:${actorId.trim()}`;
+
+  const firstPage = useResource(
+    `audit:${filterKey}`,
+    () =>
+      api.audit({
+        order: 'desc',
+        limit: PAGE_SIZE,
+        ...(eventType.trim() ? { eventType: eventType.trim() } : {}),
+        ...(actorId.trim() ? { actorId: actorId.trim() } : {}),
+      }),
+    10000,
+  );
   const chain = useResource(`verify:${version}`, api.verify, 10000);
-  const entries = [...(audit.data?.entries ?? [])].reverse();
+
+  const [older, setOlder] = useState<{ key: string; entries: AuditEntry[]; hasMore: boolean; nextBeforeSeq?: number } | null>(null);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [moreError, setMoreError] = useState<Error | null>(null);
+
+  const activeOlder = older && older.key === filterKey ? older : null;
+  const baseEntries = firstPage.data?.entries ?? [];
+  const entries = activeOlder ? [...baseEntries, ...activeOlder.entries] : baseEntries;
+  const cursor = activeOlder ? activeOlder.nextBeforeSeq : firstPage.data?.nextBeforeSeq;
+  const hasMore = activeOlder ? activeOlder.hasMore : baseEntries.length === PAGE_SIZE && cursor !== undefined;
+
+  async function loadOlder() {
+    if (cursor === undefined) return;
+    setLoadingMore(true);
+    setMoreError(null);
+    try {
+      const page = await api.audit({
+        order: 'desc',
+        limit: PAGE_SIZE,
+        beforeSeq: cursor,
+        ...(eventType.trim() ? { eventType: eventType.trim() } : {}),
+        ...(actorId.trim() ? { actorId: actorId.trim() } : {}),
+      });
+      const existing = activeOlder ? activeOlder.entries : [];
+      const seen = new Set([...baseEntries, ...existing].map((e) => e.seq));
+      const fresh = page.entries.filter((e) => !seen.has(e.seq));
+      setOlder({
+        key: filterKey,
+        entries: [...existing, ...fresh],
+        hasMore: page.entries.length === PAGE_SIZE && page.nextBeforeSeq !== undefined,
+        nextBeforeSeq: page.nextBeforeSeq,
+      });
+    } catch (err) {
+      setMoreError(err instanceof Error ? err : new Error(String(err)));
+    } finally {
+      setLoadingMore(false);
+    }
+  }
+
+  const hasFilters = Boolean(eventType.trim() || actorId.trim());
 
   return (
     <>
-      <PageHeader title="Audit log">
-        <span className="muted">Append-only, hash-chained and anchored outside the database. Newest first.</span>
-      </PageHeader>
+      <PageHeader
+        title="Audit log"
+        subtitle="Append-only, hash-chained, and anchored outside the database. Newest entries first."
+      />
 
       {chain.data && <ChainPanel status={chain.data} isAdmin={can(user, 'admin')} />}
 
-      {audit.error && <ErrorNote error={audit.error} />}
-      {audit.data && audit.data.entries.length === PAGE_SIZE && (
-        <p className="hint">Showing the first {PAGE_SIZE} entries. Paging through longer logs is not built yet.</p>
+      <div className="toolbar" style={{ marginBottom: 16 }}>
+        <div className="search-box" style={{ flex: '1 1 200px', maxWidth: 280 }}>
+          <SearchIcon size={15} />
+          <input
+            type="search"
+            list="audit-event-types"
+            className="search-input mono"
+            value={eventType}
+            onChange={(e) => setEventType(e.target.value)}
+            placeholder="Filter by event type…"
+            aria-label="Filter by event type"
+          />
+          <datalist id="audit-event-types">
+            {COMMON_EVENTS.map((ev) => (
+              <option key={ev} value={ev} />
+            ))}
+          </datalist>
+        </div>
+
+        <div className="search-box" style={{ flex: '1 1 180px', maxWidth: 240 }}>
+          <SearchIcon size={15} />
+          <input
+            type="search"
+            className="search-input mono"
+            value={actorId}
+            onChange={(e) => setActorId(e.target.value)}
+            placeholder="Filter by actor ID…"
+            aria-label="Filter by actor ID"
+          />
+        </div>
+
+        {hasFilters && (
+          <button
+            type="button"
+            className="button small ghost"
+            onClick={() => {
+              setEventType('');
+              setActorId('');
+            }}
+          >
+            Clear filters
+          </button>
+        )}
+      </div>
+
+      {firstPage.error && <ErrorNote error={firstPage.error} />}
+      {moreError && <ErrorNote error={moreError} />}
+
+      {firstPage.data && entries.length === 0 && (
+        <Empty title={hasFilters ? 'No matching audit entries.' : 'No audit entries yet.'}>
+          {hasFilters ? 'Try clearing or broadening the event type or actor ID filter.' : undefined}
+        </Empty>
       )}
+
       {entries.length > 0 && (
-        <div className="table-wrap">
-          <table className="table audit-table">
-            <thead>
-              <tr>
-                <th className="num">#</th>
-                <th>When</th>
-                <th>Actor</th>
-                <th>Event</th>
-                <th>Subject</th>
-                <th>Policy</th>
-                <th>Hash</th>
-              </tr>
-            </thead>
-            <tbody>
-              {entries.map((entry) => {
-                const subject = (
-                  <>
-                    {entry.subject.type} <SubjectId id={entry.subject.id} />
-                  </>
-                );
-                return (
-                  <tr key={entry.seq}>
-                    <td className="num muted">{entry.seq}</td>
-                    <td className="muted nowrap">
-                      <Time iso={entry.occurredAt} />
-                    </td>
-                    <td>
-                      <ActorName actor={entry.actor} />
-                    </td>
-                    <td>
-                      <code>{entry.eventType}</code>
-                    </td>
-                    <td>{entry.caseId ? <a href={`#/cases/${entry.caseId}`}>{subject}</a> : subject}</td>
-                    <td className="muted">{entry.policyVersion ? <code>{entry.policyVersion}</code> : '—'}</td>
-                    <td>
-                      <Hash value={entry.hash} />
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+        <div className="stack">
+          <div className="table-wrap">
+            <table className="table audit-table">
+              <thead>
+                <tr>
+                  <th className="num">#</th>
+                  <th>When</th>
+                  <th>Actor</th>
+                  <th>Event</th>
+                  <th>Subject</th>
+                  <th>Policy</th>
+                  <th>Hash</th>
+                </tr>
+              </thead>
+              <tbody>
+                {entries.map((entry) => {
+                  const subject = (
+                    <>
+                      {entry.subject.type} <SubjectId id={entry.subject.id} />
+                    </>
+                  );
+                  return (
+                    <tr key={entry.seq}>
+                      <td className="num muted">{entry.seq}</td>
+                      <td className="muted nowrap">
+                        <Time iso={entry.occurredAt} />
+                      </td>
+                      <td>
+                        <ActorName actor={entry.actor} />
+                      </td>
+                      <td>
+                        <code>{entry.eventType}</code>
+                      </td>
+                      <td>{entry.caseId ? <a href={`#/cases/${entry.caseId}`}>{subject}</a> : subject}</td>
+                      <td className="muted">{entry.policyVersion ? <code>{entry.policyVersion}</code> : '—'}</td>
+                      <td>
+                        <Hash value={entry.hash} />
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+
+          {hasMore && (
+            <div className="row" style={{ justifyContent: 'center' }}>
+              <button type="button" className="button" disabled={loadingMore} onClick={loadOlder}>
+                {loadingMore ? 'Loading older entries…' : 'Load older entries'}
+              </button>
+            </div>
+          )}
         </div>
       )}
     </>

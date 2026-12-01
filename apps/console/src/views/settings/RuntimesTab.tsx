@@ -138,7 +138,7 @@ function RuntimeCard({
               type="password"
               value={apiKey}
               onChange={(e) => setApiKey(e.target.value)}
-              placeholder={secretsEnabled ? 'Paste API key…' : 'Set TRIMTAB_SECRETS_KEY on server'}
+              placeholder={secretsEnabled ? 'Paste API key…' : 'Set TRIMTAB_SECRET_KEY on server'}
               disabled={busy || !secretsEnabled}
               autoComplete="new-password"
               style={{ flex: 1, minWidth: 0 }}
@@ -220,7 +220,7 @@ export function RuntimesTab({
 
       {!config.system.secretsEnabled && (
         <div className="callout warn">
-          <strong>Encrypted secret storage is disabled.</strong> Set <code>TRIMTAB_SECRETS_KEY</code> in the server environment to save API keys from the console.
+          <strong>Encrypted secret storage is disabled.</strong> Set <code>TRIMTAB_SECRET_KEY</code> in the server environment to save API keys from the console.
         </div>
       )}
 

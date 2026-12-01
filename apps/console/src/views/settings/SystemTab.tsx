@@ -117,7 +117,7 @@ export function SystemTab({
           </div>
           <div>
             <dt>Encrypted secret storage</dt>
-            <dd>{config.system.secretsEnabled ? 'Enabled (AES-256-GCM)' : 'Disabled — set TRIMTAB_SECRETS_KEY on the host'}</dd>
+            <dd>{config.system.secretsEnabled ? 'Enabled (AES-256-GCM)' : 'Disabled — set TRIMTAB_SECRET_KEY on the host'}</dd>
           </div>
           <div>
             <dt>Public URL</dt>
@@ -165,7 +165,7 @@ export function SystemTab({
 
           {!config.system.secretsEnabled && (
             <div className="callout warn">
-              Set <code>TRIMTAB_SECRETS_KEY</code> in the server environment to store encrypted file variables.
+              Set <code>TRIMTAB_SECRET_KEY</code> in the server environment to store encrypted file variables.
             </div>
           )}
 

@@ -28,8 +28,7 @@ export class PageErrorBoundary extends Component<Props, State> {
       <div className="error-note" role="alert">
         <p>This page could not be shown: {error.message}</p>
         <p className="small">
-          The other pages still work, and the browser console has the details. If the console was updated while the API kept running, restart the
-          API and apply migrations (<code>npm run db:migrate</code>).
+          Other pages remain available, and the browser console contains full details. Try refreshing the page or checking that the server is up to date.
         </p>
       </div>
     );

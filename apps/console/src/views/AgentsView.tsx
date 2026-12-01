@@ -385,8 +385,8 @@ export function AgentsView() {
 
       {agents.length > 0 && (
         <div className="toolbar" style={{ marginBottom: 16 }}>
-          <div className="search-wrap" style={{ flex: '1 1 240px', maxWidth: 360 }}>
-            <SearchIcon size={15} className="search-icon" />
+          <div className="search-box" style={{ flex: '1 1 240px', maxWidth: 360 }}>
+            <SearchIcon size={15} />
             <input
               type="search"
               className="search-input"

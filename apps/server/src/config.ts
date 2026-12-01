@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parsePipeline, unknownRoles, type Pipeline } from '@trimtab/pipeline';
 import { AGENT_RUNTIMES, DEFAULT_TENANT_ID, isAgentRuntime, RUNTIME_API_KEYS, type AgentRuntime } from '@trimtab/core';
@@ -227,7 +228,7 @@ export function loadInstallationConfig(env: NodeJS.ProcessEnv = process.env): In
     databaseUrl: env.DATABASE_URL ?? 'postgres://trimtab:trimtab@localhost:5432/trimtab',
     host: env.HOST ?? '127.0.0.1',
     port,
-    consoleDir: env.TRIMTAB_CONSOLE_DIR ?? `${REPO_ROOT}apps/console/dist`,
+    consoleDir: env.TRIMTAB_CONSOLE_DIR ? resolve(env.TRIMTAB_CONSOLE_DIR) : `${REPO_ROOT}apps/console/dist`,
     secureCookies: boolFlag('TRIMTAB_SECURE_COOKIES', env.TRIMTAB_SECURE_COOKIES, false),
     sessionHours: positiveNumber('TRIMTAB_SESSION_HOURS', env.TRIMTAB_SESSION_HOURS, 12),
     anchorFile: env.TRIMTAB_ANCHOR_FILE ?? `${REPO_ROOT}data/audit-anchors.jsonl`,

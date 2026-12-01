@@ -131,7 +131,7 @@ For an installation people rely on (a service, HTTPS, backups, updates), follow 
 
 | Command | Purpose |
 |---|---|
-| `npm run build` then `npm start` | Run Trimtab: one process serves the API and the console at http://127.0.0.1:4100, migrates the database on start, and restarts when an admin presses **Restart now** on the Setup page |
+| `npm run build` then `npm start` | Run Trimtab: one process serves the API and the console at http://127.0.0.1:4100, migrates the database on start, live-reloads tenant settings, and restarts on demand under **Settings → System** |
 | `npm run dev` | For working on Trimtab: API server and console with hot reload, the console on http://127.0.0.1:5173. Not next to an installed service, which already has port 4100 |
 | `npm run check` | Lint, typecheck and all tests (the tests need Postgres running; they use `DATABASE_URL_TEST` from `.env`, a database whose name ends in `_test`) |
 | `npm run trimtab -- --help` | The command line for agents, people, kill switches, policy, audit log and tenants ([all commands](docs/reference.md#command-line)) |
