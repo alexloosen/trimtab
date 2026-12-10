@@ -150,6 +150,11 @@ function RunCard({ run, mayDecide, defaultCollapsed = false }: { run: AgentRun; 
             <WorksWith runtime={run.runtime} model={run.model} />
           </span>
         )}
+        {run.sandboxMode === 'container' && (
+          <span className="badge" title="Executed inside an isolated Docker container sandbox">
+            container sandbox
+          </span>
+        )}
         {run.trigger && (
           <span className="muted small">
             rule <code>{run.trigger.rule}</code>

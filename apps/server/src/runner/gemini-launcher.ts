@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { failedLaunch, type AgentLauncher, type LaunchResult, type LaunchSpec } from './agent-launcher.ts';
 import { agentEnvironment, numberOrNull, promptWithRole, RUN_TOKEN_VARIABLE, runAgentProcess } from './agent-process.ts';
 import type { LauncherSettings } from './claude-code-launcher.ts';
+import { rewriteMcpUrlForContainer, runInContainerSandbox } from './container-sandbox.ts';
 
 /** Vertex AI, which Gemini CLI may run through. Its API key comes from Trimtab (ADR 0032). */
 const GEMINI_VARIABLES = [
@@ -137,23 +138,35 @@ export class GeminiLauncher implements AgentLauncher {
     // Outside the working directory: a worktree must not pick up, or commit, the run's settings.
     const home = await mkdtemp(join(tmpdir(), `trimtab-gemini-${spec.runId}-`));
     try {
+      const effectiveSpec = spec.sandbox
+        ? { ...spec, mcpUrl: rewriteMcpUrlForContainer(spec.mcpUrl, spec.sandbox.mcpHostAlias) }
+        : spec;
+      const containerHome = '/tmp/trimtab-gemini-home';
       await mkdir(join(home, '.gemini'));
-      await writeFile(join(home, '.gemini', 'settings.json'), JSON.stringify(geminiSettings(spec, this.access), null, 2), 'utf8');
-      const outcome = await runAgentProcess({
+      await writeFile(join(home, '.gemini', 'settings.json'), JSON.stringify(geminiSettings(effectiveSpec, this.access), null, 2), 'utf8');
+      const processRun = {
         command: this.#settings.command,
-        args: [...this.#settings.commandArgs, ...geminiArguments(spec)],
+        args: [...this.#settings.commandArgs, ...geminiArguments(effectiveSpec)],
         cwd: spec.workDir,
         env: agentEnvironment(
-          spec,
+          effectiveSpec,
           this.#allowHostAuth ? GEMINI_VARIABLES : [],
           this.#env,
-          { [HOME_VARIABLE]: home, ...(this.#settings.apiKey ? { GEMINI_API_KEY: this.#settings.apiKey } : {}) },
+          { [HOME_VARIABLE]: spec.sandbox ? containerHome : home, ...(this.#settings.apiKey ? { GEMINI_API_KEY: this.#settings.apiKey } : {}) },
         ),
         // The prompt comes on stdin; --prompt only adds that it should begin (see geminiArguments).
-        input: promptWithRole(spec),
+        input: promptWithRole(effectiveSpec),
         signal: spec.signal,
         onOutput: spec.onOutput,
-      });
+      };
+      const writable = spec.role.workspace && (spec.role.tools.length === 0 || spec.role.tools.includes('Edit') || spec.role.tools.includes('Write'));
+      const outcome = spec.sandbox
+        ? await runInContainerSandbox(processRun, spec.sandbox, {
+            runId: spec.runId,
+            writable,
+            extraMounts: [{ hostPath: home, containerPath: containerHome, readOnly: false }],
+          })
+        : await runAgentProcess(processRun);
       if (!outcome.started) return failedLaunch(outcome.error);
       const parsed = parseGeminiOutput(outcome.stdout);
       const ok = outcome.code === 0 && parsed.error === null && parsed.result !== null;

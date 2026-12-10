@@ -80,5 +80,5 @@ Each tenant's data lives in a Postgres schema of its own; services get that tena
 ## Open design decisions
 
 1. **Policy language:** custom YAML (simple, readable for non-developers) or OPA/Rego or Cedar (powerful, standard). Proposal: custom YAML mapped onto a small evaluator; switching later remains possible.
-2. **Agent isolation:** git worktrees (simple, works on Windows) or containers (stronger isolation). Decided for now: worktrees, with Claude Code's restricted mode and a minimal environment (ADR 0010); containers before the first production deployment, and before agents may run a repository's tests.
+2. **Agent isolation:** decided in [ADR 0036](decisions/0036-containerized-agent-sandbox.md). Git worktrees remain the lightweight default on hosts without Docker; setting `TRIMTAB_SANDBOX_ENABLED=on` or `sandbox: container` on a role runs the agent inside an ephemeral, capability-dropped, read-only-root Docker container mounting only the case's worktree with CPU/memory/PID bounds and MCP-only gateway bridging.
 3. **Console audience:** a single operator first, or several roles right away (operator, approver, auditor). Proposal: put the role model into the data model, but build the UI for one person first.

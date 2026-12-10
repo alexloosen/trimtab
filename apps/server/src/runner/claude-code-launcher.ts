@@ -1,6 +1,7 @@
 import type { RuntimeAccess } from '@trimtab/core';
 import { failedLaunch, type AgentLauncher, type LaunchResult, type LaunchSpec } from './agent-launcher.ts';
 import { agentEnvironment, jsonLines, numberOrNull, RUN_TOKEN_VARIABLE, runAgentProcess } from './agent-process.ts';
+import { rewriteMcpUrlForContainer, runInContainerSandbox } from './container-sandbox.ts';
 
 /** How Trimtab starts an agent program: the same settings for every runtime (ADR 0028). */
 export interface LauncherSettings {
@@ -87,12 +88,15 @@ export class ClaudeCodeLauncher implements AgentLauncher {
   }
 
   async launch(spec: LaunchSpec): Promise<LaunchResult> {
-    const outcome = await runAgentProcess({
+    const effectiveSpec = spec.sandbox
+      ? { ...spec, mcpUrl: rewriteMcpUrlForContainer(spec.mcpUrl, spec.sandbox.mcpHostAlias) }
+      : spec;
+    const processRun = {
       command: this.#settings.command,
-      args: [...this.#settings.commandArgs, ...claudeArguments(spec, this.#settings)],
+      args: [...this.#settings.commandArgs, ...claudeArguments(effectiveSpec, this.#settings)],
       cwd: spec.workDir,
       env: agentEnvironment(
-        spec,
+        effectiveSpec,
         this.#allowHostAuth ? CLAUDE_VARIABLES : [],
         this.#env,
         this.#settings.apiKey ? { ANTHROPIC_API_KEY: this.#settings.apiKey } : {},
@@ -100,7 +104,11 @@ export class ClaudeCodeLauncher implements AgentLauncher {
       input: spec.prompt,
       signal: spec.signal,
       onOutput: spec.onOutput,
-    });
+    };
+    const writable = spec.role.workspace && (spec.role.tools.length === 0 || spec.role.tools.includes('Edit') || spec.role.tools.includes('Write'));
+    const outcome = spec.sandbox
+      ? await runInContainerSandbox(processRun, spec.sandbox, { runId: spec.runId, writable })
+      : await runAgentProcess(processRun);
     if (!outcome.started) return failedLaunch(outcome.error);
     // `claude --print --output-format json` ends with one result object.
     const parsed = jsonLines(outcome.stdout).at(-1);

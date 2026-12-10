@@ -109,9 +109,9 @@ function areasOf(
       'Agent runs',
       runner !== null,
       runner
-        ? `${runtimes.join('; ')}. ${runner.concurrency} at a time, at most ${runner.timeoutMinutes} min${runner.maxBudgetUsd === null ? '' : ` and ${runner.maxBudgetUsd} USD`} each`
+        ? `${runtimes.join('; ')}. ${runner.concurrency} at a time, at most ${runner.timeoutMinutes} min${runner.maxBudgetUsd === null ? '' : ` and ${runner.maxBudgetUsd} USD`} each${runner.sandbox.enabled ? `; container sandbox on (${runner.sandbox.image})` : ''}`
         : 'Trimtab starts no agents; agents connect with their own tokens',
-      ['TRIMTAB_RUNNER', 'TRIMTAB_RUN_CONCURRENCY', 'TRIMTAB_RUN_TIMEOUT_MINUTES', 'TRIMTAB_RUN_MAX_USD', 'TRIMTAB_ROLES_DIR'],
+      ['TRIMTAB_RUNNER', 'TRIMTAB_RUN_CONCURRENCY', 'TRIMTAB_RUN_TIMEOUT_MINUTES', 'TRIMTAB_RUN_MAX_USD', 'TRIMTAB_ROLES_DIR', 'TRIMTAB_SANDBOX_ENABLED', 'TRIMTAB_SANDBOX_IMAGE'],
     ),
     area('Pipeline', built.pipeline !== null && runner !== null, pipelineDetail, ['TRIMTAB_PIPELINE', 'TRIMTAB_PIPELINE_FILE']),
   ];
@@ -183,6 +183,7 @@ export async function setUpTenant(
       mcpUrl: config.runnerMcpUrl,
       timeoutMinutes: runner?.timeoutMinutes ?? 30,
       concurrency: runner?.concurrency ?? 1,
+      sandbox: runner?.sandbox ?? null,
     },
     pipeline,
     mail: config.imap ? { imap: config.imap, pollMs: config.mailPollSeconds * 1000, opensCases: config.mailOpensCases } : undefined,

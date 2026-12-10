@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
-import { AGENT_RUNTIMES, isActorId, isAgentRuntime, ValidationError, type AgentRuntime } from '@trimtab/core';
+import { AGENT_RUNTIMES, isActorId, isAgentRuntime, isSandboxMode, ValidationError, type AgentRuntime, type SandboxMode } from '@trimtab/core';
 import { parse } from 'yaml';
 
 /**
@@ -23,6 +23,10 @@ export interface RoleDefinition {
   allow: string[];
   /** Whether the role works in its own worktree of a repository (roles that write code). */
   workspace: boolean;
+  /** Optional per-role sandbox override (`host` or `container`, ADR 0036); null inherits tenant setting. */
+  sandbox?: SandboxMode | null;
+  /** Optional container image override when running inside a Docker sandbox. */
+  sandboxImage?: string | null;
   /** What it runs on unless an admin assigned it another (ADR 0028); Claude Code if absent. */
   runtime: AgentRuntime;
   /** A model name or alias for that runtime; the runtime's default if absent. */
@@ -30,7 +34,7 @@ export interface RoleDefinition {
 }
 
 const FRONT_MATTER = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/;
-const KNOWN_KEYS = new Set(['description', 'tools', 'allow', 'workspace', 'runtime', 'model']);
+const KNOWN_KEYS = new Set(['description', 'tools', 'allow', 'workspace', 'runtime', 'model', 'sandbox', 'sandboxImage']);
 
 function stringList(value: unknown, key: string, id: string): string[] {
   if (value === undefined) return [];
@@ -57,6 +61,12 @@ export function parseRole(id: string, text: string): RoleDefinition {
   if (fields.runtime !== undefined && (typeof fields.runtime !== 'string' || !isAgentRuntime(fields.runtime))) {
     throw new ValidationError(`Role ${id}: runtime must be one of ${AGENT_RUNTIMES.join(', ')}`);
   }
+  if (fields.sandbox !== undefined && (typeof fields.sandbox !== 'string' || !isSandboxMode(fields.sandbox))) {
+    throw new ValidationError(`Role ${id}: sandbox must be "host" or "container"`);
+  }
+  if (fields.sandboxImage !== undefined && (typeof fields.sandboxImage !== 'string' || fields.sandboxImage.trim() === '')) {
+    throw new ValidationError(`Role ${id}: sandboxImage must be a non-empty image name`);
+  }
   const instructions = (match[2] ?? '').trim();
   if (instructions === '') throw new ValidationError(`Role ${id}: instructions are missing after the front matter`);
   return {
@@ -66,6 +76,8 @@ export function parseRole(id: string, text: string): RoleDefinition {
     tools: stringList(fields.tools, 'tools', id),
     allow: stringList(fields.allow, 'allow', id),
     workspace: fields.workspace === true,
+    sandbox: typeof fields.sandbox === 'string' && isSandboxMode(fields.sandbox) ? fields.sandbox : null,
+    sandboxImage: typeof fields.sandboxImage === 'string' ? fields.sandboxImage.trim() : null,
     runtime: typeof fields.runtime === 'string' && isAgentRuntime(fields.runtime) ? fields.runtime : 'claude-code',
     model: typeof fields.model === 'string' ? fields.model : null,
   };

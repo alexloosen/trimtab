@@ -23,6 +23,7 @@ import {
   type RunOutputChunk,
   type RuntimeAccess,
   type RuntimeModelCatalog,
+  type SandboxMode,
 } from '@trimtab/core';
 import {
   assignAgent,
@@ -44,6 +45,7 @@ import {
 } from '@trimtab/db';
 import type { CostBudget, CostPeriod } from '@trimtab/policy';
 import type { AgentLauncher, LaunchResult } from '../runner/agent-launcher.ts';
+import { DEFAULT_CONTAINER_SANDBOX, type ContainerSandboxSettings } from '../runner/container-sandbox.ts';
 import { ModelCatalogCache, type RuntimeModelSource } from '../runner/model-catalog.ts';
 import type { RoleDefinition } from '../runner/roles.ts';
 import { RUN_TOKEN_PREFIX } from './agent-service.ts';
@@ -66,6 +68,8 @@ export interface RunnerOptions {
   timeoutMinutes: number;
   /** How many runs may be in progress at once; further ones wait in the queue. */
   concurrency: number;
+  /** Optional Docker container sandbox defaults (ADR 0036). */
+  sandbox?: ({ enabled: boolean } & ContainerSandboxSettings) | null;
   onError: (error: unknown) => void;
 }
 
@@ -175,6 +179,12 @@ function promptFor(caseOfRun: Case, run: AgentRun, role: RoleDefinition, baseBra
           'Inspect the repository files there; do not modify files or push code.',
       );
     }
+  }
+  if (run.sandboxMode === 'container') {
+    lines.push(
+      'You are running inside an isolated container sandbox with no external internet access (only Trimtab MCP). ' +
+        'You may run local build, lint, typecheck, and test commands against the workspace and report results to Trimtab.',
+    );
   }
   lines.push(
     'Nothing leaves this machine except through the Trimtab tools. When a tool says an action waits for approval, do not repeat it.',
@@ -439,11 +449,13 @@ export class AgentRunService {
     }
     await this.#assertCostCounts(role.id, launcher, assignment);
     await this.#assertAllowance(role.id);
+    const sandboxMode = this.#sandboxModeFor(role);
     const run = await createRun(this.#pool, {
       caseId: caseOfRun.id,
       agentId: role.id,
       runtime: assignment.runtime,
       model: assignment.model,
+      sandboxMode,
       task,
       workspace: role.workspace ? this.#workspaceFor(role, caseOfRun, command.repo) : null,
       startedBy: command.by,
@@ -546,6 +558,25 @@ export class AgentRunService {
     while (this.#inFlight.size > 0) await Promise.allSettled([...this.#inFlight]);
   }
 
+  #sandboxModeFor(role: RoleDefinition): SandboxMode {
+    if (role.sandbox) return role.sandbox;
+    return this.#options.sandbox?.enabled && role.workspace ? 'container' : 'host';
+  }
+
+  #sandboxSettingsFor(run: AgentRun, role: RoleDefinition): ContainerSandboxSettings | null {
+    if ((run.sandboxMode ?? 'host') !== 'container') return null;
+    const base = this.#options.sandbox ?? { enabled: true, ...DEFAULT_CONTAINER_SANDBOX };
+    return {
+      dockerCommand: base.dockerCommand,
+      image: role.sandboxImage || base.image,
+      cpus: base.cpus,
+      memory: base.memory,
+      pidsLimit: base.pidsLimit,
+      network: base.network,
+      mcpHostAlias: base.mcpHostAlias,
+    };
+  }
+
   #workspaceFor(role: RoleDefinition, caseOfRun: Case, requested: string | undefined): { repo: string; branch: string } | null {
     const optional = !roleWritesCode(role) && !role.tools.includes('Bash');
     if (!this.#options.workspace) {
@@ -607,7 +638,12 @@ export class AgentRunService {
       if (controller.signal.aborted) throw new Error('Stopped before the agent started');
       // Checked again at launch: the agent's other runs may have spent the budget while this one waited.
       const maxBudgetUsd = await this.#assertAllowance(run.agentId);
-      this.#pushOutput(run.id, 'status', `Starting ${run.agentId} on ${RUNTIME_NAMES[runtime]}${run.model ? ` (${run.model})` : ''}…\n`);
+      const sandbox = this.#sandboxSettingsFor(run, role);
+      this.#pushOutput(
+        run.id,
+        'status',
+        `Starting ${run.agentId} on ${RUNTIME_NAMES[runtime]}${run.model ? ` (${run.model})` : ''}${sandbox ? ` in container (${sandbox.image})` : ''}…\n`,
+      );
       launched = await launcher.launch({
         runId: run.id,
         role,
@@ -620,6 +656,7 @@ export class AgentRunService {
         signal: controller.signal,
         maxBudgetUsd,
         onOutput: (stream, chunk) => this.#pushOutput(run.id, stream, chunk),
+        sandbox,
       });
     } catch (error) {
       failure = error instanceof Error ? error.message : String(error);

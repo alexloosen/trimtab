@@ -68,6 +68,12 @@ export const SETTINGS: readonly SettingDescriptor[] = [
   { key: 'TRIMTAB_RUN_CONCURRENCY', area: 'Agent runs', label: 'Runs at a time', kind: number },
   { key: 'TRIMTAB_RUN_TIMEOUT_MINUTES', area: 'Agent runs', label: 'Time limit per run (minutes)', kind: number },
   { key: 'TRIMTAB_RUN_MAX_USD', area: 'Agent runs', label: 'Cost limit per run (USD)', kind: text, help: 'A number, or none' },
+  { key: 'TRIMTAB_SANDBOX_ENABLED', area: 'Agent runs', label: 'Container sandbox (default for workspace roles)', kind: onOff, help: 'on: run workspace roles inside an isolated Docker container' },
+  { key: 'TRIMTAB_SANDBOX_IMAGE', area: 'Agent runs', label: 'Sandbox container image', kind: text, help: 'Docker image with agent CLI and toolchain (e.g. trimtab-agent-sandbox:latest)' },
+  { key: 'TRIMTAB_SANDBOX_CPUS', area: 'Agent runs', label: 'Sandbox CPU limit', kind: number },
+  { key: 'TRIMTAB_SANDBOX_MEMORY', area: 'Agent runs', label: 'Sandbox memory limit', kind: text, help: 'e.g. 2g or 512m' },
+  { key: 'TRIMTAB_SANDBOX_PIDS', area: 'Agent runs', label: 'Sandbox process limit', kind: number },
+  { key: 'TRIMTAB_SANDBOX_NETWORK', area: 'Agent runs', label: 'Sandbox Docker network', kind: text, help: 'Optional internal Docker network or "none"' },
 
   { key: 'TRIMTAB_PIPELINE', area: 'Pipeline', label: 'Pipeline', kind: onOff, help: 'Needs agent runs' },
 ];

@@ -1,4 +1,5 @@
 import type { AgentRuntime, RuntimeAccess } from '@trimtab/core';
+import type { ContainerSandboxSettings } from './container-sandbox.ts';
 import type { RoleDefinition } from './roles.ts';
 
 /** Everything a launcher needs to run an agent once (ADR 0010). */
@@ -23,6 +24,8 @@ export interface LaunchSpec {
   maxBudgetUsd: number | null;
   /** Optional live stream callback invoked as the agent writes stdout/stderr. */
   onOutput?: (stream: 'stdout' | 'stderr', chunk: string) => void;
+  /** When set, the launcher runs the agent CLI inside an isolated Docker container (ADR 0036). */
+  sandbox?: ContainerSandboxSettings | null;
 }
 
 /** How a run ended, as far as the agent process can tell. */

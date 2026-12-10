@@ -63,6 +63,17 @@ export interface Config extends InstallationConfig {
     maxBudgetUsd: number | null;
     timeoutMinutes: number;
     concurrency: number;
+    /** Optional Docker container sandbox defaults (ADR 0036). */
+    sandbox: {
+      enabled: boolean;
+      dockerCommand: string;
+      image: string;
+      cpus: number;
+      memory: string;
+      pidsLimit: number;
+      network: string | null;
+      mcpHostAlias: string;
+    };
   } | null;
   /** The pipeline that starts runs when things happen on cases; null if TRIMTAB_PIPELINE=off. Needs the runner. */
   pipelineFile: string | null;
@@ -147,11 +158,25 @@ function runnerFrom(env: NodeJS.ProcessEnv): Config['runner'] {
       apiKey: apiKeyOf(name, env),
     };
   }
+  const memory = (env.TRIMTAB_SANDBOX_MEMORY ?? '2g').trim();
+  if (!/^\d+[kmgKMG]?$/.test(memory)) {
+    throw new Error(`TRIMTAB_SANDBOX_MEMORY must be a Docker memory limit (e.g. "2g", "512m"), got "${memory}"`);
+  }
   return {
     runtimes,
     maxBudgetUsd: env.TRIMTAB_RUN_MAX_USD === 'none' ? null : positiveNumber('TRIMTAB_RUN_MAX_USD', env.TRIMTAB_RUN_MAX_USD, 5),
     timeoutMinutes: positiveNumber('TRIMTAB_RUN_TIMEOUT_MINUTES', env.TRIMTAB_RUN_TIMEOUT_MINUTES, 30),
     concurrency: Math.floor(positiveNumber('TRIMTAB_RUN_CONCURRENCY', env.TRIMTAB_RUN_CONCURRENCY, 2)),
+    sandbox: {
+      enabled: onOff('TRIMTAB_SANDBOX_ENABLED', env.TRIMTAB_SANDBOX_ENABLED, 'off'),
+      dockerCommand: (env.TRIMTAB_SANDBOX_DOCKER ?? 'docker').trim() || 'docker',
+      image: (env.TRIMTAB_SANDBOX_IMAGE ?? 'node:24-bookworm-slim').trim() || 'node:24-bookworm-slim',
+      cpus: positiveNumber('TRIMTAB_SANDBOX_CPUS', env.TRIMTAB_SANDBOX_CPUS, 2),
+      memory,
+      pidsLimit: Math.floor(positiveNumber('TRIMTAB_SANDBOX_PIDS', env.TRIMTAB_SANDBOX_PIDS, 256)),
+      network: env.TRIMTAB_SANDBOX_NETWORK?.trim() || null,
+      mcpHostAlias: (env.TRIMTAB_SANDBOX_MCP_HOST ?? 'host.docker.internal').trim() || 'host.docker.internal',
+    },
   };
 }
 

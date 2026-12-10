@@ -11,6 +11,7 @@ import {
   type AgentRuntime,
   type FinishedRunStatus,
   type RunStatus,
+  type SandboxMode,
 } from '@trimtab/core';
 import { appendAudit } from './audit-store.ts';
 import { withTransaction, type Pool, type PoolClient } from './pool.ts';
@@ -25,6 +26,7 @@ interface RunRow {
   started_by_id: string;
   workspace_repo: string | null;
   workspace_branch: string | null;
+  sandbox_mode: SandboxMode;
   pipeline_version: string | null;
   trigger_rule: string | null;
   session_id: string | null;
@@ -53,6 +55,7 @@ function toRun(row: RunRow): AgentRun {
     status: row.status,
     startedBy: { type: row.started_by_type, id: row.started_by_id },
     workspace: row.workspace_repo && row.workspace_branch ? { repo: row.workspace_repo, branch: row.workspace_branch } : null,
+    sandboxMode: row.sandbox_mode ?? 'host',
     trigger: row.pipeline_version && row.trigger_rule ? { pipelineVersion: row.pipeline_version, rule: row.trigger_rule } : null,
     sessionId: row.session_id,
     result: row.result,
@@ -80,6 +83,7 @@ export interface CreateRunInput {
   /** What it runs on (ADR 0028). */
   runtime: AgentRuntime;
   model: string | null;
+  sandboxMode?: SandboxMode;
   /** Set when a pipeline rule starts the run. */
   trigger?: { pipelineVersion: string; rule: string } | null;
 }
@@ -100,8 +104,8 @@ export async function createRun(pool: Pool, input: CreateRunInput): Promise<Agen
     try {
       const inserted = await client.query<RunRow>(
         `INSERT INTO agent_runs (id, case_id, agent_id, task, started_by_type, started_by_id, workspace_repo, workspace_branch,
-                                 pipeline_version, trigger_rule, runtime, model)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+                                 pipeline_version, trigger_rule, runtime, model, sandbox_mode)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
          RETURNING *`,
         [
           randomUUID(),
@@ -116,6 +120,7 @@ export async function createRun(pool: Pool, input: CreateRunInput): Promise<Agen
           input.trigger?.rule ?? null,
           input.runtime,
           input.model,
+          input.sandboxMode ?? 'host',
         ],
       );
       row = inserted.rows[0];
@@ -139,6 +144,7 @@ export async function createRun(pool: Pool, input: CreateRunInput): Promise<Agen
         trigger: run.trigger,
         runtime: run.runtime,
         model: run.model,
+        sandboxMode: run.sandboxMode ?? 'host',
       },
     });
     return run;

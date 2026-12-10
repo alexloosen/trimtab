@@ -5,6 +5,7 @@ import type { RuntimeAccess } from '@trimtab/core';
 import { failedLaunch, type AgentLauncher, type LaunchResult, type LaunchSpec } from './agent-launcher.ts';
 import { agentEnvironment, jsonLines, numberOrNull, promptWithRole, RUN_TOKEN_VARIABLE, runAgentProcess } from './agent-process.ts';
 import type { LauncherSettings } from './claude-code-launcher.ts';
+import { rewriteMcpUrlForContainer, runInContainerSandbox } from './container-sandbox.ts';
 
 /** Where Codex keeps its login (ADR 0028). Its API key comes from Trimtab (ADR 0032). */
 const CODEX_VARIABLES = ['OPENAI_BASE_URL', 'CODEX_HOME'];
@@ -101,21 +102,28 @@ export class CodexLauncher implements AgentLauncher {
   }
 
   async launch(spec: LaunchSpec): Promise<LaunchResult> {
-    const outcome = await runAgentProcess({
+    const effectiveSpec = spec.sandbox
+      ? { ...spec, workDir: '/workspace', mcpUrl: rewriteMcpUrlForContainer(spec.mcpUrl, spec.sandbox.mcpHostAlias) }
+      : spec;
+    const processRun = {
       command: this.#settings.command,
-      args: [...this.#settings.commandArgs, ...codexArguments(spec)],
+      args: [...this.#settings.commandArgs, ...codexArguments(effectiveSpec)],
       cwd: spec.workDir,
       // codex exec reads CODEX_API_KEY; OPENAI_API_KEY for what it calls besides.
       env: agentEnvironment(
-        spec,
+        effectiveSpec,
         this.#allowHostAuth ? CODEX_VARIABLES : [],
         this.#env,
         this.#settings.apiKey ? { CODEX_API_KEY: this.#settings.apiKey, OPENAI_API_KEY: this.#settings.apiKey } : {},
       ),
-      input: promptWithRole(spec),
+      input: promptWithRole(effectiveSpec),
       signal: spec.signal,
       onOutput: spec.onOutput,
-    });
+    };
+    const writable = spec.role.workspace && (spec.role.tools.length === 0 || spec.role.tools.includes('Edit') || spec.role.tools.includes('Write'));
+    const outcome = spec.sandbox
+      ? await runInContainerSandbox(processRun, spec.sandbox, { runId: spec.runId, writable })
+      : await runAgentProcess(processRun);
     if (!outcome.started) return failedLaunch(outcome.error);
     const { failed, ...parsed } = parseCodexEvents(outcome.stdout);
     const ok = outcome.code === 0 && failed === null && parsed.result !== null;

@@ -380,9 +380,10 @@ Work packages, in this order (each ends with green CI and updated docs):
 
 Work packages, in this order (each ends with green CI and updated docs):
 
-1. **Containerized agent sandbox.**
+1. ✅ **Containerized agent sandbox.**
    - Optional Docker-based isolation in the agent runner (configurable per role): mounts only the case's git worktree, blocks external network access except the Trimtab MCP gateway, strips host secrets, and enforces CPU/memory/timeout bounds.
    - Enables safe command execution (`npm test`, `npm run check`, builds) inside `implementer` and `reviewer` roles (closing open design decision #2 in [architecture.md](architecture.md)).
+   - As built ([ADR 0036](decisions/0036-containerized-agent-sandbox.md)): `apps/server/src/runner/container-sandbox.ts` wraps Claude Code, Codex CLI, and Gemini CLI in ephemeral, non-privileged Docker containers (`--rm --init --cap-drop=ALL --security-opt=no-new-privileges:true --read-only --tmpfs /tmp`), mounting only the case worktree (`:rw` or `:ro` plus its worktree git metadata) with CPU/memory/PID limits, secret-free `-e NAME` forwarding, loopback-to-`host.docker.internal` MCP URL rewriting, and `docker rm -f` cleanup on abort/timeout. Configurable per role (`sandbox: container | host`, `sandboxImage`) or tenant (`TRIMTAB_SANDBOX_*`, with `TRIMTAB_SANDBOX_DOCKER` installation-only); migration 027 records `sandbox_mode` on `agent_runs` and in `agent.run_requested`; reference `docker/agent-sandbox.Dockerfile` added.
 2. **Verification artifacts & visual preview evidence.**
    - Store structured verification artifacts per run/case (test pass/fail summaries, lint/typecheck output, diff stats, optional UI screenshots or preview URLs) and display them directly in the Decision Workspace and on `pr.merge` cards.
 3. **Evidence- & path-aware policy rules.**

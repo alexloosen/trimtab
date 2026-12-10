@@ -409,6 +409,13 @@ export function isRunActive(status: RunStatus): boolean {
 export const AGENT_RUNTIMES = ['claude-code', 'codex', 'gemini'] as const;
 export type AgentRuntime = (typeof AGENT_RUNTIMES)[number];
 
+export const SANDBOX_MODES = ['host', 'container'] as const;
+export type SandboxMode = (typeof SANDBOX_MODES)[number];
+
+export function isSandboxMode(value: string): value is SandboxMode {
+  return (SANDBOX_MODES as readonly string[]).includes(value);
+}
+
 /** How people call them. */
 export const RUNTIME_NAMES: Record<AgentRuntime, string> = {
   'claude-code': 'Claude Code (Anthropic)',
@@ -514,6 +521,8 @@ export interface AgentRun {
   startedBy: Actor;
   /** For roles that write code: the repository and the branch of the run's worktree. */
   workspace: { repo: string; branch: string } | null;
+  /** Whether the run executed directly on the host or inside an isolated Docker container (ADR 0036). */
+  sandboxMode?: SandboxMode;
   /** The pipeline rule that started it (ADR 0012); null if a person started it. */
   trigger: { pipelineVersion: string; rule: string } | null;
   /** Claude Code's session, to resume the conversation. */
