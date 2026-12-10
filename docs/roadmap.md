@@ -405,8 +405,9 @@ Work packages, in this order (each ends with green CI and updated docs):
 
 Work packages, in this order (each ends with green CI and updated docs):
 
-1. **Role improvement proposals from human corrections.**
+1. ✅ **Role improvement proposals from human corrections.**
    - Analyze recurring patterns across `action.amended` and `action.rejected` entries per agent role and draft concrete proposed edits to `agents/roles/<id>.md` with linked examples as evidence. Applying a role update goes through human approval and is recorded in the audit log.
+   - As built: `packages/core/src/role-improvements.ts` (`diffAmendedFields`, `extractCorrectionPatterns`, `draftRoleImprovement`), migration 030 (`role_improvement_proposals`), `packages/db/src/role-improvement-store.ts`, `RoleImprovementService`, and `GET`/`POST /api/agents/:id/improvements` + `POST /api/role-improvements/:id/approve|reject`. Recurring human amendments and rejections per action type draft a concrete `## Learned guidelines` update preserving YAML front matter and linking example cases/actions; admin approval validates the Markdown, applies `doc:role:<id>` via `SettingsService` (live-reloaded), and writes `role_improvement.proposed` / `role_improvement.approved` / `role_improvement.rejected` entries in the audit log. Console **Agent → Overview & Track Record** displays detected patterns, evidence links, line diffs, and approve/reject actions.
 2. **Interactive chat approvals (Slack & Microsoft Teams).**
    - Deliver T2 approval cards (summary, diff/mail excerpt, Approve / Reject buttons) to Slack or Teams with verified user mapping (`channel: slack | teams`). T3 actions still link into the console for four-eyes review.
 3. **Shadow Mode & policy dry-run simulator.**

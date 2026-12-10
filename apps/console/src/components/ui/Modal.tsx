@@ -96,6 +96,7 @@ function PromptDialogBody({
   placeholder,
   confirmLabel,
   danger,
+  required,
   busy,
   error,
   onSubmit,
@@ -106,6 +107,7 @@ function PromptDialogBody({
   placeholder: string;
   confirmLabel: string;
   danger: boolean;
+  required: boolean;
   busy: boolean;
   error?: string | null;
   onSubmit: (value: string) => void;
@@ -116,7 +118,7 @@ function PromptDialogBody({
   function handleSubmit(event: FormEvent) {
     event.preventDefault();
     const trimmed = value.trim();
-    if (!trimmed) return;
+    if (required && !trimmed) return;
     onSubmit(trimmed);
   }
 
@@ -125,7 +127,7 @@ function PromptDialogBody({
       <p className="muted">{description}</p>
       <label className="field">
         <span>{label}</span>
-        <input value={value} onChange={(e) => setValue(e.target.value)} placeholder={placeholder} autoFocus required disabled={busy} />
+        <input value={value} onChange={(e) => setValue(e.target.value)} placeholder={placeholder} autoFocus required={required} disabled={busy} />
       </label>
       {error && (
         <p className="error-note" role="alert">
@@ -136,7 +138,7 @@ function PromptDialogBody({
         <button type="button" className="button" onClick={onCancel} disabled={busy}>
           Cancel
         </button>
-        <button type="submit" className={danger ? 'button danger-solid' : 'button primary'} disabled={busy || !value.trim()}>
+        <button type="submit" className={danger ? 'button danger-solid' : 'button primary'} disabled={busy || (required && !value.trim())}>
           {busy ? 'Working…' : confirmLabel}
         </button>
       </div>
@@ -152,6 +154,7 @@ export function PromptDialog({
   placeholder = 'Explain why…',
   confirmLabel = 'Confirm',
   danger = false,
+  required = true,
   busy = false,
   error,
   onSubmit,
@@ -164,6 +167,7 @@ export function PromptDialog({
   placeholder?: string;
   confirmLabel?: string;
   danger?: boolean;
+  required?: boolean;
   busy?: boolean;
   error?: string | null;
   onSubmit: (value: string) => void;
@@ -178,6 +182,7 @@ export function PromptDialog({
           placeholder={placeholder}
           confirmLabel={confirmLabel}
           danger={danger}
+          required={required}
           busy={busy}
           error={error}
           onSubmit={onSubmit}

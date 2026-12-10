@@ -134,6 +134,8 @@ trustRamp:
 
 Once a streak is long enough, Trimtab proposes a policy change that adds a rule letting that agent's actions of that type through. The proposal shows the track record and only the new rule in its diff, and a person approves it like any other policy change. An amendment, rejection, failure, undo or incident ends a streak, and a rejected proposal comes back only after a new one. T3 actions never earn trust.
 
+**Role improvements.** On each agent's page (`GET /api/agents/:id/improvements`), Trimtab analyzes recurring human amendments and rejections per action type, surfaces the amended fields, human comments and linked example cases, and lets approvers draft a concrete `## Learned guidelines` diff for `agents/roles/<id>.md` (`POST /api/agents/:id/improvements`). Applying a proposal requires admin approval (`POST /api/role-improvements/:id/approve`), which validates and saves `doc:role:<id>` through live-reloaded settings and records `role_improvement.proposed` / `role_improvement.approved` / `role_improvement.rejected` in the audit log.
+
 For setup and recovery, `npm run trimtab -- policy activate --reason "…"` activates the file at once, recorded as `system:cli`. The server's log and `policy status` say when the file and the active policy differ.
 
 ## Agents

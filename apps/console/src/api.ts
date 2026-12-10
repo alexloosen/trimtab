@@ -43,6 +43,8 @@ import type {
   PullRequestWithEvents,
   Role,
   RoleConfigUpdate,
+  RoleImprovementOverview,
+  RoleImprovementProposal,
   RunOutputChunk,
   RuntimeAccess,
   RuntimeModelCatalog,
@@ -246,6 +248,13 @@ export const api = {
   pauseAgent: (id: string, reason: string) => request<Agent>('POST', `/agents/${id}/pause`, { reason }),
   resumeAgent: (id: string) => request<Agent>('POST', `/agents/${id}/resume`),
   rotateAgentToken: (id: string) => request<{ agent: Agent; token: string }>('POST', `/agents/${id}/rotate`),
+  agentImprovements: (id: string) => request<RoleImprovementOverview>('GET', `/agents/${id}/improvements`),
+  proposeRoleImprovement: (id: string, body: { minCount?: number; summary?: string; proposedMarkdown?: string } = {}) =>
+    request<RoleImprovementProposal>('POST', `/agents/${id}/improvements`, body),
+  approveRoleImprovement: (id: string, comment?: string) =>
+    request<RoleImprovementProposal>('POST', `/role-improvements/${id}/approve`, comment ? { comment } : {}),
+  rejectRoleImprovement: (id: string, comment?: string) =>
+    request<RoleImprovementProposal>('POST', `/role-improvements/${id}/reject`, comment ? { comment } : {}),
 
   policy: () => request<Policy>('GET', '/policy'),
   policyCatalog: () => request<PolicyCatalogView>('GET', '/policy/catalog'),

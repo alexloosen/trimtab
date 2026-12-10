@@ -1,4 +1,12 @@
-import type { AgentRuntime, PolicyCatalogView, PolicyVersionWithSource, RoleConfigView, TrackRecordWithRamp } from '@trimtab/core';
+import type {
+  AgentRuntime,
+  PolicyCatalogView,
+  PolicyVersionWithSource,
+  RoleConfigView,
+  RoleImprovementOverview,
+  RoleImprovementProposal,
+  TrackRecordWithRamp,
+} from '@trimtab/core';
 import { AGENT_RUNTIMES, RUNTIME_NAMES, TRIMTAB_AGENT_ID } from '@trimtab/core/domain';
 import type { AgentGrant, Capability, Policy } from '@trimtab/policy';
 import { applyPolicyDraft, parsePolicyDraft } from '@trimtab/policy/codec';
@@ -646,6 +654,7 @@ export function AgentView({ id }: { id: string }) {
 
   const agentRes = useResource(`agent:${id}:${version}`, () => api.agent(id));
   const recordsRes = useResource(`track-record:${id}:${version}`, () => api.trackRecord(id));
+  const improvementsRes = useResource(`improvements:${id}:${version}`, () => api.agentImprovements(id));
   const runnerRes = useResource(`runner:${version}`, api.runner);
   const policyRes = useResource(`policy:${version}`, api.policy);
   const configRes = useResource(`agent-config:${version}:${isAdmin}`, () => (isAdmin ? api.config() : Promise.resolve(null)));
@@ -804,6 +813,15 @@ export function AgentView({ id }: { id: string }) {
             )}
             {recordsRes.data && recordsRes.data.length > 0 && <TrackRecordTable records={recordsRes.data} />}
           </section>
+
+          <RoleImprovementsSection
+            agentId={agent.id}
+            overview={improvementsRes.data ?? null}
+            error={improvementsRes.error ?? null}
+            canPropose={mayPause}
+            isAdmin={isAdmin}
+            onChanged={bump}
+          />
         </div>
       )}
 
@@ -926,4 +944,222 @@ function RampState({ record }: { record: TrackRecordWithRamp }) {
   }
   if (after === null) return <span className="muted">not for this type</span>;
   return <span className="muted">{after - record.streak.count} more to go</span>;
+}
+
+function RoleImprovementsSection({
+  agentId,
+  overview,
+  error,
+  canPropose,
+  isAdmin,
+  onChanged,
+}: {
+  agentId: string;
+  overview: RoleImprovementOverview | null;
+  error: Error | null;
+  canPropose: boolean;
+  isAdmin: boolean;
+  onChanged: () => void;
+}) {
+  const toast = useToast();
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [deciding, setDeciding] = useState<{ proposal: RoleImprovementProposal; approve: boolean } | null>(null);
+
+  async function draftImprovement(minCount: number) {
+    setBusyId('draft');
+    setFormError(null);
+    try {
+      await api.proposeRoleImprovement(agentId, { minCount });
+      toast.success(`Drafted role improvement proposal for ${agentId}.`);
+      onChanged();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function confirmDecision(comment: string) {
+    if (!deciding) return;
+    setBusyId(deciding.proposal.id);
+    setFormError(null);
+    try {
+      if (deciding.approve) {
+        await api.approveRoleImprovement(deciding.proposal.id, comment.trim() || undefined);
+        toast.success(`Applied role improvement to ${agentId}.`);
+      } else {
+        await api.rejectRoleImprovement(deciding.proposal.id, comment.trim() || undefined);
+        toast.info(`Rejected role improvement proposal for ${agentId}.`);
+      }
+      setDeciding(null);
+      onChanged();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  const recurringCount = overview?.patterns.filter((pattern) => pattern.totalCount >= 2).length ?? 0;
+  const anyPatterns = (overview?.patterns.length ?? 0) > 0;
+
+  return (
+    <section className="section" style={{ marginTop: 4 }}>
+      <div className="row-between" style={{ gap: 12, flexWrap: 'wrap' }}>
+        <div>
+          <h2>Learning &amp; role improvements</h2>
+          <p className="muted small">
+            Recurring human amendments and rejections surface concrete diffs to improve this role&apos;s instructions. Applying an update requires
+            admin approval and is recorded in the audit log.
+          </p>
+        </div>
+        {canPropose && overview?.hasRoleDefinition && anyPatterns && (
+          <div className="row" style={{ gap: 8 }}>
+            <button
+              type="button"
+              className="button small primary"
+              disabled={busyId !== null}
+              onClick={() => void draftImprovement(recurringCount > 0 ? 2 : 1)}
+            >
+              {busyId === 'draft' ? 'Drafting…' : recurringCount > 0 ? 'Draft improvement from patterns' : 'Draft improvement'}
+            </button>
+          </div>
+        )}
+      </div>
+
+      {error && <ErrorNote error={error} />}
+      {formError && (
+        <p className="error-note" role="alert">
+          {formError}
+        </p>
+      )}
+
+      {overview && overview.patterns.length === 0 && overview.proposals.length === 0 && (
+        <Empty title="No correction patterns yet">
+          Human amendments and rejections on this agent&apos;s proposals will appear here as evidence for role improvements.
+        </Empty>
+      )}
+
+      {overview && overview.patterns.length > 0 && (
+        <div className="stack-sm">
+          {overview.patterns.map((pattern) => (
+            <div key={pattern.actionType} className="card card-pad stack-sm">
+              <div className="row-between" style={{ gap: 8, flexWrap: 'wrap' }}>
+                <div className="row" style={{ gap: 8 }}>
+                  <code>{pattern.actionType}</code>
+                  <StatusPill
+                    tone={pattern.totalCount >= 2 ? 'warning' : 'info'}
+                    label={`${pattern.totalCount} ${pattern.totalCount === 1 ? 'correction' : 'corrections'}`}
+                  />
+                  {pattern.amendedCount > 0 && <span className="muted small">{pattern.amendedCount} amended</span>}
+                  {pattern.rejectedCount > 0 && <span className="muted small">{pattern.rejectedCount} rejected</span>}
+                </div>
+                {pattern.amendedFields.length > 0 && (
+                  <div className="chips">
+                    {pattern.amendedFields.map((field) => (
+                      <code key={field} className="chip">
+                        {field}
+                      </code>
+                    ))}
+                  </div>
+                )}
+              </div>
+              <p className="small" style={{ margin: 0 }}>
+                {pattern.suggestedGuideline}
+              </p>
+              <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+                <span className="muted small">Evidence:</span>
+                {pattern.examples.slice(0, 6).map((ex) => (
+                  <a key={ex.actionId} href={`#/cases/${ex.caseId}`} className="chip" title={ex.comment ?? ex.kind}>
+                    {ex.caseNumber !== null ? `TT-${ex.caseNumber}` : ex.actionId.slice(0, 8)} ({ex.kind})
+                  </a>
+                ))}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {overview && overview.proposals.length > 0 && (
+        <div className="stack" style={{ marginTop: 12 }}>
+          <h3>Role improvement proposals</h3>
+          {overview.proposals.map((proposal) => (
+            <div key={proposal.id} className="card card-pad stack-sm">
+              <div className="row-between" style={{ gap: 12, flexWrap: 'wrap' }}>
+                <div>
+                  <div className="row" style={{ gap: 8 }}>
+                    <StatusPill
+                      tone={proposal.status === 'approved' ? 'connected' : proposal.status === 'rejected' ? 'error' : 'warning'}
+                      label={proposal.status}
+                    />
+                    <strong>{proposal.summary}</strong>
+                  </div>
+                  <p className="muted small" style={{ marginTop: 4 }}>
+                    Proposed by <ActorName actor={proposal.createdBy} /> <Time iso={proposal.createdAt} />
+                    {proposal.evidenceActionIds.length > 0 && ` · ${proposal.evidenceActionIds.length} evidence action(s)`}
+                    {proposal.decidedBy && proposal.decidedAt && (
+                      <>
+                        {' · '}
+                        {proposal.status === 'approved' ? 'Approved' : 'Rejected'} by <ActorName actor={proposal.decidedBy} />{' '}
+                        <Time iso={proposal.decidedAt} />
+                      </>
+                    )}
+                  </p>
+                  {proposal.decisionComment && <p className="small muted">Note: {proposal.decisionComment}</p>}
+                </div>
+                {isAdmin && proposal.status === 'pending' && (
+                  <div className="row" style={{ gap: 8 }}>
+                    <button
+                      type="button"
+                      className="button small primary"
+                      disabled={busyId !== null}
+                      onClick={() => setDeciding({ proposal, approve: true })}
+                    >
+                      Approve &amp; apply
+                    </button>
+                    <button
+                      type="button"
+                      className="button small"
+                      disabled={busyId !== null}
+                      onClick={() => setDeciding({ proposal, approve: false })}
+                    >
+                      Reject
+                    </button>
+                  </div>
+                )}
+              </div>
+              <PolicyDiff
+                before={proposal.baseMarkdown}
+                after={proposal.proposedMarkdown}
+                label={`Proposed changes to agents/roles/${agentId}.md`}
+              />
+            </div>
+          ))}
+        </div>
+      )}
+
+      <PromptDialog
+        open={deciding !== null}
+        title={deciding?.approve ? `Approve & apply role update for ${agentId}?` : `Reject role update for ${agentId}?`}
+        description={
+          deciding?.approve
+            ? 'Updates the managed role instructions immediately (recorded in the audit log).'
+            : 'Marks this proposal rejected without changing the role definition.'
+        }
+        label="Optional note"
+        placeholder={deciding?.approve ? 'e.g. Verified guidelines match team conventions' : 'e.g. Too broad for this role'}
+        confirmLabel={deciding?.approve ? 'Approve & apply' : 'Reject proposal'}
+        danger={deciding?.approve === false}
+        required={false}
+        busy={busyId !== null}
+        error={formError}
+        onSubmit={confirmDecision}
+        onCancel={() => {
+          setDeciding(null);
+          setFormError(null);
+        }}
+      />
+    </section>
+  );
 }

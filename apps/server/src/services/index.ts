@@ -24,6 +24,7 @@ import { PolicyService } from './policy-service.ts';
 import type { PolicySource } from './policy-source.ts';
 import { PullRequestService } from './pull-request-service.ts';
 import { ReportService } from './report-service.ts';
+import { RoleImprovementService } from './role-improvement-service.ts';
 import { DEFAULT_SETTINGS_OPTIONS, SettingsService, type SettingsOptions } from './settings-service.ts';
 import { SetupService, type SetupArea } from './setup-service.ts';
 import { SwitchService } from './switch-service.ts';
@@ -57,6 +58,7 @@ export * from './policy-service.ts';
 export * from './policy-source.ts';
 export * from './pull-request-service.ts';
 export * from './report-service.ts';
+export * from './role-improvement-service.ts';
 export * from './switch-service.ts';
 export * from './trust-ramp-service.ts';
 export * from './undo-service.ts';
@@ -109,6 +111,8 @@ export interface Services {
   verifications: VerificationService;
   /** Versioned shared project context packs injected automatically into managed agent runs. */
   contextPacks: ContextPackService;
+  /** Role improvement proposals derived from recurring human amendments and rejections (Phase 9.1). */
+  roleImprovements: RoleImprovementService;
 }
 
 export interface ServiceOptions {
@@ -242,6 +246,7 @@ export function createServices(pool: Pool, policy: PolicySource, options: Partia
   const breakers = new BreakerService(pool, policy, switches, options.breakers ?? DEFAULT_BREAKER_OPTIONS);
   const setup = new SetupService(catalog, actions, policy, options.setup ?? []);
   const settings = new SettingsService(pool, { ...(options.settings ?? DEFAULT_SETTINGS_OPTIONS), tenantId });
+  const roleImprovements = new RoleImprovementService(pool, settings);
   const config = new ConfigService(setup, settings, runs, {
     tenantId,
     config: options.config?.config ?? null,
@@ -280,5 +285,6 @@ export function createServices(pool: Pool, policy: PolicySource, options: Partia
     config,
     verifications,
     contextPacks,
+    roleImprovements,
   };
 }

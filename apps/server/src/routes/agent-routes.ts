@@ -1,7 +1,7 @@
 import { actorOf, ACTOR_ID_PATTERN_SOURCE, AGENT_RUNTIMES, type AgentRuntime } from '@trimtab/core';
 import type { FastifyPluginAsync } from 'fastify';
 import { humanOf, requireRole, servicesOf } from './auth.ts';
-import { REASON_BODY, type ReasonBody } from './schemas.ts';
+import { ID_PARAMS, REASON_BODY, type IdParams, type ReasonBody } from './schemas.ts';
 
 const AGENT_PARAMS = {
   type: 'object',
@@ -28,6 +28,34 @@ const REGISTER_AGENT_BODY = {
       additionalProperties: false,
       properties: { runtime: { enum: AGENT_RUNTIMES }, model: { type: ['string', 'null'], maxLength: 100 } },
     },
+  },
+} as const;
+
+interface ProposeImprovementBody {
+  minCount?: number;
+  summary?: string;
+  proposedMarkdown?: string;
+}
+
+const PROPOSE_IMPROVEMENT_BODY = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    minCount: { type: 'integer', minimum: 1, maximum: 50 },
+    summary: { type: 'string', minLength: 1, maxLength: 500 },
+    proposedMarkdown: { type: 'string', minLength: 1, maxLength: 64_000 },
+  },
+} as const;
+
+interface DecideImprovementBody {
+  comment?: string;
+}
+
+const DECIDE_IMPROVEMENT_BODY = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    comment: { type: 'string', maxLength: 2000 },
   },
 } as const;
 
@@ -69,5 +97,48 @@ export const agentRoutes: FastifyPluginAsync = async (api) => {
 
   api.post<{ Params: { id: string } }>('/agents/:id/rotate', params, async (request) =>
     servicesOf(request).agents.rotateToken(request.params.id, actorOf(humanOf(request).user)),
+  );
+
+  /** Recurring human corrections and role improvement proposals for an agent (Phase 9.1). */
+  api.get<{ Params: { id: string } }>(
+    '/agents/:id/improvements',
+    { onRequest: requireRole('auditor'), schema: { params: AGENT_PARAMS } },
+    async (request) => servicesOf(request).roleImprovements.overview(request.params.id),
+  );
+
+  api.post<{ Params: { id: string }; Body: ProposeImprovementBody }>(
+    '/agents/:id/improvements',
+    { onRequest: approver, schema: { params: AGENT_PARAMS, body: PROPOSE_IMPROVEMENT_BODY } },
+    async (request, reply) => {
+      const proposal = await servicesOf(request).roleImprovements.propose(request.params.id, {
+        by: actorOf(humanOf(request).user),
+        minCount: request.body?.minCount,
+        summary: request.body?.summary,
+        proposedMarkdown: request.body?.proposedMarkdown,
+      });
+      return reply.code(201).send(proposal);
+    },
+  );
+
+  api.post<{ Params: IdParams; Body: DecideImprovementBody }>(
+    '/role-improvements/:id/approve',
+    { onRequest: admin, schema: { params: ID_PARAMS, body: DECIDE_IMPROVEMENT_BODY } },
+    async (request) =>
+      servicesOf(request).roleImprovements.decide(request.params.id, {
+        approve: true,
+        by: actorOf(humanOf(request).user),
+        comment: request.body?.comment,
+      }),
+  );
+
+  api.post<{ Params: IdParams; Body: DecideImprovementBody }>(
+    '/role-improvements/:id/reject',
+    { onRequest: admin, schema: { params: ID_PARAMS, body: DECIDE_IMPROVEMENT_BODY } },
+    async (request) =>
+      servicesOf(request).roleImprovements.decide(request.params.id, {
+        approve: false,
+        by: actorOf(humanOf(request).user),
+        comment: request.body?.comment,
+      }),
   );
 };
