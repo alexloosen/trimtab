@@ -257,7 +257,8 @@ All routes are under `/api`. Agents authenticate with `Authorization: Bearer <to
 | `POST` | `/auth/password` | logged in | Change one's own password (`currentPassword`, `newPassword`) |
 | `POST` | `/auth/contact` | logged in | Set one's own `email` (or `null`) and `notifyByEmail` |
 | `GET` | `/cockpit` | auditor | Operational overview: waiting decisions, active & recent runs, 24h spend vs. budget, paused agents, and 30-day delivery metrics |
-| `GET` | `/cases` · `/cases/:id` · `/cases/:id/actions` · `/cases/:id/artifacts` | auditor | Cases, with action counts, their actions, and structured external ticket / Git traceability artifacts |
+| `GET` | `/cases` · `/cases/:id` · `/cases/:id/actions` · `/cases/:id/artifacts` · `/cases/:id/verifications` | auditor | Cases, with action counts, actions, structured Git/ticket artifacts, and verification evidence (checks, diff stats, preview URLs, screenshots) |
+| `POST` | `/cases/:id/verifications` | agent or approver | Record a structured verification artifact on a case (run-scoped for agents; also exposed via MCP `report_verification`), audited as `verification.recorded` |
 | `PATCH` | `/cases/:id` | approver | Attach or update a case's external ticket `url` and `externalRef` (e.g. ClickUp or GitHub issue), audited as `case.updated` |
 | `GET` | `/cases/:id/messages` · `/cases/:id/pull-requests` | auditor | A case's conversation; its pull requests with comments, reviews and merge |
 | `POST` | `/cases/:id/notes` | approver | Record a human steering note on the case (`text`, optional `startRole` and `repo` to start a run immediately) |

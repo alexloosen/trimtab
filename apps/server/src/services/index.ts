@@ -29,6 +29,7 @@ import { SwitchService } from './switch-service.ts';
 import { DEFAULT_TRUST_RAMP_OPTIONS, TrustRampService, type TrustRampOptions } from './trust-ramp-service.ts';
 import { UndoService } from './undo-service.ts';
 import { UserService } from './user-service.ts';
+import { VerificationService } from './verification-service.ts';
 import type { Mailer } from '../mail/mailer.ts';
 
 export * from './action-service.ts';
@@ -61,6 +62,7 @@ export * from './run-scope.ts';
 export * from './settings-service.ts';
 export * from './setup-service.ts';
 export * from './user-service.ts';
+export * from './verification-service.ts';
 
 /** Everything the adapters (REST routes, CLI, MCP) need, for one tenant (ADR 0022). */
 export interface Services {
@@ -101,6 +103,8 @@ export interface Services {
   settings: SettingsService;
   /** Structured configuration view, updates, and dry-run connection checks for the console. */
   config: ConfigService;
+  /** Structured verification artifacts (checks, diff stats, screenshots, preview URLs) per case. */
+  verifications: VerificationService;
 }
 
 export interface ServiceOptions {
@@ -207,6 +211,7 @@ export function createServices(pool: Pool, policy: PolicySource, options: Partia
   const switches = new SwitchService(pool, runs);
   const agents = new AgentService(pool, tenantId);
   const cases = new CaseService(pool);
+  const verifications = new VerificationService(pool);
   const policyChanges = new PolicyChangeService(actions, agents, cases, policyVersions);
   const trustRamp: TrustRampService = new TrustRampService(pool, policy, policyVersions, policyChanges, actions, options.trustRamp ?? DEFAULT_TRUST_RAMP_OPTIONS);
   const auth = new AuthService(pool, { ...(options.auth ?? DEFAULT_AUTH_OPTIONS), tenantId });
@@ -249,5 +254,6 @@ export function createServices(pool: Pool, policy: PolicySource, options: Partia
     setup,
     settings,
     config,
+    verifications,
   };
 }

@@ -22,3 +22,4 @@ export * from './installation.ts';
 export * from './report-store.ts';
 export * from './settings-store.ts';
 export * from './cockpit-store.ts';
+export * from './verification-store.ts';

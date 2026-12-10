@@ -10,6 +10,7 @@ import { Conversation } from '../components/Conversation.tsx';
 import { PullRequests } from '../components/PullRequests.tsx';
 import { Timeline } from '../components/Timeline.tsx';
 import { UndoSection } from '../components/UndoSection.tsx';
+import { VerificationEvidence } from '../components/VerificationEvidence.tsx';
 import { StatusBadge, TierBadge } from '../components/badges.tsx';
 import { Empty, ErrorNote, PageHeader } from '../components/page.tsx';
 import { TrashIcon } from '../components/ui/Icons.tsx';
@@ -274,6 +275,7 @@ export function CaseView({ id }: { id: string }) {
   const casePipeline = useResource(`case-pipeline:${id}:${version}`, () => api.casePipeline(id), 3000);
   const pullRequests = useResource(`case-pull-requests:${id}:${version}`, () => api.casePullRequests(id), 10000);
   const artifacts = useResource(`case-artifacts:${id}:${version}`, () => api.caseArtifacts(id), 10000);
+  const verifications = useResource(`case-verifications:${id}:${version}`, () => api.caseVerifications(id), 10000);
   const [tab, setTab] = useState<CaseTab>('overview');
   const [restartOpen, setRestartOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
@@ -299,7 +301,9 @@ export function CaseView({ id }: { id: string }) {
   const auditEntries = audit.data?.entries ?? [];
   const showPipeline = Boolean(casePipeline.data && (pipelineInfo.data?.enabled || casePipeline.data.triggers.length > 0));
   const conversationCount = messageList.length + decisionCommentCount;
-  const overviewEmpty = queued.length === 0 && conversationCount === 0 && standalonePrs.length === 0;
+  const verificationList = verifications.data ?? [];
+  const hasQueuedMerge = queuedMergeKeys.size > 0;
+  const overviewEmpty = queued.length === 0 && conversationCount === 0 && standalonePrs.length === 0 && verificationList.length === 0;
   const isAdmin = can(user, 'admin');
 
   async function confirmDelete() {
@@ -414,6 +418,13 @@ export function CaseView({ id }: { id: string }) {
           {can(user, 'approver') && (
             <section className="section" style={{ marginTop: queued.length === 0 && conversationCount === 0 ? 0 : undefined }}>
               <SteeringForm caseId={id} runner={runner.data} onSaved={bump} />
+            </section>
+          )}
+
+          {!hasQueuedMerge && verificationList.length > 0 && (
+            <section className="section">
+              <h2>Verification evidence ({verificationList.length})</h2>
+              <VerificationEvidence caseId={id} items={verificationList} />
             </section>
           )}
 

@@ -9,6 +9,7 @@ import { can, useSession } from '../lib/session.ts';
 import { StatusBadge, TierBadge } from './badges.tsx';
 import { PolicyChangeDiff } from './PolicyDiff.tsx';
 import { ActionPullRequestPreview } from './PullRequestInspector.tsx';
+import { VerificationEvidence } from './VerificationEvidence.tsx';
 import { ActorName, Json, Time } from './values.tsx';
 
 function text(value: unknown): string | null {
@@ -89,11 +90,14 @@ function ActionContent({
           compact={!unifiedPr}
         />
         {action.type === 'pr.merge' ? (
-          method && (
-            <p className="muted small">
-              Merge method: <code>{method}</code>
-            </p>
-          )
+          <>
+            <VerificationEvidence caseId={action.caseId} compact />
+            {method && (
+              <p className="muted small">
+                Merge method: <code>{method}</code>
+              </p>
+            )}
+          </>
         ) : (
           <div className="action-data">
             <div>

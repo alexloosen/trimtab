@@ -1,6 +1,20 @@
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { CallToolRequestSchema, ListToolsRequestSchema, type CallToolResult, type Tool } from '@modelcontextprotocol/sdk/types.js';
-import { NotFoundError, ValidationError, type Action, type Agent, type AgentRun, type JsonObject } from '@trimtab/core';
+import {
+  NotFoundError,
+  ValidationError,
+  VERIFICATION_KINDS,
+  VERIFICATION_STATUSES,
+  type Action,
+  type Agent,
+  type AgentRun,
+  type JsonObject,
+  type VerificationCheckItem,
+  type VerificationDiffStats,
+  type VerificationKind,
+  type VerificationScreenshot,
+  type VerificationStatus,
+} from '@trimtab/core';
 import type { ActionTypeSpec } from '@trimtab/connectors';
 import { evaluate, isGranted, matchesActionType, type Policy } from '@trimtab/policy';
 import { assertMayOpenCase, assertRunScope, type Services } from '../services/index.ts';
@@ -126,6 +140,62 @@ const STATUS_TOOLS: Tool[] = [
       additionalProperties: false,
       required: ['caseId'],
       properties: { caseId: { type: 'string', pattern: UUID_PATTERN } },
+    },
+  },
+  {
+    name: 'report_verification',
+    description:
+      'Attach structured verification evidence (test/lint/typecheck results, diff stats, touched paths, preview URL, or UI screenshots) to the case so reviewers and policy rules can verify your work.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['caseId', 'kind', 'status', 'summary'],
+      properties: {
+        caseId: { type: 'string', pattern: UUID_PATTERN },
+        kind: { type: 'string', enum: [...VERIFICATION_KINDS] },
+        status: { type: 'string', enum: [...VERIFICATION_STATUSES] },
+        summary: { type: 'string', minLength: 1, maxLength: 2000 },
+        headSha: { type: 'string', pattern: '^[0-9a-f]{40}([0-9a-f]{24})?$' },
+        touchedPaths: { type: 'array', items: { type: 'string' }, maxItems: 500 },
+        checks: {
+          type: 'array',
+          maxItems: 50,
+          items: {
+            type: 'object',
+            required: ['name', 'status'],
+            properties: {
+              name: { type: 'string' },
+              status: { type: 'string', enum: ['passed', 'failed', 'skipped'] },
+              command: { type: 'string' },
+              durationMs: { type: 'number' },
+              output: { type: 'string' },
+            },
+          },
+        },
+        diffStats: {
+          type: 'object',
+          required: ['filesChanged', 'additions', 'deletions'],
+          properties: {
+            filesChanged: { type: 'integer', minimum: 0 },
+            additions: { type: 'integer', minimum: 0 },
+            deletions: { type: 'integer', minimum: 0 },
+          },
+        },
+        previewUrl: { type: 'string', pattern: '^https?://', maxLength: 2000 },
+        screenshots: {
+          type: 'array',
+          maxItems: 8,
+          items: {
+            type: 'object',
+            required: ['label'],
+            properties: {
+              label: { type: 'string' },
+              url: { type: 'string' },
+              dataUrl: { type: 'string' },
+            },
+          },
+        },
+      },
     },
   },
 ];
@@ -346,6 +416,43 @@ export function createMcpServer(services: Services, policy: Policy, agent: Agent
           return {
             content: [{ type: 'text', text: lines.length > 0 ? lines.join('\n') : 'No actions yet.' }],
             structuredContent: { actions: actions.map(summarize) },
+          };
+        }
+        case 'report_verification': {
+          const caseId = scopedCase(args);
+          const kind = requireString(args, 'kind') as VerificationKind;
+          const status = requireString(args, 'status') as VerificationStatus;
+          if (!(VERIFICATION_KINDS as readonly string[]).includes(kind)) throw new ValidationError(`Invalid kind "${kind}"`);
+          if (!(VERIFICATION_STATUSES as readonly string[]).includes(status)) throw new ValidationError(`Invalid status "${status}"`);
+          const summary = requireString(args, 'summary');
+          const headSha = optionalString(args, 'headSha', 64);
+          const touchedPaths = Array.isArray(args.touchedPaths)
+            ? args.touchedPaths.filter((item): item is string => typeof item === 'string')
+            : [];
+          const checks = Array.isArray(args.checks) ? (args.checks as VerificationCheckItem[]) : [];
+          const diffStats =
+            typeof args.diffStats === 'object' && args.diffStats !== null && !Array.isArray(args.diffStats)
+              ? (args.diffStats as VerificationDiffStats)
+              : null;
+          const previewUrl = optionalUrl(args, 'previewUrl');
+          const screenshots = Array.isArray(args.screenshots) ? (args.screenshots as VerificationScreenshot[]) : [];
+          const recorded = await services.verifications.record({
+            caseId,
+            runId: run?.id ?? null,
+            kind,
+            status,
+            summary,
+            headSha,
+            touchedPaths,
+            checks,
+            diffStats,
+            previewUrl,
+            screenshots,
+            by: { type: 'agent', id: agent.id },
+          });
+          return {
+            content: [{ type: 'text', text: `Verification (${recorded.kind}: ${recorded.status}) recorded on case ${caseId}: ${recorded.summary}` }],
+            structuredContent: { verification: recorded },
           };
         }
       }

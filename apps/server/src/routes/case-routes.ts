@@ -1,6 +1,18 @@
-import { actorOf, AGENT_ID_PATTERN_SOURCE, isRunActive, type PullRequestReviewVerdict } from '@trimtab/core';
+import {
+  actorOf,
+  AGENT_ID_PATTERN_SOURCE,
+  isRunActive,
+  VERIFICATION_KINDS,
+  VERIFICATION_STATUSES,
+  type PullRequestReviewVerdict,
+  type VerificationCheckItem,
+  type VerificationDiffStats,
+  type VerificationKind,
+  type VerificationScreenshot,
+  type VerificationStatus,
+} from '@trimtab/core';
 import type { FastifyPluginAsync } from 'fastify';
-import { assertMayOpenCase } from '../services/index.ts';
+import { assertMayOpenCase, assertRunScope } from '../services/index.ts';
 import { actorOfCaller, callerOf, humanOf, requireAgentOrRole, requireRole, servicesOf } from './auth.ts';
 import { ID_PARAMS, type IdParams } from './schemas.ts';
 
@@ -50,6 +62,77 @@ const SUBMIT_REVIEW_BODY = {
   properties: {
     verdict: { enum: ['comment', 'approve', 'changes_requested'] },
     body: { type: 'string', maxLength: 20000 },
+  },
+} as const;
+
+interface RecordVerificationBody {
+  kind: VerificationKind;
+  status: VerificationStatus;
+  summary: string;
+  headSha?: string | null;
+  touchedPaths?: string[];
+  checks?: VerificationCheckItem[];
+  diffStats?: VerificationDiffStats | null;
+  previewUrl?: string | null;
+  screenshots?: VerificationScreenshot[];
+}
+
+const RECORD_VERIFICATION_BODY = {
+  type: 'object',
+  required: ['kind', 'status', 'summary'],
+  additionalProperties: false,
+  properties: {
+    kind: { enum: VERIFICATION_KINDS },
+    status: { enum: VERIFICATION_STATUSES },
+    summary: { type: 'string', minLength: 1, maxLength: 2000 },
+    headSha: { type: ['string', 'null'], pattern: '^[0-9a-f]{40}([0-9a-f]{24})?$' },
+    touchedPaths: { type: 'array', items: { type: 'string', minLength: 1, maxLength: 500 }, maxItems: 500 },
+    checks: {
+      type: 'array',
+      maxItems: 50,
+      items: {
+        type: 'object',
+        required: ['name', 'status'],
+        additionalProperties: false,
+        properties: {
+          name: { type: 'string', minLength: 1, maxLength: 200 },
+          status: { enum: ['passed', 'failed', 'skipped'] },
+          command: { type: ['string', 'null'], maxLength: 500 },
+          durationMs: { type: ['number', 'null'], minimum: 0 },
+          output: { type: ['string', 'null'], maxLength: 20000 },
+        },
+      },
+    },
+    diffStats: {
+      anyOf: [
+        { type: 'null' },
+        {
+          type: 'object',
+          required: ['filesChanged', 'additions', 'deletions'],
+          additionalProperties: false,
+          properties: {
+            filesChanged: { type: 'integer', minimum: 0 },
+            additions: { type: 'integer', minimum: 0 },
+            deletions: { type: 'integer', minimum: 0 },
+          },
+        },
+      ],
+    },
+    previewUrl: { anyOf: [{ type: 'null' }, { type: 'string', pattern: '^https?://', maxLength: 2000 }] },
+    screenshots: {
+      type: 'array',
+      maxItems: 8,
+      items: {
+        type: 'object',
+        required: ['label'],
+        additionalProperties: false,
+        properties: {
+          label: { type: 'string', minLength: 1, maxLength: 200 },
+          url: { type: ['string', 'null'], maxLength: 2000 },
+          dataUrl: { type: ['string', 'null'], maxLength: 400_000 },
+        },
+      },
+    },
   },
 } as const;
 
@@ -122,6 +205,26 @@ export const caseRoutes: FastifyPluginAsync = async (api) => {
 
   api.get<{ Params: IdParams }>('/cases/:id/artifacts', { ...read, schema: { params: ID_PARAMS } }, async (request) =>
     servicesOf(request).cases.artifacts(request.params.id),
+  );
+
+  api.get<{ Params: IdParams }>('/cases/:id/verifications', { ...read, schema: { params: ID_PARAMS } }, async (request) =>
+    servicesOf(request).verifications.ofCase(request.params.id),
+  );
+
+  api.post<{ Params: IdParams; Body: RecordVerificationBody }>(
+    '/cases/:id/verifications',
+    { onRequest: requireAgentOrRole('approver'), schema: { params: ID_PARAMS, body: RECORD_VERIFICATION_BODY } },
+    async (request, reply) => {
+      const caller = callerOf(request);
+      if (caller.kind === 'agent') assertRunScope(caller.run, request.params.id);
+      const recorded = await servicesOf(request).verifications.record({
+        ...request.body,
+        caseId: request.params.id,
+        runId: caller.kind === 'agent' ? (caller.run?.id ?? null) : null,
+        by: actorOfCaller(caller),
+      });
+      return reply.code(201).send(recorded);
+    },
   );
 
   api.post<{ Params: IdParams; Body: RestartCaseBody }>(

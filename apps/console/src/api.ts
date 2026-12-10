@@ -51,6 +51,7 @@ import type {
   TrackRecordWithRamp,
   User,
   UserStatus,
+  VerificationArtifact,
 } from '@trimtab/core';
 import type { Pipeline } from '@trimtab/pipeline';
 import type { Policy } from '@trimtab/policy';
@@ -269,6 +270,7 @@ export const api = {
   updateCaseLink: (id: string, body: { externalRef?: string | null; url?: string | null }) =>
     request<Case>('PATCH', `/cases/${id}`, body),
   caseArtifacts: (id: string) => request<CaseArtifact[]>('GET', `/cases/${id}/artifacts`),
+  caseVerifications: (id: string) => request<VerificationArtifact[]>('GET', `/cases/${id}/verifications`),
   caseActions: (id: string) => request<Action[]>('GET', `/cases/${id}/actions`),
   caseMessages: (id: string) => request<Message[]>('GET', `/cases/${id}/messages`),
   addCaseNote: (caseId: string, note: { text: string; startRole?: string; repo?: string }) =>

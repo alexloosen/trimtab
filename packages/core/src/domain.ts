@@ -252,6 +252,50 @@ export interface PullRequestWithEvents extends PullRequest {
 export const CASE_ARTIFACT_KINDS = ['ticket', 'repo', 'branch', 'pull_request', 'commit', 'review', 'link'] as const;
 export type CaseArtifactKind = (typeof CASE_ARTIFACT_KINDS)[number];
 
+export const VERIFICATION_KINDS = ['checks', 'diff', 'preview', 'screenshot'] as const;
+export type VerificationKind = (typeof VERIFICATION_KINDS)[number];
+
+export const VERIFICATION_STATUSES = ['passed', 'failed', 'info'] as const;
+export type VerificationStatus = (typeof VERIFICATION_STATUSES)[number];
+
+export interface VerificationCheckItem {
+  name: string;
+  status: 'passed' | 'failed' | 'skipped';
+  command?: string | null;
+  durationMs?: number | null;
+  output?: string | null;
+}
+
+export interface VerificationDiffStats {
+  filesChanged: number;
+  additions: number;
+  deletions: number;
+}
+
+export interface VerificationScreenshot {
+  label: string;
+  url?: string | null;
+  dataUrl?: string | null;
+}
+
+/** Structured verification evidence recorded for a case/run (Phase 8.2). */
+export interface VerificationArtifact {
+  id: string;
+  caseId: string;
+  runId: string | null;
+  recordedBy: Actor;
+  kind: VerificationKind;
+  status: VerificationStatus;
+  summary: string;
+  headSha: string | null;
+  touchedPaths: string[];
+  checks: VerificationCheckItem[];
+  diffStats: VerificationDiffStats | null;
+  previewUrl: string | null;
+  screenshots: VerificationScreenshot[];
+  createdAt: string;
+}
+
 /** One external or Git artifact tracked for a case (ticket/ClickUp link, repo, branch, PR, commit, review). */
 export interface CaseArtifact {
   id: string;
