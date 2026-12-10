@@ -13,6 +13,7 @@ import { auditRoutes } from './routes/audit-routes.ts';
 import { identifyCaller } from './routes/auth.ts';
 import { authRoutes } from './routes/auth-routes.ts';
 import { caseRoutes } from './routes/case-routes.ts';
+import { contextPackRoutes } from './routes/context-pack-routes.ts';
 import { IssueWatcher } from './github/issue-watcher.ts';
 import { PullRequestWatcher } from './github/pull-request-watcher.ts';
 import { deliverMail } from './mail/deliver.ts';
@@ -310,6 +311,7 @@ export function buildApp(options: AppOptions): FastifyInstance {
       await api.register(executionRoutes);
       await api.register(auditRoutes);
       await api.register(reportRoutes);
+      await api.register(contextPackRoutes);
     },
     { prefix: '/api' },
   );

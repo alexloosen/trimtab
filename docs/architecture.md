@@ -53,22 +53,23 @@ Existing parts are marked with ✅.
 ```
 apps/console     ✅ Web console
   src/lib            data loading, refresh, hash routing
-  src/components     shell, action card, timeline, badges, value renderers
-  src/views          one file per page: inbox, cases, case, outbox, agents, users, account, audit, policy, login
+  src/components     shell, action card, PR inspector, traceability bar, verification evidence, timeline, policy editor
+  src/views          one file per page: cockpit, inbox, cases, case, outbox, agents, incidents, users, account, audit, policy, reports, settings, login
 apps/server      ✅ Server process and CLI
-  src/services       use cases: actions, cases, agents, users, auth, execution, audit; secrets (tokens, passwords)
+  src/services       use cases: actions, cases, verifications, context packs, agents, users, auth, execution, audit; secrets (tokens, passwords)
   src/routes         REST adapter: one Fastify plugin per area, caller identification and guards, error mapping
-  src/mcp            MCP adapter for agents: tools generated from the catalog, served at /mcp
+  src/mcp            MCP adapter for agents: tools generated from the catalog + report_verification, served at /mcp
   src/mail           Mail ingress: IMAP watcher and parsing; threads incoming mail into cases
-  src/github         Pull request ingress: polls tracked pull requests for comments, reviews and merges
-  src/runner         Agent runner adapters: role definitions, the launcher strategy, Claude Code headless
+  src/github         Pull request and GitHub Issues ingress: polls tracked PRs and labeled issues
+  src/runner         Agent runner adapters: role definitions, launcher strategies (Claude Code, Codex, Gemini), Docker container sandbox (ADR 0036)
   src/app.ts         wires services to the adapters
   src/server.ts      starts the server: migrates, assembles each tenant, serves (ADR 0033)
   src/main.ts        the supervisor npm start and the service run: restarts server.ts on request
-packages/core    ✅ Domain model: actions, cases, agents, users, roles, audit chain, errors (pure)
+docker/          ✅ Reference agent sandbox Dockerfile (ADR 0036)
+packages/core    ✅ Domain model: actions, cases, artifacts, verifications, context packs, agents, users, roles, audit chain, errors (pure)
 packages/db      ✅ Postgres: migrations and one store per area (all SQL)
-packages/policy  ✅ Policy parser and evaluator (pure), with capabilities and budgets
-packages/pipeline ✅ Pipeline parser, event catalog and rule matching (pure)
+packages/policy  ✅ Policy parser, browser-safe codec, and evaluator (pure), with capabilities, budgets, path globs, and verification evidence rules
+packages/pipeline ✅ Pipeline parser, event catalog, and rule matching (pure, LLM runs & deterministic proposals)
 packages/connectors ✅ Connector interface, action type contracts, catalog, simulated outbox, mail (SMTP/IMAP), GitHub (git push, pull requests), n8n webhooks; later gitlab, jira
 agents/roles/    ✅ Role definitions: tools and instructions per agent role (ADR 0010)
 pipelines/       ✅ Pipeline definitions (customer-request.yaml)

@@ -18,6 +18,7 @@ import {
   type AgentRun,
   type AgentRuntime,
   type Case,
+  type ContextPack,
   type FinishedRunStatus,
   type ModelPricing,
   type RunOutputChunk,
@@ -26,6 +27,7 @@ import {
   type SandboxMode,
 } from '@trimtab/core';
 import {
+  activeContextPacksForRepo,
   assignAgent,
   claimNextQueuedRun,
   createRun,
@@ -40,6 +42,7 @@ import {
   listAssignments,
   listActiveRuns,
   listRunsOfCase,
+  loadContextPackVersions,
   recentRunCost,
   type Pool,
 } from '@trimtab/db';
@@ -157,7 +160,13 @@ function roleWritesCode(role: RoleDefinition): boolean {
   return role.tools.length === 0 || role.tools.includes('Edit') || role.tools.includes('Write');
 }
 
-function promptFor(caseOfRun: Case, run: AgentRun, role: RoleDefinition, baseBranch: string | null): string {
+function promptFor(
+  caseOfRun: Case,
+  run: AgentRun,
+  role: RoleDefinition,
+  baseBranch: string | null,
+  contextPacks: readonly ContextPack[] = [],
+): string {
   const lines = [
     `Trimtab case ${caseReference(caseOfRun.number)} (case id ${caseOfRun.id}): "${caseOfRun.title}"`,
     '',
@@ -165,6 +174,14 @@ function promptFor(caseOfRun: Case, run: AgentRun, role: RoleDefinition, baseBra
     '',
     'Work only on this case: pass its case id to every Trimtab tool that asks for one.',
   ];
+  if (contextPacks.length > 0) {
+    lines.push('', '--- Shared project guidelines (follow these strictly) ---');
+    for (const pack of contextPacks) {
+      const scope = pack.repo ? ` for ${pack.repo}` : '';
+      lines.push(`## ${pack.name} (v${pack.version}, ${pack.sha256.slice(0, 8)}${scope})`, pack.content, '');
+    }
+    lines.push('--- End shared project guidelines ---');
+  }
   if (run.workspace) {
     const baseInfo = baseBranch ? ` (default branch: ${baseBranch})` : '';
     if (roleWritesCode(role)) {
@@ -450,14 +467,23 @@ export class AgentRunService {
     await this.#assertCostCounts(role.id, launcher, assignment);
     await this.#assertAllowance(role.id);
     const sandboxMode = this.#sandboxModeFor(role);
+    const workspace = role.workspace ? this.#workspaceFor(role, caseOfRun, command.repo) : null;
+    const activePacks = await activeContextPacksForRepo(this.#pool, workspace?.repo ?? null);
+    const contextVersions = activePacks.map((pack) => ({
+      name: pack.name,
+      version: pack.version,
+      sha256: pack.sha256,
+      repo: pack.repo,
+    }));
     const run = await createRun(this.#pool, {
       caseId: caseOfRun.id,
       agentId: role.id,
       runtime: assignment.runtime,
       model: assignment.model,
       sandboxMode,
+      contextVersions,
       task,
-      workspace: role.workspace ? this.#workspaceFor(role, caseOfRun, command.repo) : null,
+      workspace,
       startedBy: command.by,
       trigger: command.trigger ?? null,
     });
@@ -639,6 +665,7 @@ export class AgentRunService {
       // Checked again at launch: the agent's other runs may have spent the budget while this one waited.
       const maxBudgetUsd = await this.#assertAllowance(run.agentId);
       const sandbox = this.#sandboxSettingsFor(run, role);
+      const contextPacks = await loadContextPackVersions(this.#pool, run.contextVersions ?? []);
       this.#pushOutput(
         run.id,
         'status',
@@ -648,7 +675,7 @@ export class AgentRunService {
         runId: run.id,
         role,
         model: run.model,
-        prompt: promptFor(await getCase(this.#pool, run.caseId), run, role, baseBranch),
+        prompt: promptFor(await getCase(this.#pool, run.caseId), run, role, baseBranch, contextPacks),
         mcpUrl: this.#options.mcpUrl,
         token,
         workDir,

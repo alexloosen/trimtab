@@ -1,9 +1,9 @@
 import { useSyncExternalStore } from 'react';
 
-export type SettingsSection = 'overview' | 'integrations' | 'runtimes' | 'pipeline' | 'actions' | 'system';
+export type SettingsSection = 'overview' | 'integrations' | 'runtimes' | 'pipeline' | 'context' | 'actions' | 'system';
 export type PolicyEditTab = 'capabilities' | 'rules' | 'budgets' | 'yaml';
 
-const SETTINGS_SECTIONS = new Set<string>(['overview', 'integrations', 'runtimes', 'pipeline', 'actions', 'system']);
+const SETTINGS_SECTIONS = new Set<string>(['overview', 'integrations', 'runtimes', 'pipeline', 'context', 'actions', 'system']);
 const POLICY_EDIT_TABS = new Set<string>(['capabilities', 'rules', 'budgets', 'yaml']);
 
 /** Hash-based routes, so the built console works as static files without server-side fallbacks. */

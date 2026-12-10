@@ -12,6 +12,7 @@ import { BreakerService, DEFAULT_BREAKER_OPTIONS, type BreakerOptions } from './
 import { CallbackService, DEFAULT_CALLBACK_OPTIONS, type CallbackOptions } from './callback-service.ts';
 import { CaseService } from './case-service.ts';
 import { ConfigService, type ConfigServiceOptions } from './config-service.ts';
+import { ContextPackService } from './context-pack-service.ts';
 import { DEFAULT_EXECUTION_OPTIONS, ExecutionService, type ExecutionOptions } from './execution-service.ts';
 import { FirstAdminService } from './first-admin-service.ts';
 import { MessageService } from './message-service.ts';
@@ -43,6 +44,7 @@ export * from './breaker-service.ts';
 export * from './callback-service.ts';
 export * from './case-service.ts';
 export * from './config-service.ts';
+export * from './context-pack-service.ts';
 export * from './execution-service.ts';
 export * from './first-admin-service.ts';
 export * from './message-service.ts';
@@ -105,6 +107,8 @@ export interface Services {
   config: ConfigService;
   /** Structured verification artifacts (checks, diff stats, screenshots, preview URLs) per case. */
   verifications: VerificationService;
+  /** Versioned shared project context packs injected automatically into managed agent runs. */
+  contextPacks: ContextPackService;
 }
 
 export interface ServiceOptions {
@@ -231,6 +235,7 @@ export function createServices(pool: Pool, policy: PolicySource, options: Partia
   const agents = new AgentService(pool, tenantId);
   const cases = new CaseService(pool);
   const verifications = new VerificationService(pool);
+  const contextPacks = new ContextPackService(pool);
   const policyChanges = new PolicyChangeService(actions, agents, cases, policyVersions);
   const trustRamp: TrustRampService = new TrustRampService(pool, policy, policyVersions, policyChanges, actions, options.trustRamp ?? DEFAULT_TRUST_RAMP_OPTIONS);
   const auth = new AuthService(pool, { ...(options.auth ?? DEFAULT_AUTH_OPTIONS), tenantId });
@@ -274,5 +279,6 @@ export function createServices(pool: Pool, policy: PolicySource, options: Partia
     settings,
     config,
     verifications,
+    contextPacks,
   };
 }

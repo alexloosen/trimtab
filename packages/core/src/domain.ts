@@ -550,6 +550,24 @@ export interface AgentAssignment {
   assignedAt: string;
 }
 
+/** Reference to a specific immutable project context pack version injected into an agent run (Phase 8.4). */
+export interface ContextPackRef {
+  name: string;
+  version: number;
+  sha256: string;
+  repo: string | null;
+}
+
+/** One version of a shared project context pack (e.g. AGENTS.md, coding rules). */
+export interface ContextPack extends ContextPackRef {
+  id: string;
+  description: string;
+  content: string;
+  active: boolean;
+  createdBy: Actor;
+  createdAt: string;
+}
+
 export interface AgentRun {
   id: string;
   caseId: string;
@@ -567,6 +585,8 @@ export interface AgentRun {
   workspace: { repo: string; branch: string } | null;
   /** Whether the run executed directly on the host or inside an isolated Docker container (ADR 0036). */
   sandboxMode?: SandboxMode;
+  /** Project context pack versions injected into this run (Phase 8.4). */
+  contextVersions?: ContextPackRef[];
   /** The pipeline rule that started it (ADR 0012); null if a person started it. */
   trigger: { pipelineVersion: string; rule: string } | null;
   /** Claude Code's session, to resume the conversation. */

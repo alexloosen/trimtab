@@ -256,6 +256,8 @@ All routes are under `/api`. Agents authenticate with `Authorization: Bearer <to
 | `GET` | `/auth/tenants` | anyone | The tenants this browser is logged in to |
 | `POST` | `/auth/password` | logged in | Change one's own password (`currentPassword`, `newPassword`) |
 | `POST` | `/auth/contact` | logged in | Set one's own `email` (or `null`) and `notifyByEmail` |
+| `GET` | `/context-packs` (`?all=true` for full history) | auditor | Active shared project context packs (or full version history) |
+| `POST` · `DELETE` | `/context-packs` · `/context-packs/:name` | admin | Publish a new immutable context pack version (tenant-wide or repo-scoped) or archive an active pack, audited with SHA-256 digest |
 | `GET` | `/cockpit` | auditor | Operational overview: waiting decisions, active & recent runs, 24h spend vs. budget, paused agents, and 30-day delivery metrics |
 | `GET` | `/cases` · `/cases/:id` · `/cases/:id/actions` · `/cases/:id/artifacts` · `/cases/:id/verifications` | auditor | Cases, with action counts, actions, structured Git/ticket artifacts, and verification evidence (checks, diff stats, preview URLs, screenshots) |
 | `POST` | `/cases/:id/verifications` | agent or approver | Record a structured verification artifact on a case (run-scoped for agents; also exposed via MCP `report_verification`), audited as `verification.recorded` |

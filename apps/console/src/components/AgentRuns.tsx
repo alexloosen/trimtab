@@ -155,6 +155,14 @@ function RunCard({ run, mayDecide, defaultCollapsed = false }: { run: AgentRun; 
             container sandbox
           </span>
         )}
+        {run.contextVersions && run.contextVersions.length > 0 && (
+          <span
+            className="badge"
+            title={run.contextVersions.map((c) => `${c.name}@v${c.version}-${c.sha256.slice(0, 8)}`).join(', ')}
+          >
+            context: {run.contextVersions.map((c) => `${c.name}@v${c.version}`).join(', ')}
+          </span>
+        )}
         {run.trigger && (
           <span className="muted small">
             rule <code>{run.trigger.rule}</code>

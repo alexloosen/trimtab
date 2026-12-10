@@ -17,6 +17,7 @@ import type {
   ConnectionTestResult,
   ConnectorActionTypeView,
   ConnectorOverviewView,
+  ContextPack,
   GithubConfigUpdate,
   GithubTestRequest,
   Incident,
@@ -254,6 +255,10 @@ export const api = {
   rollbackPolicyVersion: (seq: number, body: { reason?: string; mode?: 'direct' | 'propose' } = {}) =>
     request<PolicyRollbackResult>('POST', `/policy/versions/${seq}/rollback`, body),
   cockpit: () => request<CockpitOverview>('GET', '/cockpit'),
+  contextPacks: (all = false) => request<ContextPack[]>('GET', all ? '/context-packs?all=true' : '/context-packs'),
+  publishContextPack: (body: { name: string; repo?: string | null; description?: string; content: string }) =>
+    request<ContextPack>('POST', '/context-packs', body),
+  archiveContextPack: (name: string) => request<ContextPack>('DELETE', `/context-packs/${encodeURIComponent(name)}`),
   reportFile,
   policyVersions: () => request<PolicyVersion[]>('GET', '/policy/versions'),
   policyVersion: (seq: number) => request<PolicyVersionWithSource>('GET', `/policy/versions/${seq}`),

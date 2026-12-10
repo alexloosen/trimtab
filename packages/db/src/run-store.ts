@@ -9,6 +9,7 @@ import {
   type ActorType,
   type AgentRun,
   type AgentRuntime,
+  type ContextPackRef,
   type FinishedRunStatus,
   type RunStatus,
   type SandboxMode,
@@ -27,6 +28,7 @@ interface RunRow {
   workspace_repo: string | null;
   workspace_branch: string | null;
   sandbox_mode: SandboxMode;
+  context_versions: ContextPackRef[];
   pipeline_version: string | null;
   trigger_rule: string | null;
   session_id: string | null;
@@ -56,6 +58,7 @@ function toRun(row: RunRow): AgentRun {
     startedBy: { type: row.started_by_type, id: row.started_by_id },
     workspace: row.workspace_repo && row.workspace_branch ? { repo: row.workspace_repo, branch: row.workspace_branch } : null,
     sandboxMode: row.sandbox_mode ?? 'host',
+    contextVersions: Array.isArray(row.context_versions) ? row.context_versions : [],
     trigger: row.pipeline_version && row.trigger_rule ? { pipelineVersion: row.pipeline_version, rule: row.trigger_rule } : null,
     sessionId: row.session_id,
     result: row.result,
@@ -84,6 +87,7 @@ export interface CreateRunInput {
   runtime: AgentRuntime;
   model: string | null;
   sandboxMode?: SandboxMode;
+  contextVersions?: ContextPackRef[];
   /** Set when a pipeline rule starts the run. */
   trigger?: { pipelineVersion: string; rule: string } | null;
 }
@@ -104,8 +108,8 @@ export async function createRun(pool: Pool, input: CreateRunInput): Promise<Agen
     try {
       const inserted = await client.query<RunRow>(
         `INSERT INTO agent_runs (id, case_id, agent_id, task, started_by_type, started_by_id, workspace_repo, workspace_branch,
-                                 pipeline_version, trigger_rule, runtime, model, sandbox_mode)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+                                 pipeline_version, trigger_rule, runtime, model, sandbox_mode, context_versions)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::jsonb)
          RETURNING *`,
         [
           randomUUID(),
@@ -121,6 +125,7 @@ export async function createRun(pool: Pool, input: CreateRunInput): Promise<Agen
           input.runtime,
           input.model,
           input.sandboxMode ?? 'host',
+          JSON.stringify(input.contextVersions ?? []),
         ],
       );
       row = inserted.rows[0];
@@ -145,6 +150,9 @@ export async function createRun(pool: Pool, input: CreateRunInput): Promise<Agen
         runtime: run.runtime,
         model: run.model,
         sandboxMode: run.sandboxMode ?? 'host',
+        ...(run.contextVersions && run.contextVersions.length > 0
+          ? { contextVersions: run.contextVersions.map((c) => ({ name: c.name, version: c.version, sha256: c.sha256, repo: c.repo })) }
+          : {}),
       },
     });
     return run;

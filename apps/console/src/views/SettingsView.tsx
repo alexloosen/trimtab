@@ -8,6 +8,7 @@ import { useResource } from '../lib/resource.ts';
 import type { SettingsSection } from '../lib/router.ts';
 import { can, useSession } from '../lib/session.ts';
 import { ActionsTab } from './settings/ActionsTab.tsx';
+import { ContextPacksTab } from './settings/ContextPacksTab.tsx';
 import { IntegrationsTab } from './settings/IntegrationsTab.tsx';
 import { OverviewTab } from './settings/OverviewTab.tsx';
 import { PipelineTab } from './settings/PipelineTab.tsx';
@@ -27,6 +28,7 @@ const TABS: NavTab[] = [
   { id: 'integrations', label: 'Integrations', href: '#/settings/integrations', icon: <PlugIcon size={14} />, adminOnly: true },
   { id: 'runtimes', label: 'AI Runtimes', href: '#/settings/runtimes', icon: <CpuIcon size={14} />, adminOnly: true },
   { id: 'pipeline', label: 'Pipeline', href: '#/settings/pipeline', icon: <PipelineIcon size={14} />, adminOnly: true },
+  { id: 'context', label: 'Context Packs', href: '#/settings/context', icon: <CatalogIcon size={14} />, adminOnly: true },
   { id: 'actions', label: 'Action Catalog', href: '#/settings/actions', icon: <CatalogIcon size={14} /> },
   { id: 'system', label: 'System', href: '#/settings/system', icon: <ServerIcon size={14} />, adminOnly: true },
 ];
@@ -87,6 +89,7 @@ export function SettingsView({ section }: { section: SettingsSection }) {
           {activeSection === 'integrations' && config && <IntegrationsTab config={config} onUpdated={handleUpdated} />}
           {activeSection === 'runtimes' && config && <RuntimesTab config={config} onUpdated={handleUpdated} />}
           {activeSection === 'pipeline' && config && <PipelineTab config={config} onUpdated={handleUpdated} />}
+          {activeSection === 'context' && config && <ContextPacksTab repos={config.github.repos} />}
           {activeSection === 'actions' && <ActionsTab connectors={connectors} />}
           {activeSection === 'system' && config && <SystemTab config={config} onUpdated={handleUpdated} />}
         </>
