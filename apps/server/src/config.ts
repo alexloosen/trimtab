@@ -91,6 +91,11 @@ export interface Config extends InstallationConfig {
   n8nSecrets: { secret: string | null; token: string | null };
   /** Opt-in allowing an admin to activate policies directly even when multiple active admins exist. */
   policyDirectActivate: boolean;
+  /** Optional Slack & Microsoft Teams interactive approval configuration (Phase 9.2). */
+  chat: {
+    slack: { webhookUrl: string | null; signingSecret: string | null };
+    teams: { webhookUrl: string | null; signingSecret: string | null };
+  };
 }
 
 /** A setting that is "on" (the default) or "off". */
@@ -295,6 +300,16 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       token: env.TRIMTAB_N8N_TOKEN?.trim() || null,
     },
     policyDirectActivate: onOff('TRIMTAB_POLICY_DIRECT_ACTIVATE', env.TRIMTAB_POLICY_DIRECT_ACTIVATE, 'off'),
+    chat: {
+      slack: {
+        webhookUrl: env.TRIMTAB_SLACK_WEBHOOK_URL?.trim() || null,
+        signingSecret: env.TRIMTAB_SLACK_SIGNING_SECRET?.trim() || null,
+      },
+      teams: {
+        webhookUrl: env.TRIMTAB_TEAMS_WEBHOOK_URL?.trim() || null,
+        signingSecret: env.TRIMTAB_TEAMS_SIGNING_SECRET?.trim() || null,
+      },
+    },
   };
 }
 

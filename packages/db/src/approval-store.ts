@@ -103,3 +103,50 @@ export async function recordRefusedReply(pool: Pool, input: RefusedReplyInput): 
     });
   });
 }
+
+export interface ChatApprovalNoticeInput {
+  actionId: string;
+  caseId: string;
+  channel: 'slack' | 'teams';
+  interactive: boolean;
+  by: Actor;
+}
+
+/** Records that a Slack or Teams approval card was delivered; audited as `approval.requested`. */
+export async function recordChatApprovalSent(pool: Pool, input: ChatApprovalNoticeInput): Promise<void> {
+  await withTransaction(pool, async (client) => {
+    await appendAudit(client, {
+      actor: input.by,
+      eventType: 'approval.requested',
+      subject: { type: 'action', id: input.actionId },
+      caseId: input.caseId,
+      payload: { channel: input.channel, interactive: input.interactive },
+    });
+  });
+}
+
+export interface RefusedChatApprovalInput {
+  actionId: string | null;
+  caseId: string | null;
+  channel: 'slack' | 'teams';
+  externalUserId: string | null;
+  reason: string;
+  by: Actor;
+}
+
+/** A chat interaction that was refused (unmapped user, insufficient role, T3 console-only, etc.). */
+export async function recordRefusedChatApproval(pool: Pool, input: RefusedChatApprovalInput): Promise<void> {
+  await withTransaction(pool, async (client) => {
+    await appendAudit(client, {
+      actor: input.by,
+      eventType: 'approval.chat_refused',
+      subject: input.actionId ? { type: 'action', id: input.actionId } : { type: 'chat', id: input.channel },
+      caseId: input.caseId,
+      payload: {
+        channel: input.channel,
+        ...(input.externalUserId ? { externalUserId: input.externalUserId } : {}),
+        reason: input.reason,
+      },
+    });
+  });
+}

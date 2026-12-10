@@ -1,4 +1,14 @@
-import { canonicalize, PermissionError, undoneTypeOf, ValidationError, type Action, type Actor, type JsonObject, type RiskTier } from '@trimtab/core';
+import {
+  canonicalize,
+  PermissionError,
+  undoneTypeOf,
+  ValidationError,
+  type Action,
+  type Actor,
+  type DecisionChannel,
+  type JsonObject,
+  type RiskTier,
+} from '@trimtab/core';
 import type { ConnectorCatalog } from '@trimtab/connectors';
 import {
   amendAction,
@@ -49,8 +59,9 @@ export interface DecideActionCommand {
   approve: boolean;
   by: Actor;
   comment?: string | null;
-  channel?: 'console' | 'email';
+  channel?: DecisionChannel;
   viaMessageId?: string;
+  viaExternalUserId?: string;
 }
 
 /**

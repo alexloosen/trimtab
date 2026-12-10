@@ -136,6 +136,8 @@ Once a streak is long enough, Trimtab proposes a policy change that adds a rule 
 
 **Role improvements.** On each agent's page (`GET /api/agents/:id/improvements`), Trimtab analyzes recurring human amendments and rejections per action type, surfaces the amended fields, human comments and linked example cases, and lets approvers draft a concrete `## Learned guidelines` diff for `agents/roles/<id>.md` (`POST /api/agents/:id/improvements`). Applying a proposal requires admin approval (`POST /api/role-improvements/:id/approve`), which validates and saves `doc:role:<id>` through live-reloaded settings and records `role_improvement.proposed` / `role_improvement.approved` / `role_improvement.rejected` in the audit log.
 
+**Chat approvals (Slack & Microsoft Teams).** Configure per-tenant webhook URLs and HMAC signing secrets (`TRIMTAB_SLACK_WEBHOOK_URL`, `TRIMTAB_SLACK_SIGNING_SECRET`, `TRIMTAB_TEAMS_WEBHOOK_URL`, `TRIMTAB_TEAMS_SIGNING_SECRET`) and link approvers' Slack/Teams user IDs under **Account** or **Users**. Queued T2 actions deliver Block Kit / Adaptive Cards with interactive Approve and Reject buttons whose signed callbacks (`POST /api/integrations[/<tenant>]/slack|teams/interact`) record `channel: 'slack' | 'teams'` in the audit log; T3 actions link only into the console for four-eyes review.
+
 For setup and recovery, `npm run trimtab -- policy activate --reason "…"` activates the file at once, recorded as `system:cli`. The server's log and `policy status` say when the file and the active policy differ.
 
 ## Agents

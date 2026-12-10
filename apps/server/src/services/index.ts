@@ -11,6 +11,7 @@ import { AuthService, type AuthOptions } from './auth-service.ts';
 import { BreakerService, DEFAULT_BREAKER_OPTIONS, type BreakerOptions } from './breaker-service.ts';
 import { CallbackService, DEFAULT_CALLBACK_OPTIONS, type CallbackOptions } from './callback-service.ts';
 import { CaseService } from './case-service.ts';
+import { ChatApprovalService, DEFAULT_CHAT_APPROVAL_OPTIONS, type ChatApprovalOptions } from './chat-approval-service.ts';
 import { ConfigService, type ConfigServiceOptions } from './config-service.ts';
 import { ContextPackService } from './context-pack-service.ts';
 import { DEFAULT_EXECUTION_OPTIONS, ExecutionService, type ExecutionOptions } from './execution-service.ts';
@@ -44,6 +45,7 @@ export * from './auth-service.ts';
 export * from './breaker-service.ts';
 export * from './callback-service.ts';
 export * from './case-service.ts';
+export * from './chat-approval-service.ts';
 export * from './config-service.ts';
 export * from './context-pack-service.ts';
 export * from './execution-service.ts';
@@ -99,6 +101,8 @@ export interface Services {
   /** Evidence for auditors (ADR 0025). */
   reports: ReportService;
   approvals: ApprovalMailService;
+  /** Interactive Slack & Microsoft Teams T2 approval cards and signed callbacks (Phase 9.2). */
+  chatApprovals: ChatApprovalService;
   execution: ExecutionService;
   audit: AuditService;
   /** What the tenant is connected to and how it is set up, for people to see. */
@@ -135,6 +139,8 @@ export interface ServiceOptions {
   callbacks: CallbackOptions;
   /** Notifying approvers by mail and reading their replies; off without a mailer. */
   notifications: { mailer: Mailer | null } & ApprovalMailOptions;
+  /** Optional Slack & Microsoft Teams approval webhooks and signing secrets (Phase 9.2). */
+  chat: Partial<ChatApprovalOptions>;
   /** How the tenant's configuration set it up, area by area; nothing by default. */
   setup: readonly SetupArea[];
   /** Configuration set in the console; nothing can be checked against startup by default. */
@@ -187,6 +193,7 @@ export function createServices(pool: Pool, policy: PolicySource, options: Partia
           for (const candidate of queued) {
             if (candidate.type === 'pr.merge' && candidate.target.repo === pullRequest.repo && candidate.target.pr === pullRequest.number) {
               void approvals.notifyQueued(candidate);
+              void chatApprovals.notifyQueued(candidate);
             }
           }
         })
@@ -199,7 +206,10 @@ export function createServices(pool: Pool, policy: PolicySource, options: Partia
   const actions: ActionService = new ActionService(pool, policy, catalog, {
     // The executor only acts if its loop was started (see buildApp's runBackgroundJobs).
     approved: () => execution.kick(),
-    queued: (action) => void approvals.notifyQueued(action),
+    queued: (action) => {
+      void approvals.notifyQueued(action);
+      void chatApprovals.notifyQueued(action);
+    },
     shouldNotifyQueued: async (action) => {
       if (action.type === 'pr.merge' && typeof action.target.repo === 'string' && typeof action.target.pr === 'number') {
         return !(await pullRequests.isReviewBlocking(action.target.repo, action.target.pr));
@@ -235,6 +245,14 @@ export function createServices(pool: Pool, policy: PolicySource, options: Partia
     acceptsCallback: (url) => callbacks.accepts(url),
   });
   const approvals = new ApprovalMailService(pool, actions, mailer, notificationOptions);
+  const configChat = options.config?.config?.chat;
+  const chatApprovals = new ChatApprovalService(pool, actions, {
+    ...DEFAULT_CHAT_APPROVAL_OPTIONS,
+    publicUrl: notificationOptions.publicUrl,
+    onError: notificationOptions.onError,
+    ...(configChat ? { slack: configChat.slack, teams: configChat.teams } : {}),
+    ...(options.chat ?? {}),
+  });
   const switches = new SwitchService(pool, runs);
   const agents = new AgentService(pool, tenantId);
   const cases = new CaseService(pool);
@@ -278,6 +296,7 @@ export function createServices(pool: Pool, policy: PolicySource, options: Partia
     callbacks,
     reports: new ReportService(pool, tenantId, policy, audit),
     approvals,
+    chatApprovals,
     execution,
     audit,
     setup,

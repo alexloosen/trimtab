@@ -79,6 +79,8 @@ export const userRoutes: FastifyPluginAsync = async (api) => {
 export interface ContactBody {
   email: string | null;
   notifyByEmail: boolean;
+  slackUserId?: string | null;
+  teamsUserId?: string | null;
 }
 
 export const CONTACT_BODY = {
@@ -88,5 +90,7 @@ export const CONTACT_BODY = {
   properties: {
     email: { type: ['string', 'null'], maxLength: 320 },
     notifyByEmail: { type: 'boolean' },
+    slackUserId: { type: ['string', 'null'], maxLength: 64 },
+    teamsUserId: { type: ['string', 'null'], maxLength: 200 },
   },
 } as const;

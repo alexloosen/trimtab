@@ -76,6 +76,11 @@ export const SETTINGS: readonly SettingDescriptor[] = [
   { key: 'TRIMTAB_SANDBOX_NETWORK', area: 'Agent runs', label: 'Sandbox Docker network', kind: text, help: 'Optional internal Docker network or "none"' },
 
   { key: 'TRIMTAB_PIPELINE', area: 'Pipeline', label: 'Pipeline', kind: onOff, help: 'Needs agent runs' },
+
+  { key: 'TRIMTAB_SLACK_WEBHOOK_URL', area: 'Chat approvals', label: 'Slack incoming webhook URL', kind: secret, help: 'Delivers T2 approval cards and T3 console links to Slack' },
+  { key: 'TRIMTAB_SLACK_SIGNING_SECRET', area: 'Chat approvals', label: 'Slack signing secret', kind: secret, help: 'Verifies HMAC signatures on interactive Slack Approve/Reject callbacks' },
+  { key: 'TRIMTAB_TEAMS_WEBHOOK_URL', area: 'Chat approvals', label: 'Microsoft Teams webhook URL', kind: secret, help: 'Delivers Adaptive Card approval requests to Teams' },
+  { key: 'TRIMTAB_TEAMS_SIGNING_SECRET', area: 'Chat approvals', label: 'Teams callback signing secret', kind: secret, help: 'Verifies HMAC signatures on interactive Teams Approve/Reject callbacks' },
 ];
 
 const BY_KEY = new Map(SETTINGS.map((setting) => [setting.key, setting]));

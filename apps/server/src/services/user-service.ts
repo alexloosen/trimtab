@@ -54,11 +54,31 @@ export class UserService {
     return setUserStatus(this.#pool, id, 'active', by);
   }
 
-  /** Sets where a person is reached and whether they are asked by email to decide (ADR 0011). */
-  setContact(id: string, contact: { email: string | null; notifyByEmail: boolean }, by: Actor): Promise<User> {
+  /** Sets where a person is reached and whether they are asked by email or chat to decide (ADR 0011, Phase 9.2). */
+  setContact(
+    id: string,
+    contact: { email: string | null; notifyByEmail: boolean; slackUserId?: string | null; teamsUserId?: string | null },
+    by: Actor,
+  ): Promise<User> {
     const email = contact.email?.trim().toLowerCase() || null;
     if (email !== null && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw new ValidationError(`"${email}" is not an email address`);
-    return setUserContact(this.#pool, id, { email, notifyByEmail: contact.notifyByEmail, by });
+    const slackUserId =
+      contact.slackUserId === undefined ? undefined : contact.slackUserId?.trim() || null;
+    if (slackUserId !== undefined && slackUserId !== null && !/^[A-Za-z0-9._-]{2,64}$/.test(slackUserId)) {
+      throw new ValidationError(`"${slackUserId}" is not a valid Slack user ID`);
+    }
+    const teamsUserId =
+      contact.teamsUserId === undefined ? undefined : contact.teamsUserId?.trim() || null;
+    if (teamsUserId !== undefined && teamsUserId !== null && teamsUserId.length > 200) {
+      throw new ValidationError('Teams user ID is too long');
+    }
+    return setUserContact(this.#pool, id, {
+      email,
+      notifyByEmail: contact.notifyByEmail,
+      slackUserId,
+      teamsUserId,
+      by,
+    });
   }
 
   /** An admin sets a new random password; all of the user's sessions end. */

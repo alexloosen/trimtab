@@ -13,6 +13,7 @@ import {
   type Case,
   type CaseStatus,
   type CaseSummary,
+  type DecisionChannel,
   type JsonObject,
   type RiskTier,
 } from '@trimtab/core';
@@ -611,10 +612,12 @@ export interface DecideActionInput {
   approve: boolean;
   by: Actor;
   comment?: string | null;
-  /** How the decision was made: in the console (default) or by replying to a notification mail. */
-  channel?: 'console' | 'email';
+  /** How the decision was made: in the console (default), by email reply, or from Slack/Teams. */
+  channel?: DecisionChannel;
   /** For email decisions: the reply's Message-ID. */
   viaMessageId?: string;
+  /** For Slack/Teams decisions: the verified chat user ID that clicked Approve/Reject. */
+  viaExternalUserId?: string;
 }
 
 /** A human approves or rejects a queued action. Throws ConflictError if it is no longer queued. */
@@ -664,6 +667,7 @@ export async function decideAction(pool: Pool, id: string, input: DecideActionIn
         tier: action.riskTier,
         channel: input.channel ?? 'console',
         ...(input.viaMessageId ? { viaMessageId: input.viaMessageId } : {}),
+        ...(input.viaExternalUserId ? { viaExternalUserId: input.viaExternalUserId } : {}),
       },
     });
     return action;

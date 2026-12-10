@@ -12,6 +12,8 @@ interface UserRow {
   locked_until: Date | null;
   email: string | null;
   notify_by_email: boolean;
+  slack_user_id: string | null;
+  teams_user_id: string | null;
   last_login_at: Date | null;
   created_at: Date;
   updated_at: Date;
@@ -25,6 +27,8 @@ function toUser(row: UserRow): User {
     status: row.status,
     email: row.email,
     notifyByEmail: row.notify_by_email,
+    slackUserId: row.slack_user_id,
+    teamsUserId: row.teams_user_id,
     lastLoginAt: row.last_login_at?.toISOString() ?? null,
     createdAt: row.created_at.toISOString(),
     updatedAt: row.updated_at.toISOString(),
@@ -278,22 +282,33 @@ export interface ContactInput {
   /** null removes the address. */
   email: string | null;
   notifyByEmail: boolean;
+  /** Optional Slack member ID (undefined keeps existing, null clears). */
+  slackUserId?: string | null;
+  /** Optional Microsoft Teams user ID (undefined keeps existing, null clears). */
+  teamsUserId?: string | null;
   by: Actor;
 }
 
 /** Sets where a person is reached and whether they are asked by email; audited without the address itself. */
 export async function setUserContact(pool: Pool, id: string, input: ContactInput): Promise<User> {
   return withTransaction(pool, async (client) => {
-    await lockUser(client, id);
+    const current = await lockUser(client, id);
+    const nextSlack = input.slackUserId === undefined ? current.slack_user_id : input.slackUserId;
+    const nextTeams = input.teamsUserId === undefined ? current.teams_user_id : input.teamsUserId;
     let row: UserRow | undefined;
     try {
       const updated = await client.query<UserRow>(
-        'UPDATE users SET email = $2, notify_by_email = $3, updated_at = now() WHERE id = $1 RETURNING *',
-        [id, input.email, input.notifyByEmail && input.email !== null],
+        'UPDATE users SET email = $2, notify_by_email = $3, slack_user_id = $4, teams_user_id = $5, updated_at = now() WHERE id = $1 RETURNING *',
+        [id, input.email, input.notifyByEmail && input.email !== null, nextSlack, nextTeams],
       );
       row = updated.rows[0];
     } catch (error) {
-      if ((error as { code?: string }).code === UNIQUE_VIOLATION) throw new ConflictError('Another user already has this email address');
+      if ((error as { code?: string }).code === UNIQUE_VIOLATION) {
+        const constraint = (error as { constraint?: string }).constraint ?? '';
+        if (constraint.includes('slack_user_id')) throw new ConflictError('Another user already has this Slack user ID');
+        if (constraint.includes('teams_user_id')) throw new ConflictError('Another user already has this Teams user ID');
+        throw new ConflictError('Another user already has this email address');
+      }
       throw error;
     }
     const user = toUser(row!);
@@ -301,7 +316,12 @@ export async function setUserContact(pool: Pool, id: string, input: ContactInput
       actor: input.by,
       eventType: 'user.contact_changed',
       subject: { type: 'user', id },
-      payload: { hasEmail: user.email !== null, notifyByEmail: user.notifyByEmail },
+      payload: {
+        hasEmail: user.email !== null,
+        notifyByEmail: user.notifyByEmail,
+        hasSlackUserId: user.slackUserId !== null,
+        hasTeamsUserId: user.teamsUserId !== null,
+      },
     });
     return user;
   });
@@ -319,6 +339,18 @@ export async function listEmailApprovers(pool: Pool): Promise<User[]> {
 
 export async function findUserByEmail(pool: Pool, email: string): Promise<User | null> {
   const result = await pool.query<UserRow>('SELECT * FROM users WHERE lower(email) = lower($1)', [email]);
+  const row = result.rows[0];
+  return row ? toUser(row) : null;
+}
+
+export async function findUserBySlackId(pool: Pool, slackUserId: string): Promise<User | null> {
+  const result = await pool.query<UserRow>('SELECT * FROM users WHERE slack_user_id = $1', [slackUserId]);
+  const row = result.rows[0];
+  return row ? toUser(row) : null;
+}
+
+export async function findUserByTeamsId(pool: Pool, teamsUserId: string): Promise<User | null> {
+  const result = await pool.query<UserRow>('SELECT * FROM users WHERE lower(teams_user_id) = lower($1)', [teamsUserId]);
   const row = result.rows[0];
   return row ? toUser(row) : null;
 }

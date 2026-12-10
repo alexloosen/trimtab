@@ -123,6 +123,9 @@ export function hasRole(role: Role, required: Role): boolean {
 export const USER_STATUSES = ['active', 'disabled'] as const;
 export type UserStatus = (typeof USER_STATUSES)[number];
 
+export const DECISION_CHANNELS = ['console', 'email', 'slack', 'teams'] as const;
+export type DecisionChannel = (typeof DECISION_CHANNELS)[number];
+
 /** A human account. Credentials are never part of this type. */
 export interface User {
   id: string;
@@ -134,6 +137,10 @@ export interface User {
   email: string | null;
   /** Whether approvers are asked by email to decide queued actions (ADR 0011). */
   notifyByEmail: boolean;
+  /** Verified Slack member ID (e.g. U01234567) for interactive T2 Slack approvals (Phase 9.2). */
+  slackUserId: string | null;
+  /** Verified Microsoft Teams user ID (AAD object ID / UPN) for interactive T2 Teams approvals (Phase 9.2). */
+  teamsUserId: string | null;
   lastLoginAt: string | null;
   createdAt: string;
   updatedAt: string;

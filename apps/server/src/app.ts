@@ -13,6 +13,7 @@ import { auditRoutes } from './routes/audit-routes.ts';
 import { identifyCaller } from './routes/auth.ts';
 import { authRoutes } from './routes/auth-routes.ts';
 import { caseRoutes } from './routes/case-routes.ts';
+import { chatRoutes } from './routes/chat-routes.ts';
 import { contextPackRoutes } from './routes/context-pack-routes.ts';
 import { IssueWatcher } from './github/issue-watcher.ts';
 import { PullRequestWatcher } from './github/pull-request-watcher.ts';
@@ -47,6 +48,7 @@ import {
   type RunnerOptions,
   type AnchorSink,
   type CallbackSender,
+  type ChatApprovalOptions,
   type SetupArea,
   type SettingsOptions,
   type PolicySource,
@@ -89,6 +91,8 @@ export interface TenantOptions {
   settings?: Omit<SettingsOptions, 'tenantId'>;
   /** Effective active tenant config for structured config views and dry-run connection checks. */
   config?: Config | null;
+  /** Optional Slack & Teams approval webhooks/signing secrets (overrides config.chat in tests). */
+  chat?: Partial<ChatApprovalOptions>;
   /** Releases connections held by this tenant's setup (e.g. SMTP transport) on reload or shutdown. */
   close?: () => void;
 }
@@ -245,6 +249,7 @@ export function buildApp(options: AppOptions): FastifyInstance {
         publicUrl,
         onError: logged(`Notification error${label}`),
       },
+      ...(tenant.chat ? { chat: tenant.chat } : {}),
     } satisfies Partial<ServiceOptions>);
     const mailWatcher = tenant.mail
       ? new ImapMailWatcher(tenant.mail.imap, deliverMail(services, tenant.mail.opensCases), {
@@ -312,6 +317,7 @@ export function buildApp(options: AppOptions): FastifyInstance {
       await api.register(auditRoutes);
       await api.register(reportRoutes);
       await api.register(contextPackRoutes);
+      await api.register(chatRoutes, { tenants });
     },
     { prefix: '/api' },
   );
