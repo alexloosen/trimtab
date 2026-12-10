@@ -70,3 +70,45 @@ test('agents without a role definition are reported', () => {
   assert.deepEqual(unknownRoles(parsePipeline(PIPELINE), ['intake']), ['clarifier']);
   assert.deepEqual(unknownRoles(parsePipeline(PIPELINE), ['intake', 'clarifier']), []);
 });
+
+test('deterministic propose rules parse, reject run+propose collisions, and do not require an LLM role', () => {
+  const pipeline = parsePipeline(`
+id: review-flow
+rules:
+  - name: review-pr
+    stage: Review
+    on: pr.updated
+    run: reviewer
+    task: Re-review the PR.
+  - name: queue-merge
+    stage: Release
+    on: pr.reviewed
+    when: { verdict: approved }
+    propose:
+      type: pr.merge
+      agent: release
+      method: squash
+      reason: Automated review approved the PR.
+`);
+  assert.equal(pipeline.rules[1]?.propose?.type, 'pr.merge');
+  assert.equal(pipeline.rules[1]?.propose?.method, 'squash');
+  assert.deepEqual(unknownRoles(pipeline, ['reviewer']), []);
+  assert.deepEqual(
+    rulesFor(pipeline, event('pr.updated', { repo: 'acme/app' })).map((r) => r.name),
+    ['review-pr'],
+  );
+  assert.throws(
+    () =>
+      parsePipeline(`
+id: bad
+rules:
+  - name: both
+    stage: Release
+    on: pr.reviewed
+    run: release
+    task: Merge.
+    propose: { type: pr.merge, agent: release, reason: Nope. }
+`),
+    /may set either run\/task or propose, not both/,
+  );
+});

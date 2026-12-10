@@ -53,6 +53,20 @@ const SUBMIT_REVIEW_BODY = {
   },
 } as const;
 
+interface UpdateCaseLinkBody {
+  externalRef?: string | null;
+  url?: string | null;
+}
+
+const UPDATE_CASE_LINK_BODY = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    externalRef: { type: ['string', 'null'], maxLength: 300 },
+    url: { anyOf: [{ type: 'null' }, { type: 'string', maxLength: 0 }, { type: 'string', pattern: '^https?://', maxLength: 2000 }] },
+  },
+} as const;
+
 interface OpenCaseBody {
   title: string;
   source?: string;
@@ -98,6 +112,16 @@ export const caseRoutes: FastifyPluginAsync = async (api) => {
 
   api.get<{ Params: IdParams }>('/cases/:id', { ...read, schema: { params: ID_PARAMS } }, async (request) =>
     servicesOf(request).cases.get(request.params.id),
+  );
+
+  api.patch<{ Params: IdParams; Body: UpdateCaseLinkBody }>(
+    '/cases/:id',
+    { onRequest: requireRole('approver'), schema: { params: ID_PARAMS, body: UPDATE_CASE_LINK_BODY } },
+    async (request) => servicesOf(request).cases.updateLink(request.params.id, request.body, actorOf(humanOf(request).user)),
+  );
+
+  api.get<{ Params: IdParams }>('/cases/:id/artifacts', { ...read, schema: { params: ID_PARAMS } }, async (request) =>
+    servicesOf(request).cases.artifacts(request.params.id),
   );
 
   api.post<{ Params: IdParams; Body: RestartCaseBody }>(

@@ -7,6 +7,7 @@ const text = (value: unknown) => (typeof value === 'string' ? value : '');
 /** Audit events that carry no more than their name and the repository. */
 const PULL_REQUEST_EVENTS: Record<string, PipelineEventName> = {
   'pull_request.tracked': 'pr.opened',
+  'pull_request.updated': 'pr.updated',
   'pull_request.merged': 'pr.merged',
   'pull_request.closed': 'pr.closed',
 };
@@ -53,7 +54,12 @@ export async function pipelineEventOf(pool: Pool, entry: AuditEntry): Promise<Pi
       return event('pr.commented', { repo: text(payload.repo), author: text(payload.author), fromTrimtab: payload.fromTrimtab === true, agent });
     }
     case 'pull_request.review':
-      return event('pr.reviewed', { repo: text(payload.repo), author: text(payload.author), verdict: text(payload.verdict) || 'commented' });
+      return event('pr.reviewed', {
+        repo: text(payload.repo),
+        author: text(payload.author),
+        verdict: text(payload.verdict) || 'commented',
+        ...(payload.fromTrimtab !== undefined ? { fromTrimtab: payload.fromTrimtab === true } : {}),
+      });
     case 'issue.comment': {
       const agent = typeof payload.actionId === 'string' ? (await getAction(pool, payload.actionId)).agentId : '';
       return event('issue.commented', { repo: text(payload.repo), author: text(payload.author), fromTrimtab: payload.fromTrimtab === true, agent });

@@ -14,6 +14,7 @@ const SUMMARIES: Record<string, (action: Action) => string> = {
   'git.push': (a) => `Pushed ${str(a.payload.commit).slice(0, 7)} to ${str(a.target.repo)}:${str(a.target.branch)}`,
   'pr.open': (a) => `Pull request on ${str(a.target.repo)}: ${str(a.payload.title)}`,
   'pr.comment': (a) => `Comment on ${str(a.target.repo)}#${str(a.target.pr)}`,
+  'pr.review': (a) => `Review (${str(a.payload.verdict)}) on ${str(a.target.repo)}#${str(a.target.pr)}: ${str(a.payload.summary)}`,
   'pr.merge': (a) => `Merged ${str(a.target.repo)}#${str(a.target.pr)}`,
   'issue.comment': (a) => `Comment on ${str(a.target.repo)}#${str(a.target.issue)}`,
   'issue.close': (a) => `Closed ${str(a.target.repo)}#${str(a.target.issue)}`,

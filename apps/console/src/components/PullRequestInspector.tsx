@@ -4,9 +4,12 @@ import type {
   PullRequestEventKind,
   PullRequestFile,
   PullRequestInspection,
+  PullRequestReviewGate,
+  PullRequestReviewStatus,
   PullRequestReviewVerdict,
   PullRequestWithEvents,
 } from '@trimtab/core';
+import { githubBranchUrl, githubCommitUrl } from '@trimtab/core/domain';
 import { useState, type FormEvent } from 'react';
 import { api } from '../api.ts';
 import { useRefresh } from '../lib/refresh.ts';
@@ -38,6 +41,14 @@ const OVERALL_LABEL: Record<PullRequestChecksOverall, { text: string; cls: strin
   pending: { text: 'Checks pending', cls: 'pr-check-pending' },
   none: { text: 'No CI checks', cls: 'pr-check-none' },
 };
+
+function reviewBadgeFor(status: PullRequestReviewStatus, gate?: PullRequestReviewGate): { text: string; cls: string } | null {
+  if (gate?.reviewerActive) return { text: 'Automated review running…', cls: 'pr-check-pending' };
+  if (status === 'approved' && !gate?.blocked) return { text: 'Auto-review approved', cls: 'pr-check-pass' };
+  if (status === 'changes_requested' && !gate?.blocked) return { text: 'Changes requested', cls: 'pr-check-fail' };
+  if (gate?.required) return { text: 'Pending automated review', cls: 'pr-check-pending' };
+  return null;
+}
 
 interface DiffLine {
   kind: 'hunk' | 'add' | 'del' | 'context' | 'meta';
@@ -148,15 +159,28 @@ function ChecksList({ checks }: { checks: PullRequestCheck[] }) {
   );
 }
 
-function ReviewForm({ pullRequestId, onSubmitted }: { pullRequestId: string; onSubmitted: () => void }) {
+function ReviewForm({
+  pullRequestId,
+  gate,
+  onSubmitted,
+}: {
+  pullRequestId: string;
+  gate?: PullRequestReviewGate;
+  onSubmitted: () => void;
+}) {
   const toast = useToast();
   const [verdict, setVerdict] = useState<PullRequestReviewVerdict>('comment');
   const [body, setBody] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const approveBlocked = gate?.blocked === true;
 
   async function submit(event: FormEvent) {
     event.preventDefault();
+    if (verdict === 'approve' && approveBlocked) {
+      setError(gate?.reason ?? 'Waiting for automated review to finish before approving.');
+      return;
+    }
     if (verdict !== 'approve' && !body.trim()) {
       setError('Write a comment explaining your feedback.');
       return;
@@ -186,19 +210,28 @@ function ReviewForm({ pullRequestId, onSubmitted }: { pullRequestId: string; onS
               ['changes_requested', 'Request changes'],
               ['approve', 'Approve'],
             ] as const
-          ).map(([id, label]) => (
-            <button
-              key={id}
-              type="button"
-              className={verdict === id ? 'button small primary' : 'button small'}
-              onClick={() => setVerdict(id)}
-              disabled={busy}
-            >
-              {label}
-            </button>
-          ))}
+          ).map(([id, label]) => {
+            const disabled = busy || (id === 'approve' && approveBlocked);
+            return (
+              <button
+                key={id}
+                type="button"
+                className={verdict === id ? 'button small primary' : 'button small'}
+                onClick={() => setVerdict(id)}
+                disabled={disabled}
+                title={id === 'approve' && approveBlocked ? (gate?.reason ?? 'Waiting for automated review') : undefined}
+              >
+                {label}
+              </button>
+            );
+          })}
         </div>
       </div>
+      {approveBlocked && (
+        <p className="hint small" style={{ margin: '4px 0 0' }}>
+          {gate?.reason}
+        </p>
+      )}
       <textarea
         rows={3}
         value={body}
@@ -218,7 +251,11 @@ function ReviewForm({ pullRequestId, onSubmitted }: { pullRequestId: string; onS
         </p>
       )}
       <div className="row">
-        <button type="submit" className={verdict === 'changes_requested' ? 'button small danger' : 'button small primary'} disabled={busy}>
+        <button
+          type="submit"
+          className={verdict === 'changes_requested' ? 'button small danger' : 'button small primary'}
+          disabled={busy || (verdict === 'approve' && approveBlocked)}
+        >
           {busy ? 'Submitting…' : verdict === 'changes_requested' ? 'Request changes' : verdict === 'approve' ? 'Submit approval' : 'Post comment'}
         </button>
       </div>
@@ -244,11 +281,16 @@ export function PullRequestInspector({
   const [showDiff, setShowDiff] = useState(!compact);
 
   const data = inspection.data;
-  const events = data?.pullRequest.events ?? pull.events;
+  const currentPull = data?.pullRequest ?? pull;
+  const events = currentPull.events ?? pull.events;
   const files = data?.files ?? [];
   const checks = data?.checks ?? [];
   const commits = data?.commits ?? [];
   const overall = OVERALL_LABEL[data?.checksOverall ?? 'none'];
+  const reviewGate = currentPull.reviewGate;
+  const reviewBadge = pull.state === 'open' ? reviewBadgeFor(currentPull.reviewStatus, reviewGate) : null;
+  const prBody = data?.body?.trim() || null;
+  const longPrBody = Boolean(prBody && (prBody.length > 260 || prBody.split('\n').length > 5));
   const visibleFiles = selectedFile === '__all__' ? files : files.filter((file) => file.filename === selectedFile);
   const mayReview = can(user, 'approver') && pull.state === 'open';
 
@@ -257,12 +299,21 @@ export function PullRequestInspector({
       <header className="message-head">
         <span className={`badge status pr-${pull.state}`}>{data?.draft && pull.state === 'open' ? 'draft' : pull.state}</span>
         <strong>
-          {pull.repo}#{pull.number}
+          <a href={pull.url} target="_blank" rel="noreferrer">
+            {pull.repo}#{pull.number}
+          </a>
         </strong>
         {data?.title && <span className="pr-title">{data.title}</span>}
         <span className="muted small">
-          <code>{pull.head}</code> → <code>{pull.base}</code>
+          <a href={githubBranchUrl(pull.repo, pull.head)} target="_blank" rel="noreferrer">
+            <code>{pull.head}</code>
+          </a>{' '}
+          →{' '}
+          <a href={githubBranchUrl(pull.repo, pull.base)} target="_blank" rel="noreferrer">
+            <code>{pull.base}</code>
+          </a>
         </span>
+        {reviewBadge && <span className={`badge ${reviewBadge.cls}`}>{reviewBadge.text}</span>}
         <span className="spacer" />
         {data?.live && (
           <>
@@ -283,6 +334,29 @@ export function PullRequestInspector({
           </span>
         )}
       </header>
+
+      {reviewGate?.blocked && (
+        <div className="callout info small" style={{ marginTop: 8 }}>
+          <strong>{reviewGate.reviewerActive ? 'Automated review in progress' : 'Waiting for automated review'}:</strong>{' '}
+          {reviewGate.reason}
+        </div>
+      )}
+      {!reviewGate?.blocked && currentPull.reviewStatus === 'changes_requested' && pull.state === 'open' && (
+        <div className="callout warn small" style={{ marginTop: 8 }}>
+          <strong>Changes requested by automated review{currentPull.reviewedBy ? ` (${currentPull.reviewedBy})` : ''}:</strong>{' '}
+          {currentPull.reviewSummary ?? 'Review the findings below before approving.'}
+        </div>
+      )}
+
+      {prBody && (
+        longPrBody ? (
+          <Disclosure title="Pull request description">
+            <p className="mail-body">{prBody}</p>
+          </Disclosure>
+        ) : (
+          <p className="mail-body pr-description">{prBody}</p>
+        )
+      )}
 
       {inspection.loading && !data && <p className="muted small">Loading diff and CI checks…</p>}
       {data?.error && <p className="muted small">Could not load live diff from GitHub: {data.error}</p>}
@@ -345,13 +419,22 @@ export function PullRequestInspector({
       {!compact && data?.live && commits.length > 0 && (
         <Disclosure title={`Commits (${commits.length})`}>
           <ul className="pr-commits-list">
-            {commits.map((commit) => (
-              <li key={commit.sha} className="small">
-                <code>{commit.sha.slice(0, 7)}</code>{' '}
-                <span>{commit.message.split('\n')[0]}</span>{' '}
-                <span className="muted">by {commit.author}</span>
-              </li>
-            ))}
+            {commits.map((commit) => {
+              const commitHref = commit.url ?? (pull.url.startsWith('https://github.com/') ? githubCommitUrl(pull.repo, commit.sha) : null);
+              return (
+                <li key={commit.sha} className="small">
+                  {commitHref ? (
+                    <a href={commitHref} target="_blank" rel="noreferrer">
+                      <code>{commit.sha.slice(0, 7)}</code>
+                    </a>
+                  ) : (
+                    <code>{commit.sha.slice(0, 7)}</code>
+                  )}{' '}
+                  <span>{commit.message.split('\n')[0]}</span>{' '}
+                  <span className="muted">by {commit.author}</span>
+                </li>
+              );
+            })}
           </ul>
         </Disclosure>
       )}
@@ -366,6 +449,14 @@ export function PullRequestInspector({
                 <span className="muted">
                   <Time iso={event.occurredAt} />
                 </span>
+                {event.url && (
+                  <>
+                    {' · '}
+                    <a href={event.url} target="_blank" rel="noreferrer">
+                      GitHub ↗
+                    </a>
+                  </>
+                )}
               </p>
               {event.body && <p className="mail-body">{event.body}</p>}
             </li>
@@ -375,19 +466,34 @@ export function PullRequestInspector({
 
       {!compact && events.length === 0 && !data?.live && <p className="muted small">No comments or reviews yet.</p>}
 
-      {!compact && mayReview && <ReviewForm pullRequestId={pull.id} onSubmitted={bump} />}
+      {!compact && mayReview && <ReviewForm pullRequestId={pull.id} gate={reviewGate} onSubmitted={bump} />}
     </article>
   );
 }
 
 /**
- * Compact PR diff & CI check preview embedded directly inside ActionCard for `pr.merge`, `pr.comment`,
- * and `pr.open` so approvers can review code changes right inside the Inbox.
+ * PR diff & CI check preview embedded directly inside ActionCard for `pr.merge`, `pr.comment`,
+ * and `pr.review`. Uses full layout when unified inside Case Overview, compact in Inbox.
  */
-export function ActionPullRequestPreview({ caseId, repo, prNumber }: { caseId: string; repo: string; prNumber: number }) {
+export function ActionPullRequestPreview({
+  caseId,
+  repo,
+  prNumber,
+  pull,
+  compact = true,
+}: {
+  caseId: string;
+  repo: string;
+  prNumber: number;
+  pull?: PullRequestWithEvents | null;
+  compact?: boolean;
+}) {
   const { version } = useRefresh();
-  const pulls = useResource(`case-prs:${caseId}:${version}`, () => api.casePullRequests(caseId));
-  const matched = pulls.data?.find((candidate) => candidate.repo === repo && candidate.number === prNumber);
+  const pulls = useResource(
+    pull ? `case-prs:skip:${pull.id}` : `case-prs:${caseId}:${version}`,
+    () => (pull ? Promise.resolve([]) : api.casePullRequests(caseId)),
+  );
+  const matched = pull ?? pulls.data?.find((candidate) => candidate.repo === repo && candidate.number === prNumber) ?? null;
   if (!matched) return null;
-  return <PullRequestInspector pull={matched} compact />;
+  return <PullRequestInspector pull={matched} compact={compact} />;
 }

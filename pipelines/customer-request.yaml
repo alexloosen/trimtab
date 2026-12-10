@@ -68,35 +68,31 @@ rules:
     stage: Review
     on: pr.opened
     run: reviewer
-    task: The implementer opened a pull request. Review it against the specification.
+    task: The implementer opened a pull request. Review it against the specification and submit a structured verdict with pr_review.
 
-  # Trimtab opens pull requests with its token, so on a one-person team nobody can approve them on
-  # GitHub (no one may approve their own). The reviewer agent's comment is the review then, and the
-  # merge waits for a person in Trimtab. If the reviewer asks for changes, release doesn't merge;
-  # a person starts the implementer on the case page. The rule waits until Trimtab has seen the
-  # comment on GitHub, so release can read it.
-  - name: release-after-agent-review
-    stage: Release
-    on: pr.commented
-    when: { fromTrimtab: true, agent: reviewer }
-    run: release
-    task: >
-      The reviewer agent posted its review on the pull request. Read it with case_pull_requests.
-      If it approves, propose the merge; if it asks for changes, don't merge and say so.
+  - name: review-updated-pull-request
+    stage: Review
+    on: pr.updated
+    run: reviewer
+    task: New commits were pushed to the pull request. Re-review the updated diff and submit a structured verdict with pr_review.
 
   - name: rework-requested-changes
     stage: Implementing
     on: pr.reviewed
     when: { verdict: changes_requested }
     run: implementer
-    task: A reviewer asked for changes on the pull request. Read the review with case_pull_requests, address it, and push again.
+    task: A reviewer requested changes on the pull request. Read the findings with case_pull_requests, address them, and push again.
 
-  - name: release-approved-pull-request
+  # Once automated or human review approves the pull request, queue pr.merge directly for human
+  # approval without spending an extra LLM relay run. The release role stays reserved for deployments.
+  - name: queue-merge-after-review
     stage: Release
     on: pr.reviewed
     when: { verdict: approved }
-    run: release
-    task: A reviewer approved the pull request. Check that it can be merged, and propose the merge.
+    propose:
+      type: pr.merge
+      agent: release
+      reason: Automated review approved the pull request; ready for human merge approval.
 
   - name: report-back-after-merge
     stage: Reporting back

@@ -152,8 +152,34 @@ export function createServices(pool: Pool, policy: PolicySource, options: Partia
   const callbacks = new CallbackService(pool, options.callbacks ?? DEFAULT_CALLBACK_OPTIONS);
   // Policy changes are carried out by Trimtab itself, whatever the other connectors are.
   const catalog = (options.catalog ?? defaultCatalog()).with(new PolicyConnector(policyVersions));
+  const pipelineOptions = options.pipeline ?? DEFAULT_PIPELINE_OPTIONS;
+  const automatedReviewEnabled = () =>
+    Boolean(pipelineOptions.pipeline?.rules.some((rule) => rule.run === 'reviewer' && (rule.on === 'pr.opened' || rule.on === 'pr.updated')));
+  const tenantId = options.tenantId ?? DEFAULT_TENANT_ID;
+  const runs = new AgentRunService(pool, options.runner ?? DEFAULT_RUNNER_OPTIONS, async () => (await policy.current()).costBudgets, tenantId);
+  const pullRequests = new PullRequestService(pool, options.githubApi ?? null, {
+    automatedReviewEnabled,
+    hasActiveReviewer: (caseId) => runs.hasActiveRun(caseId, 'reviewer'),
+  });
   const execution = new ExecutionService(pool, catalog, options.execution ?? DEFAULT_EXECUTION_OPTIONS, {
-    pullRequestTracked: (action, pullRequest) => void approvals.notifyPullRequest(action, pullRequest),
+    pullRequestTracked: (action, pullRequest) => {
+      // Hold human PR notifications until automated review finishes when a reviewer pipeline rule is active.
+      if (!automatedReviewEnabled()) void approvals.notifyPullRequest(action, pullRequest);
+    },
+    pullRequestReviewed: (_action, pullRequest) => {
+      // If a pr.merge was already queued while review was pending, release its notification now that review passed.
+      if (pullRequest.reviewStatus !== 'approved') return;
+      void actions
+        .list({ caseId: pullRequest.caseId, status: 'queued' })
+        .then((queued) => {
+          for (const candidate of queued) {
+            if (candidate.type === 'pr.merge' && candidate.target.repo === pullRequest.repo && candidate.target.pr === pullRequest.number) {
+              void approvals.notifyQueued(candidate);
+            }
+          }
+        })
+        .catch(() => undefined);
+    },
   });
   const { mailer, ...notificationOptions } = options.notifications ?? DEFAULT_NOTIFICATION_OPTIONS;
   // Actions and approvals depend on each other (notifications and replies), as do actions and
@@ -162,13 +188,22 @@ export function createServices(pool: Pool, policy: PolicySource, options: Partia
     // The executor only acts if its loop was started (see buildApp's runBackgroundJobs).
     approved: () => execution.kick(),
     queued: (action) => void approvals.notifyQueued(action),
+    shouldNotifyQueued: async (action) => {
+      if (action.type === 'pr.merge' && typeof action.target.repo === 'string' && typeof action.target.pr === 'number') {
+        return !(await pullRequests.isReviewBlocking(action.target.repo, action.target.pr));
+      }
+      return true;
+    },
+    beforeApprove: async (action) => {
+      if (action.type === 'pr.merge' && typeof action.target.repo === 'string' && typeof action.target.pr === 'number') {
+        await pullRequests.assertReviewCompleteForApproval(action.target.repo, action.target.pr);
+      }
+    },
     repeatTripped: (breaker, action) => breakers.repeatTripped(breaker, action),
     decided: (action) => trustRamp.decided(action),
     acceptsCallback: (url) => callbacks.accepts(url),
   });
   const approvals = new ApprovalMailService(pool, actions, mailer, notificationOptions);
-  const tenantId = options.tenantId ?? DEFAULT_TENANT_ID;
-  const runs = new AgentRunService(pool, options.runner ?? DEFAULT_RUNNER_OPTIONS, async () => (await policy.current()).costBudgets, tenantId);
   const switches = new SwitchService(pool, runs);
   const agents = new AgentService(pool, tenantId);
   const cases = new CaseService(pool);
@@ -178,7 +213,6 @@ export function createServices(pool: Pool, policy: PolicySource, options: Partia
   const breakers = new BreakerService(pool, policy, switches, options.breakers ?? DEFAULT_BREAKER_OPTIONS);
   const setup = new SetupService(catalog, actions, policy, options.setup ?? []);
   const settings = new SettingsService(pool, { ...(options.settings ?? DEFAULT_SETTINGS_OPTIONS), tenantId });
-  const pipelineOptions = options.pipeline ?? DEFAULT_PIPELINE_OPTIONS;
   const config = new ConfigService(setup, settings, runs, {
     tenantId,
     config: options.config?.config ?? null,
@@ -191,7 +225,7 @@ export function createServices(pool: Pool, policy: PolicySource, options: Partia
     tenantId,
     agents,
     runs,
-    pipeline: new PipelineService(pool, runs, switches, pipelineOptions),
+    pipeline: new PipelineService(pool, runs, switches, pipelineOptions, actions),
     switches,
     incidents: new IncidentService(pool, switches, policyChanges),
     breakers,
@@ -201,7 +235,7 @@ export function createServices(pool: Pool, policy: PolicySource, options: Partia
     firstAdmin: new FirstAdminService(pool, auth),
     cases,
     messages: new MessageService(pool),
-    pullRequests: new PullRequestService(pool, options.githubApi ?? null),
+    pullRequests,
     actions,
     policy,
     policyVersions,

@@ -9,6 +9,7 @@ import type {
   AuditAnchor,
   AuditEntry,
   Case,
+  CaseArtifact,
   CasePipeline,
   CaseSummary,
   ChainStatus,
@@ -265,6 +266,9 @@ export const api = {
   deleteCase: (id: string) =>
     request<{ deleted: true; id: string; number: number; title: string }>('DELETE', `/cases/${id}`),
   case: (id: string) => request<Case>('GET', `/cases/${id}`),
+  updateCaseLink: (id: string, body: { externalRef?: string | null; url?: string | null }) =>
+    request<Case>('PATCH', `/cases/${id}`, body),
+  caseArtifacts: (id: string) => request<CaseArtifact[]>('GET', `/cases/${id}/artifacts`),
   caseActions: (id: string) => request<Action[]>('GET', `/cases/${id}/actions`),
   caseMessages: (id: string) => request<Message[]>('GET', `/cases/${id}/messages`),
   addCaseNote: (caseId: string, note: { text: string; startRole?: string; repo?: string }) =>

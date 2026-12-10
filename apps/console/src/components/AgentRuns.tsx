@@ -1,5 +1,5 @@
 import type { AgentRun, RunOutputChunk, RunStatus } from '@trimtab/core';
-import { isRunActive } from '@trimtab/core/domain';
+import { githubBranchUrl, githubRepoUrl, isRunActive } from '@trimtab/core/domain';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { api, type RunnerInfo } from '../api.ts';
 import { useRefresh } from '../lib/refresh.ts';
@@ -92,12 +92,37 @@ function RunLiveStream({ run }: { run: AgentRun }) {
   );
 }
 
-function RunCard({ run, mayDecide }: { run: AgentRun; mayDecide: boolean }) {
+const RESULT_PREVIEW_CHARS = 280;
+const RESULT_PREVIEW_LINES = 4;
+
+function CollapsibleRunResult({ text }: { text: string }) {
+  const [expanded, setExpanded] = useState(false);
+  const lines = text.split('\n');
+  const isLong = text.length > RESULT_PREVIEW_CHARS || lines.length > RESULT_PREVIEW_LINES;
+  if (!isLong) return <p className="mail-body">{text}</p>;
+  const preview =
+    lines.length > RESULT_PREVIEW_LINES
+      ? `${lines.slice(0, RESULT_PREVIEW_LINES).join('\n').slice(0, RESULT_PREVIEW_CHARS).trimEnd()}…`
+      : `${text.slice(0, RESULT_PREVIEW_CHARS).trimEnd()}…`;
+  return (
+    <div className="stack-xs">
+      <p className="mail-body">{expanded ? text : preview}</p>
+      <div>
+        <button type="button" className="link-button small" onClick={() => setExpanded((open) => !open)}>
+          {expanded ? 'Show less' : 'Show full output'}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function RunCard({ run, mayDecide, defaultCollapsed = false }: { run: AgentRun; mayDecide: boolean; defaultCollapsed?: boolean }) {
   const { bump } = useRefresh();
   const toast = useToast();
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [collapsed, setCollapsed] = useState(defaultCollapsed && !isRunActive(run.status));
   const took = duration(run);
 
   async function cancel() {
@@ -132,7 +157,13 @@ function RunCard({ run, mayDecide }: { run: AgentRun; mayDecide: boolean }) {
         )}
         {run.workspace && (
           <span className="muted small">
-            <code>{run.workspace.branch}</code> of {run.workspace.repo}
+            <a href={githubBranchUrl(run.workspace.repo, run.workspace.branch)} target="_blank" rel="noreferrer">
+              <code>{run.workspace.branch}</code>
+            </a>{' '}
+            of{' '}
+            <a href={githubRepoUrl(run.workspace.repo)} target="_blank" rel="noreferrer">
+              {run.workspace.repo}
+            </a>
           </span>
         )}
         <span className="spacer" />
@@ -143,14 +174,31 @@ function RunCard({ run, mayDecide }: { run: AgentRun; mayDecide: boolean }) {
           {run.costUsd !== null && ` · ${run.costUsd.toFixed(2)} USD`}
           {run.costUsd === null && run.inputTokens !== null && ` · ${(run.inputTokens + (run.outputTokens ?? 0)).toLocaleString('en')} tokens`}
         </span>
+        {!isRunActive(run.status) && (
+          <button type="button" className="link-button small" onClick={() => setCollapsed((prev) => !prev)}>
+            {collapsed ? 'Expand' : 'Collapse'}
+          </button>
+        )}
       </header>
-      <details>
-        <summary className="small">Task</summary>
-        <p className="mail-body">{run.task}</p>
-      </details>
-      {run.result && <p className="mail-body">{run.result}</p>}
-      {run.error && <p className="error-note">{run.error}</p>}
-      <RunLiveStream run={run} />
+      {collapsed ? (
+        <p className="muted small" style={{ margin: '4px 0 0' }}>
+          {run.error
+            ? `Error: ${run.error.slice(0, 140)}${run.error.length > 140 ? '…' : ''}`
+            : run.result
+              ? `${run.result.split('\n')[0]?.slice(0, 140)}${run.result.length > 140 ? '…' : ''}`
+              : 'No output recorded.'}
+        </p>
+      ) : (
+        <>
+          <details>
+            <summary className="small">Task</summary>
+            <p className="mail-body">{run.task}</p>
+          </details>
+          {run.result && <CollapsibleRunResult text={run.result} />}
+          {run.error && <p className="error-note">{run.error}</p>}
+          <RunLiveStream run={run} />
+        </>
+      )}
       {error && (
         <p className="error-note" role="alert">
           {error}
@@ -278,8 +326,13 @@ export function AgentRuns({
           Agent runs are not enabled yet. Configure an AI runtime under <a href="#/settings/runtimes">Settings → AI Runtimes</a>.
         </p>
       )}
-      {runs.map((run) => (
-        <RunCard key={run.id} run={run} mayDecide={mayDecide} />
+      {runs.map((run, index) => (
+        <RunCard
+          key={run.id}
+          run={run}
+          mayDecide={mayDecide}
+          defaultCollapsed={index > 0 || run.status === 'failed' || run.status === 'cancelled' || run.status === 'timed_out' || run.status === 'interrupted'}
+        />
       ))}
     </div>
   );

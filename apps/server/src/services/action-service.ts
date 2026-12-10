@@ -31,6 +31,10 @@ export interface AmendActionCommand {
 export interface ActionEvents {
   approved?: (action: Action) => void;
   queued?: (action: Action) => void;
+  /** Optional gate before notifying approvers of a queued action (e.g. hold `pr.merge` notice until automated review finishes). */
+  shouldNotifyQueued?: (action: Action) => Promise<boolean>;
+  /** Optional guard run before a human approves a queued action (e.g. mandatory automated PR review gate). */
+  beforeApprove?: (action: Action) => Promise<void>;
   /** A repeat breaker held this proposal (ADR 0015); awaited, so the agent hears back once it is stopped. */
   repeatTripped?: (breaker: string, action: Action) => Promise<void>;
   /** A person decided it (the trust ramp looks at the track record, ADR 0020); awaited, never throws. */
@@ -106,7 +110,10 @@ export class ActionService {
       };
     });
     if (action.status === 'approved') this.#events.approved?.(action);
-    if (action.status === 'queued') this.#events.queued?.(action);
+    if (action.status === 'queued') {
+      const notify = this.#events.shouldNotifyQueued ? await this.#events.shouldNotifyQueued(action) : true;
+      if (notify) this.#events.queued?.(action);
+    }
     if (tripped) await this.#events.repeatTripped?.(tripped.name, action);
     return action;
   }
@@ -150,8 +157,12 @@ export class ActionService {
     });
   }
 
-  /** A human approves or rejects a queued action. Throws ConflictError if it isn't queued. */
+  /** A human approves or rejects a queued action. Throws ConflictError if it isn't queued or gated. */
   async decide(id: string, command: DecideActionCommand): Promise<Action> {
+    if (command.approve && this.#events.beforeApprove) {
+      const existing = await getAction(this.#pool, id);
+      if (existing.status === 'queued') await this.#events.beforeApprove(existing);
+    }
     const comment = command.comment?.trim() || null;
     const action = await decideAction(this.#pool, id, { ...command, comment });
     if (action.status === 'approved') this.#events.approved?.(action);

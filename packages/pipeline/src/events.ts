@@ -20,13 +20,15 @@ export const PIPELINE_EVENTS = {
   'run.finished': { agent: 'string', status: 'string' },
   /** A pull request of the case was opened. */
   'pr.opened': { repo: 'string' },
+  /** New commits were pushed to an open pull request of the case. */
+  'pr.updated': { repo: 'string' },
   /**
    * Someone commented on it. For an agent's pr.comment, `fromTrimtab` and the `agent`; it fires once
    * Trimtab sees the comment on GitHub, so whoever acts on it can read it.
    */
   'pr.commented': { repo: 'string', author: 'string', fromTrimtab: 'boolean', agent: 'string' },
   /** A review was submitted: approved, changes_requested, commented or dismissed. */
-  'pr.reviewed': { repo: 'string', author: 'string', verdict: 'string' },
+  'pr.reviewed': { repo: 'string', author: 'string', verdict: 'string', fromTrimtab: 'boolean' },
   'pr.merged': { repo: 'string' },
   'pr.closed': { repo: 'string' },
   /** Someone commented on a synced GitHub issue. */

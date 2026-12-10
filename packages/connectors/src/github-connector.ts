@@ -38,11 +38,12 @@ const REPO_NAME = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
  */
 export class GithubConnector implements Connector {
   readonly id = 'github';
-  readonly actionTypes: readonly ActionTypeSpec[] = ['git.push', 'pr.open', 'pr.comment', 'pr.merge', 'issue.comment', 'issue.close'].map(actionType);
+  readonly actionTypes: readonly ActionTypeSpec[] = ['git.push', 'pr.open', 'pr.comment', 'pr.review', 'pr.merge', 'issue.comment', 'issue.close'].map(actionType);
   readonly undo: readonly UndoMethod[] = [
     { type: 'git.push', how: 'Puts the branch back where it was, or deletes it if the push created it', restores: true },
     { type: 'pr.open', how: 'Closes the pull request', restores: true },
     { type: 'pr.comment', how: 'Deletes the comment', restores: true },
+    { type: 'pr.review', how: 'Deletes the review comment', restores: true },
     // The merge stays in the history, and whoever pulled or deployed in between saw it: a counter-action.
     { type: 'pr.merge', how: 'Pushes a commit to the base branch that reverts the merge', restores: false },
     { type: 'issue.comment', how: 'Deletes the comment', restores: true },
@@ -100,7 +101,8 @@ export class GithubConnector implements Connector {
         await this.#api.closePull(repo, number);
         return { summary: `Closed ${repo}#${number}`, url: pull.html_url };
       }
-      case 'pr.comment': {
+      case 'pr.comment':
+      case 'pr.review': {
         if (typeof result.commentId !== 'number') throw new Error("The comment's id was not recorded; delete it on GitHub");
         const deleted = await this.#api.deleteComment(repo, result.commentId);
         return { summary: `${deleted ? 'Deleted' : 'Already deleted:'} the comment on ${repo}#${String(original.target.pr)}` };
@@ -126,11 +128,13 @@ export class GithubConnector implements Connector {
     const repo = this.#allowedRepo(String(action.target.repo));
     switch (action.type) {
       case 'git.push':
-        return this.#push(repo, String(action.target.branch), String(action.payload.commit));
+        return this.#push(repo, String(action.target.branch), String(action.payload.commit), context);
       case 'pr.open':
         return this.#open(action, repo, context);
       case 'pr.comment':
         return this.#comment(action, repo, Number(action.target.pr));
+      case 'pr.review':
+        return this.#review(action, repo, Number(action.target.pr), context);
       case 'pr.merge':
         return this.#merge(repo, Number(action.target.pr), typeof action.payload.method === 'string' ? action.payload.method : 'merge');
       case 'issue.comment':
@@ -177,7 +181,7 @@ export class GithubConnector implements Connector {
     return { summary, repo, commit: reverted.commit, commits: [commit] };
   }
 
-  async #push(repo: string, branch: string, commit: string): Promise<ConnectorResult> {
+  async #push(repo: string, branch: string, commit: string, context?: ExecutionContext): Promise<ConnectorResult> {
     const git = (args: string[]) => this.#workspace.git(repo, args);
     await git(['check-ref-format', '--branch', branch]).catch(() => {
       throw new Error(`"${branch}" is not a valid branch name`);
@@ -195,6 +199,7 @@ export class GithubConnector implements Connector {
     const commits = (await this.#workspace.commitsSince(repo, commit, before)).map((info) => this.#commitRef(repo, info));
     // No --force: a branch that moved elsewhere makes the push fail instead of losing commits.
     await git(['push', '--porcelain', remote, `${commit}:${ref}`]);
+    await context?.recordPullRequestPush?.({ repo, branch, headSha: commit });
     return { summary, repo, commit, branch, previous: before, commits };
   }
 
@@ -213,9 +218,47 @@ export class GithubConnector implements Connector {
         // The default policy rates pr.open as harmless because it is a draft.
         draft: action.payload.draft !== false,
       }));
-    await context.recordPullRequest({ repo, number: pull.number, url: pull.html_url, head, base });
+    await context.recordPullRequest({ repo, number: pull.number, url: pull.html_url, head, base, headSha: pull.head.sha ?? null, draft: pull.draft });
     const summary = `Pull request ${repo}#${pull.number}: ${existing ? `${existing.html_url} (was open already)` : title}`;
-    return { summary, number: pull.number, url: pull.html_url };
+    return { summary, number: pull.number, url: pull.html_url, headSha: pull.head.sha ?? null };
+  }
+
+  async #review(action: Action, repo: string, number: number, context: ExecutionContext): Promise<ConnectorResult> {
+    const rawVerdict = action.payload.verdict === 'approve' ? 'approve' : 'changes_requested';
+    const verdict = rawVerdict === 'approve' ? 'approved' : 'changes_requested';
+    const summaryText = String(action.payload.summary).trim();
+    const findings = Array.isArray(action.payload.findings)
+      ? action.payload.findings.filter((item): item is string => typeof item === 'string' && item.trim() !== '').map((item) => item.trim())
+      : [];
+    const pull = await this.#api.getPull(repo, number);
+    const headSha = typeof action.payload.commit === 'string' && action.payload.commit ? action.payload.commit : (pull.head.sha ?? null);
+
+    const heading = rawVerdict === 'approve' ? '**Automated review — Approved**' : '**Automated review — Changes requested**';
+    const parts = [heading, summaryText];
+    if (findings.length > 0) {
+      parts.push(findings.map((finding, idx) => `${idx + 1}. ${finding}`).join('\n'));
+    }
+    const cleanBody = parts.join('\n\n');
+    const marker = actionMarker(action.id);
+    const earlier = (await this.#api.listComments(repo, number)).find((comment) => comment.body.includes(marker));
+    const comment = earlier ?? (await this.#api.createComment(repo, number, `${cleanBody}\n\n${marker}`));
+
+    await context.recordPullRequestReview?.({
+      repo,
+      number,
+      verdict,
+      headSha,
+      summary: summaryText,
+      body: cleanBody,
+      url: comment.html_url,
+      externalId: `comment:${comment.id}`,
+      actionId: action.id,
+      agentId: action.agentId,
+    });
+
+    const shortSha = headSha ? ` (${headSha.slice(0, 7)})` : '';
+    const summary = `${rawVerdict === 'approve' ? 'Approved' : 'Requested changes on'} ${repo}#${number}${shortSha}${earlier ? ' (posted before a retry)' : ''}`;
+    return { summary, url: comment.html_url, commentId: comment.id, verdict, headSha };
   }
 
   async #comment(action: Action, repo: string, number: number): Promise<ConnectorResult> {

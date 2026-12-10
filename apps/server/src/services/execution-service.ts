@@ -1,4 +1,18 @@
-import { caseReference, EXECUTOR, undoneTypeOf, type Action, type OutboxEntry } from '@trimtab/core';
+import {
+  caseReference,
+  commitsIn,
+  EXECUTOR,
+  externalLinkLabel,
+  githubBranchUrl,
+  githubCommitUrl,
+  githubCompareUrl,
+  githubRepoUrl,
+  shortSha,
+  undoneTypeOf,
+  type Action,
+  type OutboxEntry,
+  type PullRequest,
+} from '@trimtab/core';
 import type { Connector, ConnectorCatalog, ConnectorResult, ExecutionContext, OpenedPullRequest } from '@trimtab/connectors';
 import {
   claimNextAction,
@@ -8,9 +22,12 @@ import {
   getCase,
   listMessages,
   listOutbox,
+  recordAutomatedPullRequestReview,
   recordOutboxEntry,
   recordOutgoingMessage,
+  syncOpenPullRequestsForPush,
   trackPullRequest,
+  upsertCaseArtifact,
   type Pool,
 } from '@trimtab/db';
 
@@ -37,6 +54,8 @@ export const DEFAULT_EXECUTION_OPTIONS: ExecutionOptions = {
 export interface ExecutionHooks {
   /** An action opened a pull request that is new to Trimtab, e.g. to tell people it waits for review. */
   pullRequestTracked?: (action: Action, pullRequest: OpenedPullRequest) => void;
+  /** An automated `pr.review` action recorded a structured verdict on a tracked pull request. */
+  pullRequestReviewed?: (action: Action, pullRequest: PullRequest) => void;
 }
 
 export class ExecutionService {
@@ -63,9 +82,130 @@ export class ExecutionService {
       const connector = this.#catalog.connectorFor(action.type);
       const context = await this.#contextFor(action, connector.id);
       const result = undoneTypeOf(action.type) === null ? await connector.execute(action, context) : await this.#compensate(connector, action, context);
-      return await completeAction(this.#pool, action.id, result);
+      const completed = await completeAction(this.#pool, action.id, result);
+      await this.#recordArtifacts(completed, result).catch(() => undefined);
+      return completed;
     } catch (error) {
       return failAction(this.#pool, action.id, error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  /** Records structured Git and external ticket artifacts produced by an executed action. */
+  async #recordArtifacts(action: Action, result: ConnectorResult): Promise<void> {
+    const repo = typeof action.target.repo === 'string' ? action.target.repo : typeof result.repo === 'string' ? result.repo : null;
+    const resultUrl = typeof result.url === 'string' && /^https?:\/\//.test(result.url) ? result.url : null;
+
+    if (repo && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) {
+      await upsertCaseArtifact(this.#pool, {
+        caseId: action.caseId,
+        kind: 'repo',
+        label: repo,
+        url: githubRepoUrl(repo),
+        meta: { repo },
+        source: action.type,
+        actionId: action.id,
+      });
+    }
+
+    if (action.type === 'git.push' && repo && typeof action.target.branch === 'string') {
+      await upsertCaseArtifact(this.#pool, {
+        caseId: action.caseId,
+        kind: 'branch',
+        label: action.target.branch,
+        url: githubBranchUrl(repo, action.target.branch),
+        meta: { repo, branch: action.target.branch },
+        source: action.type,
+        actionId: action.id,
+      });
+    }
+
+    if (action.type === 'pr.open' && repo && typeof result.number === 'number') {
+      const head = typeof action.target.head === 'string' ? action.target.head : null;
+      const base = typeof action.target.base === 'string' ? action.target.base : null;
+      if (head) {
+        await upsertCaseArtifact(this.#pool, {
+          caseId: action.caseId,
+          kind: 'branch',
+          label: head,
+          url: githubBranchUrl(repo, head),
+          meta: {
+            repo,
+            branch: head,
+            ...(base ? { base, compareUrl: githubCompareUrl(repo, base, head) } : {}),
+          },
+          source: action.type,
+          actionId: action.id,
+        });
+      }
+      await upsertCaseArtifact(this.#pool, {
+        caseId: action.caseId,
+        kind: 'pull_request',
+        label: `${repo}#${result.number}`,
+        url: resultUrl,
+        meta: { repo, number: result.number, state: 'open', ...(head ? { head } : {}), ...(base ? { base } : {}) },
+        source: action.type,
+        actionId: action.id,
+      });
+    }
+
+    if (action.type === 'pr.merge' && repo && typeof action.target.pr === 'number') {
+      await upsertCaseArtifact(this.#pool, {
+        caseId: action.caseId,
+        kind: 'pull_request',
+        label: `${repo}#${action.target.pr}`,
+        url: resultUrl,
+        meta: { repo, number: action.target.pr, state: 'merged' },
+        source: action.type,
+        actionId: action.id,
+      });
+    }
+
+    if ((action.type === 'pr.review' || action.type === 'pr.comment') && repo && typeof action.target.pr === 'number' && resultUrl) {
+      await upsertCaseArtifact(this.#pool, {
+        caseId: action.caseId,
+        kind: 'review',
+        label: `${repo}#${action.target.pr} ${action.type === 'pr.review' ? 'review' : 'comment'} by ${action.agentId}`,
+        url: resultUrl,
+        meta: {
+          repo,
+          number: action.target.pr,
+          author: action.agentId,
+          ...(typeof result.verdict === 'string' ? { verdict: result.verdict } : {}),
+        },
+        source: action.type,
+        actionId: action.id,
+      });
+    }
+
+    const commitRole = action.type === 'pr.merge' ? 'merge' : action.type === 'pr.merge.undo' ? 'revert' : 'push';
+    for (const commit of commitsIn(result)) {
+      await upsertCaseArtifact(this.#pool, {
+        caseId: action.caseId,
+        kind: 'commit',
+        label: shortSha(commit.sha),
+        url: commit.url ?? githubCommitUrl(commit.repo, commit.sha),
+        meta: { repo: commit.repo, sha: commit.sha, subject: commit.subject, role: commitRole },
+        source: action.type,
+        actionId: action.id,
+      });
+    }
+
+    // Auto-record external ticket / ClickUp URLs from ticket/clickup/issue actions or result.ticketUrl.
+    const ticketUrl =
+      (typeof result.ticketUrl === 'string' && /^https?:\/\//.test(result.ticketUrl) ? result.ticketUrl : null) ??
+      ((action.type.startsWith('ticket.') || action.type.startsWith('clickup.') || action.type.startsWith('issue.')) ? resultUrl : null);
+    if (ticketUrl) {
+      const externalRef = typeof result.externalRef === 'string' ? result.externalRef : null;
+      const info = externalLinkLabel(ticketUrl, externalRef);
+      await upsertCaseArtifact(this.#pool, {
+        caseId: action.caseId,
+        kind: 'ticket',
+        label: info.label,
+        url: ticketUrl,
+        meta: { provider: info.provider, ...(externalRef ? { externalRef } : {}) },
+        source: action.type,
+        actionId: action.id,
+      });
     }
   }
 
@@ -89,6 +229,13 @@ export class ExecutionService {
       recordSentMessage: (message) => recordOutgoingMessage(pool, caseOfAction.id, message, EXECUTOR),
       recordPullRequest: async (pullRequest) => {
         if (await trackPullRequest(pool, caseOfAction.id, action.id, pullRequest, EXECUTOR)) this.#hooks.pullRequestTracked?.(action, pullRequest);
+      },
+      recordPullRequestReview: async (review) => {
+        const updated = await recordAutomatedPullRequestReview(pool, review, EXECUTOR);
+        if (updated) this.#hooks.pullRequestReviewed?.(action, updated);
+      },
+      recordPullRequestPush: async ({ repo, branch, headSha }) => {
+        await syncOpenPullRequestsForPush(pool, caseOfAction.id, repo, branch, headSha, EXECUTOR);
       },
     };
   }

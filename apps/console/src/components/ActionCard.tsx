@@ -1,4 +1,4 @@
-import type { Action, JsonObject } from '@trimtab/core';
+import type { Action, JsonObject, PullRequestWithEvents } from '@trimtab/core';
 import { fieldsOf } from '@trimtab/core/domain';
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../api.ts';
@@ -19,7 +19,15 @@ function text(value: unknown): string | null {
  * Mails are shown the way the customer would get them, policy changes as what they change;
  * everything else as the fields of target and payload.
  */
-function ActionContent({ action }: { action: Action }) {
+function ActionContent({
+  action,
+  matchedPull,
+  unifiedPr = false,
+}: {
+  action: Action;
+  matchedPull: PullRequestWithEvents | null;
+  unifiedPr?: boolean;
+}) {
   if (action.type === 'policy.change' && typeof action.payload.source === 'string' && typeof action.payload.replaces === 'number') {
     return (
       <>
@@ -69,22 +77,37 @@ function ActionContent({ action }: { action: Action }) {
       );
     }
   }
-  if ((action.type === 'pr.merge' || action.type === 'pr.comment') && typeof action.target.repo === 'string' && typeof action.target.pr === 'number') {
+  if ((action.type === 'pr.merge' || action.type === 'pr.comment' || action.type === 'pr.review') && typeof action.target.repo === 'string' && typeof action.target.pr === 'number') {
+    const method = action.type === 'pr.merge' ? text(action.payload.method) : null;
     return (
       <div className="stack">
-        <ActionPullRequestPreview caseId={action.caseId} repo={action.target.repo} prNumber={action.target.pr} />
-        <div className="action-data">
-          <div>
-            <h4>Target</h4>
-            <Fields value={action.target} />
-          </div>
-          {Object.keys(action.payload).length > 0 && (
+        <ActionPullRequestPreview
+          caseId={action.caseId}
+          repo={action.target.repo}
+          prNumber={action.target.pr}
+          pull={matchedPull}
+          compact={!unifiedPr}
+        />
+        {action.type === 'pr.merge' ? (
+          method && (
+            <p className="muted small">
+              Merge method: <code>{method}</code>
+            </p>
+          )
+        ) : (
+          <div className="action-data">
             <div>
-              <h4>Payload</h4>
-              <Fields value={action.payload} />
+              <h4>Target</h4>
+              <Fields value={action.target} />
             </div>
-          )}
-        </div>
+            {Object.keys(action.payload).length > 0 && (
+              <div>
+                <h4>Payload</h4>
+                <Fields value={action.payload} />
+              </div>
+            )}
+          </div>
+        )}
       </div>
     );
   }
@@ -141,9 +164,22 @@ function TrustRampEvidence({ payload }: { payload: JsonObject }) {
   );
 }
 
+function formatCompensationSuggestion(suggestion: JsonObject): string {
+  const parts: string[] = [];
+  for (const key of ['summary', 'description', 'how', 'note', 'plan', 'type'] as const) {
+    const val = text(suggestion[key]);
+    if (val) parts.push(val);
+  }
+  if (parts.length > 0) return parts.join(' — ');
+  const readable = fieldsOf(suggestion)
+    .map((field) => `${field.name}: ${field.text.replace(/\s+/g, ' ').trim()}`)
+    .join(' · ');
+  return readable || 'See agent note';
+}
+
 /**
  * Whether Trimtab can undo it (ADR 0017): that is the connector's, not the agent's, to say. The
- * agent's own note on undoing is shown as what it is, a suggestion.
+ * agent's own note on undoing is shown as readable text rather than raw JSON.
  */
 function Reversibility({ type, suggestion }: { type: string; suggestion: JsonObject | null }) {
   const catalog = useResource('catalog', api.catalog);
@@ -151,17 +187,21 @@ function Reversibility({ type, suggestion }: { type: string; suggestion: JsonObj
   if (!entry || entry.readOnly) return null;
   const { undo } = entry;
   return (
-    <p className={undo?.restores ? 'reversibility' : 'reversibility irreversible'}>
-      {!undo && 'Trimtab cannot undo this once it is carried out.'}
-      {undo?.restores && `Trimtab can undo this once it is carried out: ${undo.how.charAt(0).toLowerCase()}${undo.how.slice(1)}.`}
-      {undo && !undo.restores && `This can't be taken back once it is carried out, only answered: undoing ${undo.how.charAt(0).toLowerCase()}${undo.how.slice(1)}.`}
+    <div className={undo?.restores ? 'reversibility' : 'reversibility irreversible'}>
+      <p style={{ margin: 0 }}>
+        {!undo && 'Trimtab cannot undo this once it is carried out.'}
+        {undo?.restores && `Trimtab can undo this once it is carried out: ${undo.how.charAt(0).toLowerCase()}${undo.how.slice(1)}.`}
+        {undo && !undo.restores && `This can't be taken back once it is carried out, only answered: undoing ${undo.how.charAt(0).toLowerCase()}${undo.how.slice(1)}.`}
+      </p>
       {suggestion && (
-        <>
-          {' '}
-          The agent's note on undoing: <code>{text(suggestion.type) ?? JSON.stringify(suggestion)}</code>
-        </>
+        <details className="small" style={{ marginTop: 4 }}>
+          <summary className="muted">Agent&apos;s undo note: {formatCompensationSuggestion(suggestion)}</summary>
+          <div style={{ marginTop: 6 }}>
+            <Fields value={suggestion} />
+          </div>
+        </details>
       )}
-    </p>
+    </div>
   );
 }
 
@@ -175,10 +215,12 @@ function DecisionForm({
   action,
   onEdit,
   enableShortcuts = false,
+  reviewBlockedReason = null,
 }: {
   action: Action;
   onEdit: () => void;
   enableShortcuts?: boolean;
+  reviewBlockedReason?: string | null;
 }) {
   const { user } = useSession();
   const { bump } = useRefresh();
@@ -189,12 +231,13 @@ function DecisionForm({
   const mayApprove = can(user, 'approver');
   // Four eyes (ADR 0019): the server refuses it too, and also for anyone who changed it earlier.
   const own = action.riskTier === 'T3' && [action.requestedBy, action.amendment?.by].some((actor) => actor?.type === 'human' && actor.id === user.id);
+  const approveDisabled = own || reviewBlockedReason !== null;
   // What Trimtab proposes for a person is rejected and asked for again, not changed.
   const amendable = action.requestedBy === null;
 
   async function decide(approve: boolean) {
     if (!mayApprove || busy !== null) return;
-    if (approve && own) return;
+    if (approve && approveDisabled) return;
     setBusy(approve ? 'approve' : 'reject');
     setError(null);
     try {
@@ -212,7 +255,7 @@ function DecisionForm({
       if (!enableShortcuts || !mayApprove || busy !== null) return;
       if (event.metaKey || event.ctrlKey || event.altKey || isEditableElement(event.target)) return;
       const key = event.key.toLowerCase();
-      if (key === 'a' && !own) {
+      if (key === 'a' && !approveDisabled) {
         event.preventDefault();
         void decide(true);
       } else if (key === 'r') {
@@ -250,9 +293,15 @@ function DecisionForm({
         disabled={busy !== null}
       />
       <div className="decision-buttons">
-        <button type="button" className="button primary" onClick={() => void decide(true)} disabled={busy !== null || own}>
+        <button
+          type="button"
+          className="button primary"
+          onClick={() => void decide(true)}
+          disabled={busy !== null || approveDisabled}
+          title={reviewBlockedReason ?? undefined}
+        >
           {busy === 'approve' ? 'Approving…' : 'Approve'}
-          {enableShortcuts && !own && <kbd className="kbd-hint">A</kbd>}
+          {enableShortcuts && !approveDisabled && <kbd className="kbd-hint">A</kbd>}
         </button>
         <button type="button" className="button danger" onClick={() => void decide(false)} disabled={busy !== null}>
           {busy === 'reject' ? 'Rejecting…' : 'Reject'}
@@ -268,6 +317,7 @@ function DecisionForm({
           as <ActorName actor={{ type: 'human', id: user.id }} />
         </span>
       </div>
+      {reviewBlockedReason && <p className="hint">{reviewBlockedReason}</p>}
       {own && <p className="hint">You asked for or changed this critical action, so another person must approve it. You can still reject it.</p>}
       {error && (
         <p className="error-note" role="alert">
@@ -309,13 +359,35 @@ export function ActionCard({
   action,
   caseTitle,
   enableShortcuts = false,
+  pullRequests,
+  unifiedPr = false,
 }: {
   action: Action;
   caseTitle?: string;
   enableShortcuts?: boolean;
+  pullRequests?: PullRequestWithEvents[];
+  unifiedPr?: boolean;
 }) {
+  const { version } = useRefresh();
   const [editing, setEditing] = useState(false);
   const isEditing = editing && action.status === 'queued';
+  const isPrAction =
+    (action.type === 'pr.merge' || action.type === 'pr.comment' || action.type === 'pr.review') &&
+    typeof action.target.repo === 'string' &&
+    typeof action.target.pr === 'number';
+  const fetchedPulls = useResource(
+    isPrAction && !pullRequests ? `case-prs:${action.caseId}:${version}` : `case-prs:skip:${action.id}`,
+    () => (isPrAction && !pullRequests ? api.casePullRequests(action.caseId) : Promise.resolve([])),
+  );
+  const candidatePulls = pullRequests ?? fetchedPulls.data ?? [];
+  const matchedPull = isPrAction
+    ? (candidatePulls.find((candidate) => candidate.repo === action.target.repo && candidate.number === action.target.pr) ?? null)
+    : null;
+  const reviewBlockedReason =
+    action.type === 'pr.merge' && matchedPull?.reviewGate?.blocked
+      ? (matchedPull.reviewGate.reason ?? 'Waiting for automated review to finish before merging.')
+      : null;
+
   return (
     <article className={`card action-card tier-edge-${(action.riskTier ?? 't3').toLowerCase()}`}>
       <header className="action-head">
@@ -349,7 +421,11 @@ export function ActionCard({
         {action.reason}
       </blockquote>
 
-      {isEditing ? <AmendForm action={action} onDone={() => setEditing(false)} /> : <ActionContent action={action} />}
+      {isEditing ? (
+        <AmendForm action={action} onDone={() => setEditing(false)} />
+      ) : (
+        <ActionContent action={action} matchedPull={matchedPull} unifiedPr={unifiedPr} />
+      )}
       <AmendmentNote action={action} />
 
       <div className="policy-note">
@@ -360,7 +436,14 @@ export function ActionCard({
       <Reversibility type={action.type} suggestion={action.compensation} />
 
       {action.status === 'queued' ? (
-        !isEditing && <DecisionForm action={action} onEdit={() => setEditing(true)} enableShortcuts={enableShortcuts} />
+        !isEditing && (
+          <DecisionForm
+            action={action}
+            onEdit={() => setEditing(true)}
+            enableShortcuts={enableShortcuts}
+            reviewBlockedReason={reviewBlockedReason}
+          />
+        )
       ) : (
         action.decision && (
           <p className="decided muted small">

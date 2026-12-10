@@ -1,12 +1,14 @@
-import type { Action, Actor, Case, CaseSummary, CockpitOverview } from '@trimtab/core';
+import type { Action, Actor, Case, CaseArtifact, CaseSummary, CockpitOverview } from '@trimtab/core';
 import {
   deleteCase,
   getCase,
   listActionsForCase,
+  listCaseArtifacts,
   listCases,
   openCase,
   readCockpitOverview,
   restartCase,
+  updateCaseLink,
   type DeleteCaseResult,
   type OpenedCase,
   type Pool,
@@ -68,5 +70,15 @@ export class CaseService {
   /** Deletes a case and its operational rows while leaving the append-only audit log intact. */
   delete(id: string, by: Actor): Promise<DeleteCaseResult> {
     return deleteCase(this.#pool, id, by);
+  }
+
+  /** Structured external ticket and Git artifacts linked to a case. */
+  artifacts(id: string): Promise<CaseArtifact[]> {
+    return listCaseArtifacts(this.#pool, id);
+  }
+
+  /** Attaches or updates a case's external ticket reference / URL (e.g. ClickUp or GitHub issue). */
+  updateLink(id: string, input: { externalRef?: string | null; url?: string | null }, by: Actor): Promise<Case> {
+    return updateCaseLink(this.#pool, id, input, by);
   }
 }

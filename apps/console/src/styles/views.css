@@ -1359,3 +1359,79 @@ a.cockpit-stat:hover {
     padding-left: 0;
   }
 }
+
+/* Case Traceability Bar (Phase 7.8) */
+
+.traceability-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  margin-bottom: 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+}
+
+.trace-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12.5px;
+  line-height: 1.3;
+  text-decoration: none;
+  max-width: 100%;
+  transition: border-color 120ms ease, background 120ms ease;
+}
+
+a.trace-chip:hover,
+button.trace-chip:hover {
+  border-color: var(--accent);
+  background: var(--surface-hover);
+  text-decoration: none;
+}
+
+.trace-chip-kind {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--muted);
+}
+
+.trace-ticket {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border-strong));
+}
+
+.trace-compare {
+  padding-left: 6px;
+  border-left: 1px solid var(--border);
+  color: var(--accent);
+  font-size: 12px;
+}
+
+.trace-action {
+  cursor: pointer;
+  color: var(--accent);
+  border-style: dashed;
+}
+
+.pr-description {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+
+.stack-xs {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}

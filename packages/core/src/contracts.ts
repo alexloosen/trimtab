@@ -134,13 +134,22 @@ export interface RuntimesConfigView {
   };
 }
 
+/** Deterministic action a pipeline rule can propose directly without launching an LLM run. */
+export interface PipelineProposeConfig {
+  type: 'pr.merge';
+  agent: string;
+  reason: string;
+  method?: 'merge' | 'squash' | 'rebase';
+}
+
 export interface PipelineRuleConfig {
   name: string;
   stage: string;
   on: string;
   when?: Record<string, string | boolean | readonly (string | boolean)[]>;
-  run: string;
-  task: string;
+  run?: string;
+  task?: string;
+  propose?: PipelineProposeConfig;
 }
 
 export interface PipelineConfigView {

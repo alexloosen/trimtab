@@ -180,8 +180,7 @@ function serializePipelineYaml(input: {
       stage: rule.stage,
       on: rule.on,
       ...(rule.when && Object.keys(rule.when).length > 0 ? { when: rule.when } : {}),
-      run: rule.run,
-      task: rule.task,
+      ...(rule.propose ? { propose: rule.propose } : { run: rule.run, task: rule.task }),
     })),
   };
   return stringify(doc);
@@ -385,7 +384,15 @@ export class ConfigService {
         description: input.description ?? active?.description ?? '',
         maxRunsPerCase: input.maxRunsPerCase ?? active?.maxRunsPerCase ?? 12,
         maxUsdPerDay: input.maxUsdPerDay !== undefined ? input.maxUsdPerDay : (active?.maxUsdPerDay ?? null),
-        rules: input.rules ?? (active?.rules.map((rule) => ({ name: rule.name, stage: rule.stage, on: rule.on, ...(Object.keys(rule.when).length > 0 ? { when: rule.when } : {}), run: rule.run, task: rule.task })) ?? []),
+        rules:
+          input.rules ??
+          (active?.rules.map((rule) => ({
+            name: rule.name,
+            stage: rule.stage,
+            on: rule.on,
+            ...(Object.keys(rule.when).length > 0 ? { when: rule.when } : {}),
+            ...(rule.propose ? { propose: rule.propose } : { run: rule.run, task: rule.task }),
+          })) ?? []),
       });
       changes.push({ key: 'doc:pipeline', value: yaml });
     }
@@ -708,8 +715,7 @@ export class ConfigService {
             stage: rule.stage,
             on: rule.on,
             ...(Object.keys(rule.when).length > 0 ? { when: rule.when } : {}),
-            run: rule.run,
-            task: rule.task,
+            ...(rule.propose ? { propose: rule.propose } : { run: rule.run, task: rule.task }),
           }))
         : [],
       rawYaml,

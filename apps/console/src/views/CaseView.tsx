@@ -1,10 +1,11 @@
-﻿import type { AgentRun } from '@trimtab/core';
-import { caseReference } from '@trimtab/core/domain';
+﻿import type { Action, AgentRun } from '@trimtab/core';
+import { caseReference, commitsIn, githubBranchUrl, shortSha } from '@trimtab/core/domain';
 import { useState, type FormEvent } from 'react';
 import { api, type RunnerInfo } from '../api.ts';
 import { ActionCard } from '../components/ActionCard.tsx';
 import { AgentRuns } from '../components/AgentRuns.tsx';
 import { CasePipelineSection } from '../components/CasePipelineSection.tsx';
+import { CaseTraceabilityBar } from '../components/CaseTraceabilityBar.tsx';
 import { Conversation } from '../components/Conversation.tsx';
 import { PullRequests } from '../components/PullRequests.tsx';
 import { Timeline } from '../components/Timeline.tsx';
@@ -21,6 +22,36 @@ import { useResource } from '../lib/resource.ts';
 import { can, useSession } from '../lib/session.ts';
 
 type CaseTab = 'overview' | 'actions' | 'runs' | 'timeline';
+
+function ActionLinksCell({ action }: { action: Action }) {
+  const result = action.execution?.result ?? null;
+  const links: { label: string; href: string }[] = [];
+  if (typeof result?.url === 'string' && /^https?:\/\//.test(result.url)) {
+    const label =
+      action.type === 'pr.open' || action.type === 'pr.merge'
+        ? `PR #${String(result.number ?? action.target.pr ?? '')}`
+        : action.type === 'pr.review' || action.type === 'pr.comment'
+          ? 'Comment'
+          : 'Open';
+    links.push({ label, href: result.url });
+  }
+  for (const commit of commitsIn(result).slice(0, 2)) {
+    if (commit.url) links.push({ label: shortSha(commit.sha), href: commit.url });
+  }
+  if (action.type === 'git.push' && typeof action.target.repo === 'string' && typeof action.target.branch === 'string') {
+    links.push({ label: action.target.branch, href: githubBranchUrl(action.target.repo, action.target.branch) });
+  }
+  if (links.length === 0) return <span className="muted">—</span>;
+  return (
+    <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+      {links.map((link, idx) => (
+        <a key={`${link.href}-${idx}`} className="small" href={link.href} target="_blank" rel="noreferrer">
+          {link.label} ↗
+        </a>
+      ))}
+    </div>
+  );
+}
 
 function RestartCaseModal({
   open,
@@ -242,6 +273,7 @@ export function CaseView({ id }: { id: string }) {
   const pipelineInfo = useResource('pipeline', api.pipeline);
   const casePipeline = useResource(`case-pipeline:${id}:${version}`, () => api.casePipeline(id), 3000);
   const pullRequests = useResource(`case-pull-requests:${id}:${version}`, () => api.casePullRequests(id), 10000);
+  const artifacts = useResource(`case-artifacts:${id}:${version}`, () => api.caseArtifacts(id), 10000);
   const [tab, setTab] = useState<CaseTab>('overview');
   const [restartOpen, setRestartOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
@@ -254,11 +286,20 @@ export function CaseView({ id }: { id: string }) {
   const byId = new Map(allActions.map((a) => [a.id, a]));
   const queued = allActions.filter((a) => a.status === 'queued');
   const messageList = messages.data ?? [];
+  const decisionCommentCount = allActions.filter((a) => a.decision?.by.type === 'human' && Boolean(a.decision.comment?.trim())).length;
   const prList = pullRequests.data ?? [];
+  const queuedMergeKeys = new Set(
+    queued
+      .filter((a) => a.type === 'pr.merge' && typeof a.target.repo === 'string' && typeof a.target.pr === 'number')
+      .map((a) => `${String(a.target.repo)}#${String(a.target.pr)}`),
+  );
+  // Deduplicate: PRs already shown inside a unified queued pr.merge decision card aren't repeated below.
+  const standalonePrs = prList.filter((pr) => !queuedMergeKeys.has(`${pr.repo}#${pr.number}`));
   const runList = runs.data ?? [];
   const auditEntries = audit.data?.entries ?? [];
   const showPipeline = Boolean(casePipeline.data && (pipelineInfo.data?.enabled || casePipeline.data.triggers.length > 0));
-  const overviewEmpty = queued.length === 0 && messageList.length === 0 && prList.length === 0;
+  const conversationCount = messageList.length + decisionCommentCount;
+  const overviewEmpty = queued.length === 0 && conversationCount === 0 && standalonePrs.length === 0;
   const isAdmin = can(user, 'admin');
 
   async function confirmDelete() {
@@ -314,6 +355,13 @@ export function CaseView({ id }: { id: string }) {
         }
       />
 
+      <CaseTraceabilityBar
+        caseRecord={detail.data}
+        artifacts={artifacts.data ?? []}
+        mayEdit={can(user, 'approver')}
+        onUpdated={bump}
+      />
+
       {queued.length > 0 && tab !== 'overview' && (
         <div className="callout warn" style={{ marginBottom: 16 }}>
           <div className="row-between">
@@ -350,29 +398,29 @@ export function CaseView({ id }: { id: string }) {
               <h2>Waiting for a decision ({queued.length})</h2>
               <div className="stack">
                 {queued.map((action) => (
-                  <ActionCard key={action.id} action={action} />
+                  <ActionCard key={action.id} action={action} pullRequests={prList} unifiedPr={action.type === 'pr.merge'} />
                 ))}
               </div>
             </section>
           )}
 
-          {messageList.length > 0 && (
+          {conversationCount > 0 && (
             <section className="section" style={{ marginTop: queued.length > 0 ? undefined : 0 }}>
-              <h2>Conversation ({messageList.length})</h2>
-              <Conversation messages={messageList} />
+              <h2>Conversation ({conversationCount})</h2>
+              <Conversation messages={messageList} actions={allActions} />
             </section>
           )}
 
           {can(user, 'approver') && (
-            <section className="section" style={{ marginTop: queued.length === 0 && messageList.length === 0 ? 0 : undefined }}>
+            <section className="section" style={{ marginTop: queued.length === 0 && conversationCount === 0 ? 0 : undefined }}>
               <SteeringForm caseId={id} runner={runner.data} onSaved={bump} />
             </section>
           )}
 
-          {prList.length > 0 && (
-            <section className="section" style={{ marginTop: queued.length === 0 && messageList.length === 0 && !can(user, 'approver') ? 0 : undefined }}>
-              <h2>Pull requests ({prList.length})</h2>
-              <PullRequests pullRequests={prList} />
+          {standalonePrs.length > 0 && (
+            <section className="section" style={{ marginTop: queued.length === 0 && conversationCount === 0 && !can(user, 'approver') ? 0 : undefined }}>
+              <h2>Pull requests ({standalonePrs.length})</h2>
+              <PullRequests pullRequests={standalonePrs} />
             </section>
           )}
 
@@ -400,6 +448,7 @@ export function CaseView({ id }: { id: string }) {
                       <th>Tier</th>
                       <th>Status</th>
                       <th>Decided by</th>
+                      <th>Links</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -420,6 +469,9 @@ export function CaseView({ id }: { id: string }) {
                           <StatusBadge status={a.status} />
                         </td>
                         <td>{a.decision ? <ActorName actor={a.decision.by} /> : <span className="muted">—</span>}</td>
+                        <td>
+                          <ActionLinksCell action={a} />
+                        </td>
                       </tr>
                     ))}
                   </tbody>

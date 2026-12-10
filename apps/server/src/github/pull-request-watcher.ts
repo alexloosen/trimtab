@@ -65,7 +65,11 @@ export class PullRequestWatcher {
     for (const pull of await this.#pullRequests.open()) {
       // One failing repository (e.g. a revoked token) shouldn't stop the others.
       try {
-        recorded += (await this.#pullRequests.record(pull, await this.#observe(pull))).length;
+        const { headSha, events } = await this.#observe(pull);
+        if (headSha && pull.headSha !== headSha) {
+          await this.#pullRequests.syncHead(pull.id, headSha);
+        }
+        recorded += (await this.#pullRequests.record(pull, events)).length;
       } catch (error) {
         this.#options.onError(error);
       }
@@ -73,7 +77,7 @@ export class PullRequestWatcher {
     return recorded;
   }
 
-  async #observe(pull: PullRequest): Promise<ObservedPullRequestEvent[]> {
+  async #observe(pull: PullRequest): Promise<{ headSha: string | null; events: ObservedPullRequestEvent[] }> {
     const [state, comments, lineComments, reviews] = await Promise.all([
       this.#api.getPull(pull.repo, pull.number),
       this.#api.listComments(pull.repo, pull.number),
@@ -103,7 +107,7 @@ export class PullRequestWatcher {
     ].sort((a, b) => a.occurredAt.getTime() - b.occurredAt.getTime());
     const end = stateEvent(state);
     // The merge or close comes last: it ends tracking.
-    return end ? [...conversation, end] : conversation;
+    return { headSha: state.head?.sha ?? null, events: end ? [...conversation, end] : conversation };
   }
 
   /** Polls now and then every `pollMs`; a poll never overlaps the previous one. */

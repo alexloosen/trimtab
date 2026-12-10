@@ -257,7 +257,8 @@ All routes are under `/api`. Agents authenticate with `Authorization: Bearer <to
 | `POST` | `/auth/password` | logged in | Change one's own password (`currentPassword`, `newPassword`) |
 | `POST` | `/auth/contact` | logged in | Set one's own `email` (or `null`) and `notifyByEmail` |
 | `GET` | `/cockpit` | auditor | Operational overview: waiting decisions, active & recent runs, 24h spend vs. budget, paused agents, and 30-day delivery metrics |
-| `GET` | `/cases` · `/cases/:id` · `/cases/:id/actions` | auditor | Cases, with action counts, and their actions |
+| `GET` | `/cases` · `/cases/:id` · `/cases/:id/actions` · `/cases/:id/artifacts` | auditor | Cases, with action counts, their actions, and structured external ticket / Git traceability artifacts |
+| `PATCH` | `/cases/:id` | approver | Attach or update a case's external ticket `url` and `externalRef` (e.g. ClickUp or GitHub issue), audited as `case.updated` |
 | `GET` | `/cases/:id/messages` · `/cases/:id/pull-requests` | auditor | A case's conversation; its pull requests with comments, reviews and merge |
 | `POST` | `/cases/:id/notes` | approver | Record a human steering note on the case (`text`, optional `startRole` and `repo` to start a run immediately) |
 | `POST` | `/cases/:id/restart` | admin | Cancel active runs, unpause the case pipeline, optionally reject queued actions and start a fresh run (`agentId`, `task`, `repo`, `clearQueued`) |

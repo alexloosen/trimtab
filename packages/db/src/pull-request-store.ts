@@ -1,5 +1,14 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { NotFoundError, type Actor, type PullRequest, type PullRequestEvent, type PullRequestEventKind, type PullRequestState, type PullRequestWithEvents } from '@trimtab/core';
+import {
+  NotFoundError,
+  type Actor,
+  type PullRequest,
+  type PullRequestEvent,
+  type PullRequestEventKind,
+  type PullRequestReviewStatus,
+  type PullRequestState,
+  type PullRequestWithEvents,
+} from '@trimtab/core';
 import { appendAudit } from './audit-store.ts';
 import { withTransaction, type Pool } from './pool.ts';
 
@@ -12,6 +21,12 @@ interface PullRequestRow {
   head: string;
   base: string;
   state: PullRequestState;
+  head_sha: string | null;
+  review_status: PullRequestReviewStatus;
+  reviewed_head_sha: string | null;
+  reviewed_by: string | null;
+  reviewed_at: Date | null;
+  review_summary: string | null;
   opened_by_action_id: string;
   created_at: Date;
   updated_at: Date;
@@ -26,6 +41,8 @@ interface PullRequestEventRow {
   url: string | null;
   occurred_at: Date;
   from_trimtab: boolean;
+  verdict: string | null;
+  head_sha: string | null;
 }
 
 function toPullRequest(row: PullRequestRow): PullRequest {
@@ -38,6 +55,12 @@ function toPullRequest(row: PullRequestRow): PullRequest {
     head: row.head,
     base: row.base,
     state: row.state,
+    headSha: row.head_sha,
+    reviewStatus: row.review_status,
+    reviewedHeadSha: row.reviewed_head_sha,
+    reviewedBy: row.reviewed_by,
+    reviewedAt: row.reviewed_at ? row.reviewed_at.toISOString() : null,
+    reviewSummary: row.review_summary,
     openedByActionId: row.opened_by_action_id,
     createdAt: row.created_at.toISOString(),
     updatedAt: row.updated_at.toISOString(),
@@ -54,6 +77,8 @@ function toEvent(row: PullRequestEventRow): PullRequestEvent {
     url: row.url,
     occurredAt: row.occurred_at.toISOString(),
     fromTrimtab: row.from_trimtab,
+    ...(row.verdict ? { verdict: row.verdict } : {}),
+    ...(row.head_sha ? { headSha: row.head_sha } : {}),
   };
 }
 
@@ -63,6 +88,7 @@ export interface TrackedPullRequest {
   url: string;
   head: string;
   base: string;
+  headSha?: string | null;
 }
 
 /**
@@ -73,11 +99,11 @@ export interface TrackedPullRequest {
 export async function trackPullRequest(pool: Pool, caseId: string, actionId: string, pull: TrackedPullRequest, by: Actor): Promise<boolean> {
   return withTransaction(pool, async (client) => {
     const inserted = await client.query<PullRequestRow>(
-      `INSERT INTO pull_requests (id, case_id, repo, number, url, head, base, opened_by_action_id)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+      `INSERT INTO pull_requests (id, case_id, repo, number, url, head, base, head_sha, opened_by_action_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
        ON CONFLICT (repo, number) DO NOTHING
        RETURNING *`,
-      [randomUUID(), caseId, pull.repo, pull.number, pull.url, pull.head, pull.base, actionId],
+      [randomUUID(), caseId, pull.repo, pull.number, pull.url, pull.head, pull.base, pull.headSha ?? null, actionId],
     );
     const row = inserted.rows[0];
     if (!row) return false;
@@ -86,7 +112,7 @@ export async function trackPullRequest(pool: Pool, caseId: string, actionId: str
       eventType: 'pull_request.tracked',
       subject: { type: 'pull_request', id: row.id },
       caseId,
-      payload: { repo: pull.repo, number: pull.number, url: pull.url, actionId },
+      payload: { repo: pull.repo, number: pull.number, url: pull.url, actionId, ...(pull.headSha ? { headSha: pull.headSha } : {}) },
     });
     return true;
   });
@@ -109,9 +135,11 @@ export interface ObservedPullRequestEvent {
   occurredAt: Date;
   /** For reviews: approved, changes_requested, commented or dismissed. */
   verdict?: string;
-  /** A comment Trimtab posted for an agent's pr.comment. */
+  /** Head commit SHA when the event occurred, if known. */
+  headSha?: string | null;
+  /** A comment Trimtab posted for an agent's pr.comment or pr.review. */
   fromTrimtab?: boolean;
-  /** For such comments: the pr.comment action, which names the agent. */
+  /** For such comments: the pr.comment / pr.review action, which names the agent. */
   actionId?: string;
 }
 
@@ -130,11 +158,23 @@ export async function recordPullRequestEvents(
     const stored: PullRequestEvent[] = [];
     for (const event of events) {
       const inserted = await client.query<PullRequestEventRow>(
-        `INSERT INTO pull_request_events (id, pull_request_id, external_id, kind, author, body, url, occurred_at, from_trimtab)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+        `INSERT INTO pull_request_events (id, pull_request_id, external_id, kind, author, body, url, occurred_at, from_trimtab, verdict, head_sha)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
          ON CONFLICT (pull_request_id, external_id) DO NOTHING
          RETURNING *`,
-        [randomUUID(), pull.id, event.externalId, event.kind, event.author, event.body, event.url, event.occurredAt, event.fromTrimtab === true],
+        [
+          randomUUID(),
+          pull.id,
+          event.externalId,
+          event.kind,
+          event.author,
+          event.body,
+          event.url,
+          event.occurredAt,
+          event.fromTrimtab === true,
+          event.verdict ?? null,
+          event.headSha ?? null,
+        ],
       );
       const row = inserted.rows[0];
       if (!row) continue;
@@ -153,6 +193,7 @@ export async function recordPullRequestEvents(
           url: event.url,
           bodySha256: createHash('sha256').update(event.body, 'utf8').digest('hex'),
           ...(event.verdict ? { verdict: event.verdict } : {}),
+          ...(event.headSha ? { headSha: event.headSha } : {}),
           ...(event.fromTrimtab ? { fromTrimtab: true } : {}),
           ...(event.actionId ? { actionId: event.actionId } : {}),
         },
@@ -161,6 +202,144 @@ export async function recordPullRequestEvents(
     }
     return stored;
   });
+}
+
+export interface RecordedAutomatedReviewInput {
+  repo: string;
+  number: number;
+  verdict: 'approved' | 'changes_requested';
+  headSha: string | null;
+  summary: string;
+  body: string;
+  url: string | null;
+  externalId: string;
+  actionId: string;
+  agentId: string;
+}
+
+/**
+ * Records a structured automated review verdict (from `pr.review`) against the tracked PR's head SHA,
+ * stores the review event, updates `review_status` / `reviewed_head_sha`, and appends `pull_request.review`
+ * in one transaction. Idempotent by `(pull_request_id, external_id)`.
+ */
+export async function recordAutomatedPullRequestReview(
+  pool: Pool,
+  review: RecordedAutomatedReviewInput,
+  by: Actor,
+): Promise<PullRequest | null> {
+  return withTransaction(pool, async (client) => {
+    const found = await client.query<PullRequestRow>('SELECT * FROM pull_requests WHERE repo = $1 AND number = $2 FOR UPDATE', [
+      review.repo,
+      review.number,
+    ]);
+    const pull = found.rows[0];
+    if (!pull) return null;
+
+    const effectiveSha = review.headSha ?? pull.head_sha;
+    const inserted = await client.query<PullRequestEventRow>(
+      `INSERT INTO pull_request_events (id, pull_request_id, external_id, kind, author, body, url, occurred_at, from_trimtab, verdict, head_sha)
+       VALUES ($1, $2, $3, 'review', $4, $5, $6, now(), true, $7, $8)
+       ON CONFLICT (pull_request_id, external_id) DO NOTHING
+       RETURNING *`,
+      [randomUUID(), pull.id, review.externalId, review.agentId, review.body, review.url, review.verdict, effectiveSha],
+    );
+
+    const updated = await client.query<PullRequestRow>(
+      `UPDATE pull_requests
+       SET head_sha = COALESCE($2, head_sha),
+           review_status = $3,
+           reviewed_head_sha = COALESCE($2, head_sha),
+           reviewed_by = $4,
+           reviewed_at = now(),
+           review_summary = $5,
+           updated_at = now()
+       WHERE id = $1
+       RETURNING *`,
+      [pull.id, effectiveSha, review.verdict, review.agentId, review.summary],
+    );
+
+    if (inserted.rows[0]) {
+      await appendAudit(client, {
+        actor: by,
+        eventType: 'pull_request.review',
+        subject: { type: 'pull_request', id: pull.id },
+        caseId: pull.case_id,
+        payload: {
+          repo: pull.repo,
+          number: pull.number,
+          author: review.agentId,
+          url: review.url,
+          verdict: review.verdict,
+          ...(effectiveSha ? { headSha: effectiveSha } : {}),
+          fromTrimtab: true,
+          actionId: review.actionId,
+          bodySha256: createHash('sha256').update(review.body, 'utf8').digest('hex'),
+        },
+      });
+    }
+    return toPullRequest(updated.rows[0]!);
+  });
+}
+
+/**
+ * Syncs a tracked open PR's latest `head_sha` (from `git.push` or GitHub polling). If the head SHA
+ * moved forward after an earlier review, resets `review_status` to `pending_review` and appends
+ * `pull_request.updated` so the pipeline re-runs automated review on the new commit.
+ */
+export async function syncPullRequestHead(pool: Pool, pullId: string, headSha: string, by: Actor): Promise<boolean> {
+  return withTransaction(pool, async (client) => {
+    const found = await client.query<PullRequestRow>('SELECT * FROM pull_requests WHERE id = $1 FOR UPDATE', [pullId]);
+    const pull = found.rows[0];
+    if (!pull || pull.state !== 'open') return false;
+    if (pull.head_sha === headSha) return false;
+    const hadPreviousHead = pull.head_sha !== null;
+    const needsReview = pull.reviewed_head_sha !== headSha;
+    await client.query(
+      `UPDATE pull_requests
+       SET head_sha = $2,
+           review_status = CASE WHEN $3 THEN 'pending_review' ELSE review_status END,
+           updated_at = now()
+       WHERE id = $1`,
+      [pull.id, headSha, needsReview],
+    );
+    // Only emit `pull_request.updated` when a tracked PR actually moved to a new commit (not when backfilling initial null head_sha).
+    if (hadPreviousHead) {
+      await appendAudit(client, {
+        actor: by,
+        eventType: 'pull_request.updated',
+        subject: { type: 'pull_request', id: pull.id },
+        caseId: pull.case_id,
+        payload: { repo: pull.repo, number: pull.number, previousHeadSha: pull.head_sha, headSha },
+      });
+    }
+    return hadPreviousHead;
+  });
+}
+
+/** Updates any open tracked PR on `(caseId, repo, head = branch)` when `git.push` pushes a new commit. */
+export async function syncOpenPullRequestsForPush(
+  pool: Pool,
+  caseId: string,
+  repo: string,
+  branch: string,
+  headSha: string,
+  by: Actor,
+): Promise<number> {
+  const open = await pool.query<{ id: string }>(
+    `SELECT id FROM pull_requests WHERE case_id = $1 AND repo = $2 AND head = $3 AND state = 'open'`,
+    [caseId, repo, branch],
+  );
+  let updated = 0;
+  for (const row of open.rows) {
+    if (await syncPullRequestHead(pool, row.id, headSha, by)) updated += 1;
+  }
+  return updated;
+}
+
+/** Finds a tracked pull request by `(repo, number)`, or null if untracked. */
+export async function findPullRequestByNumber(pool: Pool, repo: string, number: number): Promise<PullRequest | null> {
+  const result = await pool.query<PullRequestRow>('SELECT * FROM pull_requests WHERE repo = $1 AND number = $2', [repo, number]);
+  return result.rows[0] ? toPullRequest(result.rows[0]) : null;
 }
 
 /** A case's pull requests with their events, oldest first. */

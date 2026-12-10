@@ -26,6 +26,8 @@ interface TriggerRow {
   status: TriggerStatus;
   reason: string | null;
   run_id: string | null;
+  propose_type: string | null;
+  action_id: string | null;
   created_at: Date;
   updated_at: Date;
 }
@@ -44,6 +46,8 @@ function toTrigger(row: TriggerRow): PipelineTrigger {
     status: row.status,
     reason: row.reason,
     runId: row.run_id,
+    ...(row.propose_type ? { proposeType: row.propose_type } : {}),
+    ...(row.action_id ? { actionId: row.action_id } : {}),
     createdAt: row.created_at.toISOString(),
     updatedAt: row.updated_at.toISOString(),
   };
@@ -59,6 +63,7 @@ export interface FiredRule {
   task: string;
   event: string;
   eventSeq: number;
+  proposeType?: string | null;
 }
 
 const PAUSED = "The case's pipeline is paused";
@@ -93,8 +98,8 @@ async function insertTrigger(client: PoolClient, fired: FiredRule): Promise<void
   const switches = await getSwitches(client);
   const reason = switches.halt ? HALTED : switches.pipeline ? PIPELINE_PAUSED : paused ? PAUSED : waiting ? ALREADY_WAITING : null;
   const inserted = await client.query<TriggerRow>(
-    `INSERT INTO pipeline_triggers (id, case_id, pipeline_version, rule, stage, agent_id, task, event, event_seq, status, reason)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+    `INSERT INTO pipeline_triggers (id, case_id, pipeline_version, rule, stage, agent_id, task, event, event_seq, status, reason, propose_type)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
      ON CONFLICT (event_seq, rule) DO NOTHING
      RETURNING *`,
     [
@@ -109,6 +114,7 @@ async function insertTrigger(client: PoolClient, fired: FiredRule): Promise<void
       fired.eventSeq,
       reason ? 'skipped' : 'pending',
       reason,
+      fired.proposeType ?? null,
     ],
   );
   const row = inserted.rows[0];
@@ -154,6 +160,14 @@ export async function markTriggerStarted(pool: Pool, id: string, runId: string):
   await pool.query(`UPDATE pipeline_triggers SET status = 'started', run_id = $2, updated_at = now() WHERE id = $1 AND status = 'pending'`, [
     id,
     runId,
+  ]);
+}
+
+/** Marks a deterministic action-proposing trigger as started once it has proposed its governed action. */
+export async function markTriggerProposed(pool: Pool, id: string, actionId: string): Promise<void> {
+  await pool.query(`UPDATE pipeline_triggers SET status = 'started', action_id = $2, updated_at = now() WHERE id = $1 AND status = 'pending'`, [
+    id,
+    actionId,
   ]);
 }
 

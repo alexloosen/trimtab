@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { parse } from 'yaml';
 import { isPipelineEventName, PIPELINE_EVENT_NAMES, PIPELINE_EVENTS, type AttributeType } from './events.ts';
-import { PipelineError, type ConditionValue, type Pipeline, type PipelineRule } from './types.ts';
+import { PipelineError, type ConditionValue, type Pipeline, type PipelineProposeSpec, type PipelineRule } from './types.ts';
 
 const ID_PATTERN = /^[a-z0-9][a-z0-9._-]{0,99}$/;
 const DEFAULT_MAX_RUNS_PER_CASE = 12;
@@ -36,9 +36,37 @@ function parseCondition(value: unknown, type: AttributeType, path: string): Cond
   return Array.isArray(value) ? (values as (string | boolean)[]) : (value as string | boolean);
 }
 
+const PROPOSE_TYPES = ['pr.merge'] as const;
+const MERGE_METHODS = ['merge', 'squash', 'rebase'] as const;
+
+function parsePropose(raw: unknown, path: string): PipelineProposeSpec {
+  if (!isRecord(raw)) throw new PipelineError(`${path} must be a mapping`);
+  rejectUnknownKeys(raw, ['type', 'agent', 'reason', 'method'], path);
+  const type = requireString(raw.type, `${path}.type`);
+  if (!(PROPOSE_TYPES as readonly string[]).includes(type)) {
+    throw new PipelineError(`${path}.type "${type}" is not supported; supported: ${PROPOSE_TYPES.join(', ')}`);
+  }
+  const agent = requireId(raw.agent, `${path}.agent`);
+  const reason = requireString(raw.reason, `${path}.reason`);
+  let method: PipelineProposeSpec['method'];
+  if (raw.method !== undefined) {
+    const candidate = requireString(raw.method, `${path}.method`);
+    if (!(MERGE_METHODS as readonly string[]).includes(candidate)) {
+      throw new PipelineError(`${path}.method "${candidate}" must be one of ${MERGE_METHODS.join(', ')}`);
+    }
+    method = candidate as PipelineProposeSpec['method'];
+  }
+  return {
+    type: type as PipelineProposeSpec['type'],
+    agent,
+    reason,
+    ...(method ? { method } : {}),
+  };
+}
+
 function parseRule(raw: unknown, path: string): PipelineRule {
   if (!isRecord(raw)) throw new PipelineError(`${path} must be a mapping`);
-  rejectUnknownKeys(raw, ['name', 'stage', 'on', 'when', 'run', 'task'], path);
+  rejectUnknownKeys(raw, ['name', 'stage', 'on', 'when', 'run', 'task', 'propose'], path);
   const on = requireString(raw.on, `${path}.on`);
   if (!isPipelineEventName(on)) throw new PipelineError(`${path}.on "${on}" is not an event; events: ${PIPELINE_EVENT_NAMES.join(', ')}`);
   const attributes: Record<string, AttributeType> = PIPELINE_EVENTS[on];
@@ -53,11 +81,25 @@ function parseRule(raw: unknown, path: string): PipelineRule {
       when[key] = parseCondition(value, type, `${path}.when.${key}`);
     }
   }
-  return {
+  const hasPropose = raw.propose !== undefined;
+  const hasRun = raw.run !== undefined || raw.task !== undefined;
+  if (hasPropose && hasRun) {
+    throw new PipelineError(`${path} may set either run/task or propose, not both`);
+  }
+  if (!hasPropose && !hasRun) {
+    throw new PipelineError(`${path} must set either run and task, or propose`);
+  }
+  const base = {
     name: requireId(raw.name, `${path}.name`),
     stage: requireString(raw.stage, `${path}.stage`),
     on,
     when,
+  };
+  if (hasPropose) {
+    return { ...base, propose: parsePropose(raw.propose, `${path}.propose`) };
+  }
+  return {
+    ...base,
     run: requireId(raw.run, `${path}.run`),
     task: requireString(raw.task, `${path}.task`),
   };
@@ -104,5 +146,5 @@ export function parsePipeline(source: string): Pipeline {
 /** The agents a pipeline starts that have no role definition; empty if all of them have one. */
 export function unknownRoles(pipeline: Pipeline, roles: Iterable<string>): string[] {
   const known = new Set(roles);
-  return [...new Set(pipeline.rules.map((rule) => rule.run))].filter((role) => !known.has(role));
+  return [...new Set(pipeline.rules.flatMap((rule) => (rule.run ? [rule.run] : [])))].filter((role) => !known.has(role));
 }

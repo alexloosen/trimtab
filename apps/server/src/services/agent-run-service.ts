@@ -7,6 +7,7 @@ import {
   ConflictError,
   DEFAULT_TENANT_ID,
   isModelName,
+  isRunActive,
   PermissionError,
   RUNNER,
   RUNTIME_API_KEYS,
@@ -177,7 +178,8 @@ function promptFor(caseOfRun: Case, run: AgentRun, role: RoleDefinition, baseBra
   }
   lines.push(
     'Nothing leaves this machine except through the Trimtab tools. When a tool says an action waits for approval, do not repeat it.',
-    'End with a short summary: what you did, and what is still open.',
+    'Keep every action `reason` to 1-2 concise sentences (no pasting diffs, PR bodies, or review bullets into `reason`).',
+    'End with a brief 1-3 sentence summary: what you did and what is still open — do not repeat full action payloads or PR descriptions.',
   );
   return lines.join('\n');
 }
@@ -274,6 +276,12 @@ export class AgentRunService {
   /** Repositories roles that write code may work on. */
   repos(): string[] {
     return [...this.#options.repos];
+  }
+
+  /** Whether an agent currently has a queued or running run on this case. */
+  async hasActiveRun(caseId: string, agentId: string): Promise<boolean> {
+    const runs = await listRunsOfCase(this.#pool, caseId);
+    return runs.some((run) => run.agentId === agentId && isRunActive(run.status));
   }
 
   /**

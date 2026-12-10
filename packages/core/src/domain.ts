@@ -187,6 +187,17 @@ export interface Message {
 export type PullRequestState = 'open' | 'merged' | 'closed';
 
 /** A pull request a `pr.open` action created, tracked for its case (ADR 0013). */
+export const PULL_REQUEST_REVIEW_STATUSES = ['pending_review', 'approved', 'changes_requested'] as const;
+export type PullRequestReviewStatus = (typeof PULL_REQUEST_REVIEW_STATUSES)[number];
+
+/** Whether human PR approval and `pr.merge` are currently gated by automated review. */
+export interface PullRequestReviewGate {
+  required: boolean;
+  blocked: boolean;
+  reviewerActive: boolean;
+  reason: string | null;
+}
+
 export interface PullRequest {
   id: string;
   caseId: string;
@@ -197,6 +208,13 @@ export interface PullRequest {
   head: string;
   base: string;
   state: PullRequestState;
+  /** Latest known commit SHA of the PR branch, used to tie automated review verdicts to the current code. */
+  headSha: string | null;
+  reviewStatus: PullRequestReviewStatus;
+  reviewedHeadSha: string | null;
+  reviewedBy: string | null;
+  reviewedAt: string | null;
+  reviewSummary: string | null;
   openedByActionId: string;
   createdAt: string;
   updatedAt: string;
@@ -210,19 +228,80 @@ export interface PullRequestEvent {
   id: string;
   pullRequestId: string;
   kind: PullRequestEventKind;
-  /** GitHub login. */
+  /** GitHub login or Trimtab agent id. */
   author: string;
   /** Comment or review text; empty for state changes. A review's text starts with its verdict. */
   body: string;
   url: string | null;
   occurredAt: string;
-  /** Posted by Trimtab for an agent's `pr.comment` (the author is then the token's account). */
+  /** Posted by Trimtab for an agent's `pr.comment` or `pr.review`. */
   fromTrimtab: boolean;
+  /** Structured review verdict when `kind === 'review'` (`approved`, `changes_requested`, `commented`, `dismissed`). */
+  verdict?: string | null;
+  /** Head commit SHA when the event was recorded, if known. */
+  headSha?: string | null;
 }
 
 export interface PullRequestWithEvents extends PullRequest {
   /** Oldest first. */
   events: PullRequestEvent[];
+  /** Computed review gate status when returned by the API. */
+  reviewGate?: PullRequestReviewGate;
+}
+
+export const CASE_ARTIFACT_KINDS = ['ticket', 'repo', 'branch', 'pull_request', 'commit', 'review', 'link'] as const;
+export type CaseArtifactKind = (typeof CASE_ARTIFACT_KINDS)[number];
+
+/** One external or Git artifact tracked for a case (ticket/ClickUp link, repo, branch, PR, commit, review). */
+export interface CaseArtifact {
+  id: string;
+  caseId: string;
+  kind: CaseArtifactKind;
+  label: string;
+  url: string | null;
+  meta: JsonObject;
+  source: string;
+  actionId: string | null;
+  createdAt: string;
+}
+
+const GITHUB_BASE = 'https://github.com';
+
+/** Web base URL for a GitHub repository (`owner/name`), defaulting to `https://github.com`. */
+export function githubRepoUrl(repo: string, webBase = GITHUB_BASE): string {
+  return `${webBase.replace(/\/$/, '')}/${repo}`;
+}
+
+export function githubBranchUrl(repo: string, branch: string, webBase = GITHUB_BASE): string {
+  return `${githubRepoUrl(repo, webBase)}/tree/${encodeURIComponent(branch).replace(/%2F/g, '/')}`;
+}
+
+export function githubCompareUrl(repo: string, baseBranch: string, headBranch: string, webBase = GITHUB_BASE): string {
+  const enc = (ref: string) => encodeURIComponent(ref).replace(/%2F/g, '/');
+  return `${githubRepoUrl(repo, webBase)}/compare/${enc(baseBranch)}...${enc(headBranch)}`;
+}
+
+export function githubCommitUrl(repo: string, sha: string, webBase = GITHUB_BASE): string {
+  return `${githubRepoUrl(repo, webBase)}/commit/${sha}`;
+}
+
+/** Human-readable provider + reference label for an external ticket URL (ClickUp, GitHub issue, Jira, etc.). */
+export function externalLinkLabel(url: string | null, externalRef: string | null): { provider: string; label: string } {
+  if (url) {
+    const clickup = /clickup\.com\/t\/(?:[^/]+\/)?([A-Za-z0-9_-]+)/i.exec(url);
+    if (clickup) return { provider: 'ClickUp', label: externalRef || `#${clickup[1]}` };
+    const ghIssue = /github\.com\/([^/]+\/[^/]+)\/issues\/(\d+)/i.exec(url);
+    if (ghIssue) return { provider: 'GitHub', label: externalRef || `${ghIssue[1]}#${ghIssue[2]}` };
+    const jira = /\/browse\/([A-Z][A-Z0-9]+-\d+)/i.exec(url);
+    if (jira) return { provider: 'Jira', label: externalRef || jira[1]! };
+  }
+  if (externalRef?.toLowerCase().startsWith('clickup:')) {
+    return { provider: 'ClickUp', label: externalRef.slice('clickup:'.length) };
+  }
+  if (externalRef && /^[^/\s]+\/[^/\s]+#\d+$/.test(externalRef)) {
+    return { provider: 'GitHub', label: externalRef };
+  }
+  return { provider: 'Ticket', label: externalRef || url || 'External link' };
 }
 
 export interface CaseSummary extends Case {
@@ -255,6 +334,10 @@ export interface PipelineTrigger {
   /** Why it was skipped. */
   reason: string | null;
   runId: string | null;
+  /** Set for deterministic action-proposing rules (e.g. `pr.merge`), null for LLM run rules. */
+  proposeType?: string | null;
+  /** The action proposed by a deterministic pipeline rule, if any. */
+  actionId?: string | null;
   createdAt: string;
   updatedAt: string;
 }

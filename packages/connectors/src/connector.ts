@@ -61,6 +61,10 @@ export interface ExecutionContext {
   recordSentMessage(message: SentMessage): Promise<void>;
   /** Tracks a pull request the action opened, so its reviews and merge reach the case. Idempotent per repo and number. */
   recordPullRequest(pullRequest: OpenedPullRequest): Promise<void>;
+  /** Records a structured automated review verdict against a tracked pull request's head commit. */
+  recordPullRequestReview?(review: RecordedPullRequestReview): Promise<void>;
+  /** Records a newly pushed commit on a branch so any open tracked PR on it resets its review state. */
+  recordPullRequestPush?(push: { repo: string; branch: string; headSha: string }): Promise<void>;
 }
 
 /** A pull request a connector opened (or found already open), to be tracked with the case. */
@@ -70,8 +74,24 @@ export interface OpenedPullRequest {
   url: string;
   head: string;
   base: string;
+  /** Head commit SHA when opened, if known. */
+  headSha?: string | null;
   /** Whether it was opened as a draft, if the connector knows; only used to tell people. */
   draft?: boolean;
+}
+
+/** A structured automated review verdict recorded by a connector (e.g. `pr.review`). */
+export interface RecordedPullRequestReview {
+  repo: string;
+  number: number;
+  verdict: 'approved' | 'changes_requested';
+  headSha: string | null;
+  summary: string;
+  body: string;
+  url: string | null;
+  externalId: string;
+  actionId: string;
+  agentId: string;
 }
 
 /** What a connector is connected to, for people to see in the console. Never holds secrets. */

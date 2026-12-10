@@ -139,6 +139,38 @@ export async function getCase(pool: Pool | PoolClient, id: string): Promise<Case
   return toCase(row);
 }
 
+/** Updates a case's external ticket reference and/or web URL, audited as `case.updated`. */
+export async function updateCaseLink(
+  pool: Pool,
+  id: string,
+  input: { externalRef?: string | null; url?: string | null },
+  by: Actor,
+): Promise<Case> {
+  return withTransaction(pool, async (client) => {
+    const existing = await client.query<CaseRow>('SELECT * FROM cases WHERE id = $1 FOR UPDATE', [id]);
+    const current = existing.rows[0];
+    if (!current) throw new NotFoundError('Case', id);
+    const nextRef = input.externalRef !== undefined ? (input.externalRef?.trim() || null) : current.external_ref;
+    const nextUrl = input.url !== undefined ? (input.url?.trim() || null) : current.url;
+    const updated = await client.query<CaseRow>(
+      'UPDATE cases SET external_ref = $2, url = $3 WHERE id = $1 RETURNING *',
+      [id, nextRef, nextUrl],
+    );
+    const result = toCase(updated.rows[0]!);
+    await appendAudit(client, {
+      actor: by,
+      eventType: 'case.updated',
+      subject: { type: 'case', id },
+      caseId: id,
+      payload: {
+        externalRef: result.externalRef,
+        url: result.url,
+      },
+    });
+    return result;
+  });
+}
+
 export interface RestartCaseResult {
   case: Case;
   rejectedQueuedCount: number;

@@ -255,3 +255,117 @@ test('pull request reviews become events with their verdict; policy refusals cou
   );
   assert.equal((await pipelineEventOf(context.pool, entry('pull_request.comment', { repo: 'acme/app', author: 'jane' })))?.attributes.agent, '');
 });
+
+test('review-before-human gate blocks PR approval and pr.merge until reviewer finishes, then pipeline deterministically queues pr.merge', async () => {
+  for (const id of ['implementer', 'reviewer', 'release']) await api.registerAgent(id);
+  const sentNotices: string[] = [];
+  const fakeMailer = {
+    from: { address: 'trimtab@trimtab.test', name: 'Trimtab' },
+    send: async (msg: { subject: string }) => {
+      sentNotices.push(msg.subject);
+    },
+  };
+  await context.pool.query("UPDATE users SET email = 'approver@trimtab.test', notify_by_email = true WHERE id = 'approver'");
+
+  const gated = createServices(context.pool, fixedPolicy(context.policy), {
+    runner: {
+      ...DEFAULT_RUNNER_OPTIONS,
+      launchers: [launcher],
+      roles: new Map(['intake', 'clarifier', 'planner', 'implementer', 'reviewer', 'release'].map((id) => [id, testRole(id)])),
+      runsDir,
+      onError: (error) => assert.fail(String(error)),
+    },
+    pipeline: { pipeline: SHIPPED, pollMs: 60_000, onError: (error) => assert.fail(String(error)) },
+    notifications: { mailer: fakeMailer as never, publicUrl: 'http://127.0.0.1:4100', codeTtlHours: 72, onError: (error) => assert.fail(String(error)) },
+  });
+  await gated.pipeline.runOnce();
+
+  const caseId = (await api.openCase()).id;
+  // Simulate pr.open tracking a PR directly in DB with headSha, while automated review pipeline is active.
+  const openAction = await gated.actions.propose({
+    caseId,
+    agentId: 'implementer',
+    type: 'pr.open',
+    target: { repo: 'acme/app', base: 'main', head: 'agent/gated' },
+    payload: { title: 'Gated PR' },
+    reason: 'Opened PR.',
+  });
+  await gated.execution.drain();
+  const { trackPullRequest, recordAutomatedPullRequestReview } = await import('@trimtab/db');
+  const headSha = 'c'.repeat(40);
+  await trackPullRequest(
+    context.pool,
+    caseId,
+    openAction.id,
+    { repo: 'acme/app', number: 42, url: 'https://github.com/acme/app/pull/42', head: 'agent/gated', base: 'main', headSha },
+    { type: 'system', id: 'executor' },
+  );
+
+  // Before automated review finishes: gate is blocked, human approve & pr.merge approval are refused, and pr.merge notice is held.
+  const [beforeReview] = await gated.pullRequests.ofCase(caseId);
+  assert.equal(beforeReview?.reviewGate?.required, true);
+  assert.equal(beforeReview?.reviewGate?.blocked, true);
+
+  await assert.rejects(
+    gated.pullRequests.submitReview(beforeReview!.id, { verdict: 'approve', body: 'LGTM', by: { type: 'human', id: 'approver' } }),
+    /Waiting for automated review/,
+  );
+
+  // Requesting changes is still allowed even while waiting.
+  const manualMerge = await gated.actions.propose({
+    caseId,
+    agentId: 'release',
+    type: 'pr.merge',
+    target: { repo: 'acme/app', pr: 42 },
+    payload: {},
+    reason: 'Early merge proposal.',
+  });
+  assert.equal(manualMerge.status, 'queued');
+  await gated.approvals.settled();
+  assert.equal(sentNotices.length, 0, 'human notification is held while automated review is pending');
+
+  await assert.rejects(
+    gated.actions.decide(manualMerge.id, { approve: true, by: { type: 'human', id: 'approver' } }),
+    /Waiting for automated review/,
+  );
+  // Reject the early merge so we can test deterministic queuing after review.
+  await gated.actions.decide(manualMerge.id, { approve: false, by: { type: 'human', id: 'approver' }, comment: 'Wait for reviewer.' });
+
+  // Advance pipeline past earlier events, then record automated review approval.
+  await gated.pipeline.runOnce();
+  await gated.runs.settled();
+  const launchesBefore = launcher.launches.length;
+
+  await recordAutomatedPullRequestReview(
+    context.pool,
+    {
+      repo: 'acme/app',
+      number: 42,
+      verdict: 'approved',
+      headSha,
+      summary: 'Looks solid.',
+      body: '**Automated review — Approved**\n\nLooks solid.',
+      url: 'https://github.com/acme/app/pull/42#issuecomment-1',
+      externalId: 'comment:1',
+      actionId: openAction.id,
+      agentId: 'reviewer',
+    },
+    { type: 'system', id: 'executor' },
+  );
+
+  // Pipeline deterministically queues pr.merge without launching a release LLM run!
+  await gated.pipeline.runOnce();
+  await gated.runs.settled();
+  assert.equal(launcher.launches.length, launchesBefore, 'no redundant release LLM run was started');
+
+  const queuedMerges = (await gated.actions.list({ caseId, status: 'queued' })).filter((a) => a.type === 'pr.merge');
+  assert.equal(queuedMerges.length, 1);
+  assert.equal(queuedMerges[0]?.agentId, 'release');
+  assert.match(queuedMerges[0]?.reason ?? '', /Looks solid\./);
+
+  // Now the review gate is clear and human can approve pr.merge.
+  const [afterReview] = await gated.pullRequests.ofCase(caseId);
+  assert.equal(afterReview?.reviewGate?.blocked, false);
+  const approved = await gated.actions.decide(queuedMerges[0]!.id, { approve: true, by: { type: 'human', id: 'approver' } });
+  assert.equal(approved.status, 'approved');
+});

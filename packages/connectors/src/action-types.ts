@@ -78,6 +78,21 @@ export const ACTION_TYPES: readonly ActionTypeSpec[] = [
     payload: object({ body: text(20000) }),
   },
   {
+    type: 'pr.review',
+    description:
+      'Submit a structured automated review verdict on a pull request ("approve" or "changes_requested") with a short summary and concise findings.',
+    target: object({ repo: text(200), pr: { type: 'integer', minimum: 1 } }),
+    payload: object(
+      {
+        verdict: { enum: ['approve', 'changes_requested'] },
+        summary: text(1000),
+        findings: { type: 'array', items: text(500), maxItems: 20 },
+        commit: { type: 'string', pattern: '^[0-9a-f]{40}([0-9a-f]{24})?$' },
+      },
+      ['verdict', 'summary'],
+    ),
+  },
+  {
     type: 'pr.merge',
     description: 'Merge a pull request.',
     target: object({ repo: text(200), pr: { type: 'integer', minimum: 1 } }),

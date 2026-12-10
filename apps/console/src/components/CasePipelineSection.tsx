@@ -50,11 +50,23 @@ export function CasePipelineSection({ caseId, state, mayDecide }: { caseId: stri
           {state.triggers.map((trigger) => (
             <li key={trigger.id}>
               <p className="small">
-                <code>{trigger.event}</code> → rule <code>{trigger.rule}</code> → {trigger.agentId}:{' '}
+                <code>{trigger.event}</code> → rule <code>{trigger.rule}</code> →{' '}
+                {trigger.proposeType ? (
+                  <>
+                    propose <code>{trigger.proposeType}</code> as {trigger.agentId}
+                  </>
+                ) : (
+                  trigger.agentId
+                )}
+                :{' '}
                 <span
                   className={`badge status ${trigger.status === 'started' ? 'status-executed' : trigger.status === 'pending' ? 'status-queued' : ''}`}
                 >
-                  {trigger.status === 'pending' ? 'waits for the current run' : trigger.status}
+                  {trigger.status === 'pending'
+                    ? 'waits for the current run'
+                    : trigger.status === 'started' && trigger.proposeType
+                      ? 'proposed'
+                      : trigger.status}
                 </span>{' '}
                 <span className="muted">
                   <Time iso={trigger.createdAt} />

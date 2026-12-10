@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { GithubApiError, type GithubApi, type GithubCheckRun, type GithubCommitStatus, type GithubPullFile } from '@trimtab/connectors';
 import {
+  ConflictError,
   ValidationError,
   type Actor,
   type PullRequest,
@@ -9,15 +10,18 @@ import {
   type PullRequestEvent,
   type PullRequestFile,
   type PullRequestInspection,
+  type PullRequestReviewGate,
   type PullRequestReviewVerdict,
   type PullRequestWithEvents,
 } from '@trimtab/core';
 import {
+  findPullRequestByNumber,
   getCase,
   getPullRequest,
   listOpenPullRequests,
   listPullRequestsOfCase,
   recordPullRequestEvents,
+  syncPullRequestHead,
   type ObservedPullRequestEvent,
   type Pool,
 } from '@trimtab/db';
@@ -103,20 +107,90 @@ export interface SubmitReviewCommand {
   by: Actor;
 }
 
+export interface ReviewGatePolicy {
+  /** Whether this tenant requires automated review before human PR approval / pr.merge. */
+  automatedReviewEnabled: () => boolean;
+  /** Whether a `reviewer` agent run is currently queued or running on the case. */
+  hasActiveReviewer: (caseId: string) => Promise<boolean>;
+}
+
+const NO_REVIEW_GATE: ReviewGatePolicy = {
+  automatedReviewEnabled: () => false,
+  hasActiveReviewer: async () => false,
+};
+
 /** The pull requests of cases and what happened to them (ADR 0013). */
 export class PullRequestService {
   readonly #pool: Pool;
   readonly #githubApi: GithubApi | null;
+  readonly #reviewGate: ReviewGatePolicy;
 
-  constructor(pool: Pool, githubApi: GithubApi | null = null) {
+  constructor(pool: Pool, githubApi: GithubApi | null = null, reviewGate: ReviewGatePolicy = NO_REVIEW_GATE) {
     this.#pool = pool;
     this.#githubApi = githubApi;
+    this.#reviewGate = reviewGate;
+  }
+
+  /** Computes whether human PR approval and `pr.merge` are currently gated by automated review. */
+  async reviewGateFor(pull: PullRequest): Promise<PullRequestReviewGate> {
+    const reviewerActive = pull.state === 'open' ? await this.#reviewGate.hasActiveReviewer(pull.caseId) : false;
+    const required = this.#reviewGate.automatedReviewEnabled() || reviewerActive;
+    if (!required || pull.state !== 'open') {
+      return { required, blocked: false, reviewerActive, reason: null };
+    }
+    if (reviewerActive) {
+      return {
+        required: true,
+        blocked: true,
+        reviewerActive: true,
+        reason: 'Automated review is currently running for this pull request. Wait for the reviewer to finish before approving or merging.',
+      };
+    }
+    const staleHead = pull.headSha !== null && pull.reviewedHeadSha !== pull.headSha;
+    if (pull.reviewStatus === 'pending_review' || staleHead) {
+      return {
+        required: true,
+        blocked: true,
+        reviewerActive: false,
+        reason: 'Waiting for automated review of the latest commit before human approval or merge.',
+      };
+    }
+    if (pull.reviewStatus === 'changes_requested') {
+      return {
+        required: true,
+        blocked: false,
+        reviewerActive: false,
+        reason: 'Automated review requested changes on the latest commit.',
+      };
+    }
+    return { required: true, blocked: false, reviewerActive: false, reason: null };
+  }
+
+  /** Throws ConflictError if the tracked PR is waiting on automated review before human approval/merge. */
+  async assertReviewCompleteForApproval(repo: string, number: number): Promise<void> {
+    const pull = await findPullRequestByNumber(this.#pool, repo, number);
+    if (!pull) return;
+    const gate = await this.reviewGateFor(pull);
+    if (gate.blocked) throw new ConflictError(gate.reason ?? 'Waiting for automated review to finish');
+  }
+
+  /** Returns whether notifications for a `pr.merge` action should be held until automated review finishes. */
+  async isReviewBlocking(repo: string, number: number): Promise<boolean> {
+    const pull = await findPullRequestByNumber(this.#pool, repo, number);
+    if (!pull) return false;
+    return (await this.reviewGateFor(pull)).blocked;
+  }
+
+  /** Updates a tracked open PR's latest `head_sha` when GitHub reports a newer commit. */
+  syncHead(pullId: string, headSha: string): Promise<boolean> {
+    return syncPullRequestHead(this.#pool, pullId, headSha, GITHUB_INGRESS);
   }
 
   /** Throws NotFoundError for an unknown case. */
   async ofCase(caseId: string): Promise<PullRequestWithEvents[]> {
     await getCase(this.#pool, caseId);
-    return listPullRequestsOfCase(this.#pool, caseId);
+    const pulls = await listPullRequestsOfCase(this.#pool, caseId);
+    return Promise.all(pulls.map(async (pull) => ({ ...pull, reviewGate: await this.reviewGateFor(pull) })));
   }
 
   /** The pull requests still worth watching. */
@@ -134,16 +208,16 @@ export class PullRequestService {
    * alongside Trimtab's recorded events so approvers can review pull requests without leaving the console.
    */
   async inspect(pullRequestId: string): Promise<PullRequestInspection> {
-    const pullRequest = await getPullRequest(this.#pool, pullRequestId);
+    let pullRequest = await getPullRequest(this.#pool, pullRequestId);
     if (!this.#githubApi) {
       return {
-        pullRequest,
+        pullRequest: { ...pullRequest, reviewGate: await this.reviewGateFor(pullRequest) },
         live: false,
         title: null,
         body: null,
         draft: false,
         mergeable: null,
-        headSha: null,
+        headSha: pullRequest.headSha,
         additions: 0,
         deletions: 0,
         changedFiles: 0,
@@ -162,6 +236,10 @@ export class PullRequestService {
         this.#githubApi.listPullCommits(pullRequest.repo, pullRequest.number),
       ]);
       const headSha = pull.head.sha;
+      if (headSha && pullRequest.state === 'open' && pullRequest.headSha !== headSha) {
+        await syncPullRequestHead(this.#pool, pullRequest.id, headSha, GITHUB_INGRESS);
+        pullRequest = await getPullRequest(this.#pool, pullRequestId);
+      }
       const [checkRuns, combinedStatus] = await Promise.all([
         this.#githubApi.listCheckRuns(pullRequest.repo, headSha).catch(() => []),
         this.#githubApi.getCombinedStatus(pullRequest.repo, headSha).catch(() => ({ state: 'pending', statuses: [] })),
@@ -184,7 +262,7 @@ export class PullRequestService {
       const changedFiles = pull.changed_files ?? files.length;
 
       return {
-        pullRequest,
+        pullRequest: { ...pullRequest, reviewGate: await this.reviewGateFor(pullRequest) },
         live: true,
         title: pull.title ?? null,
         body: pull.body ?? null,
@@ -202,13 +280,13 @@ export class PullRequestService {
       };
     } catch (error) {
       return {
-        pullRequest,
+        pullRequest: { ...pullRequest, reviewGate: await this.reviewGateFor(pullRequest) },
         live: false,
         title: null,
         body: null,
         draft: false,
         mergeable: null,
-        headSha: null,
+        headSha: pullRequest.headSha,
         additions: 0,
         deletions: 0,
         changedFiles: 0,
@@ -227,6 +305,12 @@ export class PullRequestService {
    */
   async submitReview(pullRequestId: string, command: SubmitReviewCommand): Promise<PullRequestEvent> {
     const pull = await getPullRequest(this.#pool, pullRequestId);
+    if (command.verdict === 'approve') {
+      const gate = await this.reviewGateFor(pull);
+      if (gate.blocked) {
+        throw new ConflictError(gate.reason ?? 'Waiting for automated review to finish before approving');
+      }
+    }
     const trimmedBody = command.body.trim();
     if (command.verdict !== 'approve' && !trimmedBody) {
       throw new ValidationError('Write a comment explaining your review or requested changes');

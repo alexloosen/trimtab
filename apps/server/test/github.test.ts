@@ -546,3 +546,112 @@ test('in-console PR inspection returns files, unified diffs, commits, and CI che
   const reviewForbidden = await api.inject({ method: 'POST', url: `/api/pull-requests/${tracked.id}/review`, payload: { verdict: 'comment', body: 'hi' } }, 'auditor');
   assert.equal(reviewForbidden.statusCode, 403);
 });
+
+test('pr.review records structured verdict against headSha, and pushing a new commit resets review status', async () => {
+  await api.registerAgent('reviewer');
+  const firstSha = commit('feature.ts', 'export const v = 1;\n', 'agent/review-flow');
+  await carryOut('git.push', { repo: REPO, branch: 'agent/review-flow' }, { commit: firstSha });
+  await carryOut('pr.open', { repo: REPO, base: 'main', head: 'agent/review-flow' }, { title: 'Add feature', body: 'Initial version.' });
+
+  const [initial] = await services.pullRequests.ofCase(caseId);
+  assert.ok(initial);
+  assert.equal(initial.reviewStatus, 'pending_review');
+
+  // Reviewer submits structured approval via pr.review (T1, auto-approved under default policy).
+  const reviewAction = await services.actions.propose({
+    caseId,
+    agentId: 'reviewer',
+    type: 'pr.review',
+    target: { repo: REPO, pr: 1 },
+    payload: {
+      verdict: 'approve',
+      summary: 'Meets all acceptance criteria.',
+      findings: ['Checked feature.ts:1 — clean and minimal.'],
+      commit: firstSha,
+    },
+    reason: 'Completed automated review.',
+  });
+  assert.equal(reviewAction.status, 'approved');
+  await services.execution.drain();
+
+  const [reviewed] = await services.pullRequests.ofCase(caseId);
+  assert.equal(reviewed?.reviewStatus, 'approved');
+  assert.equal(reviewed?.reviewedHeadSha, firstSha);
+  assert.equal(reviewed?.reviewedBy, 'reviewer');
+  assert.equal(reviewed?.reviewSummary, 'Meets all acceptance criteria.');
+  assert.equal(reviewed?.events.some((e) => e.kind === 'review' && e.verdict === 'approved' && e.fromTrimtab), true);
+
+  // Pushing a newer commit to the PR's head branch resets reviewStatus to pending_review and emits pull_request.updated.
+  const secondSha = commit('feature.ts', 'export const v = 2;\n', 'agent/review-flow');
+  await carryOut('git.push', { repo: REPO, branch: 'agent/review-flow' }, { commit: secondSha });
+
+  const [afterPush] = await services.pullRequests.ofCase(caseId);
+  assert.equal(afterPush?.headSha, secondSha);
+  assert.equal(afterPush?.reviewStatus, 'pending_review');
+  const updatedAudit = (await api.auditEntries()).filter((e) => e.eventType === 'pull_request.updated');
+  assert.equal(updatedAudit.length, 1);
+  assert.equal(updatedAudit[0]?.payload.headSha, secondSha);
+
+  // Undoing pr.review deletes the comment on GitHub.
+  const undone = await services.undo.undo(reviewAction.id, 'Clean up', { type: 'human', id: 'approver' });
+  await services.execution.drain();
+  const undoneResult = await services.actions.get(undone.id);
+  assert.equal(undoneResult.status, 'executed');
+  assert.equal((github.comments.get(`${REPO}#1`) ?? []).length, 0);
+});
+
+test('case traceability artifacts record ClickUp links, repo, branch with compare URL, PR, commits, and reviews', async () => {
+  await api.registerAgent('reviewer');
+  // Approver attaches a ClickUp link to a console-opened case; auditor is refused.
+  const forbidden = await api.inject(
+    { method: 'PATCH', url: `/api/cases/${caseId}`, payload: { url: 'https://app.clickup.com/t/86abc123', externalRef: 'clickup:86abc123' } },
+    'auditor',
+  );
+  assert.equal(forbidden.statusCode, 403);
+
+  const linked = await api.inject(
+    { method: 'PATCH', url: `/api/cases/${caseId}`, payload: { url: 'https://app.clickup.com/t/86abc123', externalRef: 'clickup:86abc123' } },
+    'approver',
+  );
+  assert.equal(linked.statusCode, 200, linked.body);
+
+  const sha = commit('trace.ts', 'export const ok = true;\n', 'agent/trace');
+  await carryOut('git.push', { repo: REPO, branch: 'agent/trace' }, { commit: sha });
+  await carryOut('pr.open', { repo: REPO, base: 'main', head: 'agent/trace' }, { title: 'Traceability test' });
+  const rev = await services.actions.propose({
+    caseId,
+    agentId: 'reviewer',
+    type: 'pr.review',
+    target: { repo: REPO, pr: 1 },
+    payload: { verdict: 'approve', summary: 'Clean.', commit: sha },
+    reason: 'Approved.',
+  });
+  assert.equal(rev.status, 'approved');
+  await services.execution.drain();
+  await carryOut('pr.merge', { repo: REPO, pr: 1 }, { method: 'squash' });
+
+  const artifactsRes = await api.inject({ method: 'GET', url: `/api/cases/${caseId}/artifacts` }, 'auditor');
+  assert.equal(artifactsRes.statusCode, 200, artifactsRes.body);
+  const artifacts = artifactsRes.json<{ kind: string; label: string; url: string | null; meta: Record<string, unknown> }[]>();
+
+  const ticket = artifacts.find((a) => a.kind === 'ticket');
+  assert.equal(ticket?.url, 'https://app.clickup.com/t/86abc123');
+  assert.equal(ticket?.meta.provider, 'ClickUp');
+
+  const repoArt = artifacts.find((a) => a.kind === 'repo');
+  assert.equal(repoArt?.label, REPO);
+  assert.equal(repoArt?.url, `https://github.com/${REPO}`);
+
+  const branchArt = artifacts.find((a) => a.kind === 'branch');
+  assert.equal(branchArt?.label, 'agent/trace');
+  assert.equal(branchArt?.url, `https://github.com/${REPO}/tree/agent/trace`);
+  assert.equal(branchArt?.meta.compareUrl, `https://github.com/${REPO}/compare/main...agent/trace`);
+
+  const prArt = artifacts.find((a) => a.kind === 'pull_request');
+  assert.equal(prArt?.label, `${REPO}#1`);
+  assert.equal(prArt?.meta.state, 'merged');
+
+  assert.ok(artifacts.some((a) => a.kind === 'commit' && a.label === sha.slice(0, 7)));
+  assert.ok(artifacts.some((a) => a.kind === 'review'));
+  assert.ok((await api.auditEntries()).some((e) => e.eventType === 'case.updated'));
+});

@@ -6,7 +6,10 @@ import {
   getSwitches,
   HALTED,
   PIPELINE_PAUSED,
+  listActions,
   listPendingTriggers,
+  listPullRequestsOfCase,
+  markTriggerProposed,
   markTriggerStarted,
   openIncident,
   pipelineSpendUsd,
@@ -16,6 +19,7 @@ import {
   type Pool,
 } from '@trimtab/db';
 import { rulesFor, type Pipeline } from '@trimtab/pipeline';
+import type { ActionService } from './action-service.ts';
 import type { AgentRunService } from './agent-run-service.ts';
 import type { SwitchService } from './switch-service.ts';
 import { pipelineEventOf } from './pipeline-events.ts';
@@ -43,23 +47,31 @@ export class PipelineService {
   readonly #runs: AgentRunService;
   readonly #switches: SwitchService;
   readonly #options: PipelineOptions;
+  readonly #actions: ActionService | null;
   #timer: ReturnType<typeof setInterval> | undefined;
   #working: Promise<void> | undefined;
 
-  constructor(pool: Pool, runs: AgentRunService, switches: SwitchService, options: PipelineOptions = DEFAULT_PIPELINE_OPTIONS) {
+  constructor(
+    pool: Pool,
+    runs: AgentRunService,
+    switches: SwitchService,
+    options: PipelineOptions = DEFAULT_PIPELINE_OPTIONS,
+    actions: ActionService | null = null,
+  ) {
     this.#pool = pool;
     this.#runs = runs;
     this.#switches = switches;
     this.#options = options;
+    this.#actions = actions;
   }
 
   get pipeline(): Pipeline | null {
     return this.#options.pipeline;
   }
 
-  /** Whether the engine starts runs: it needs a pipeline and the runner. */
+  /** Whether the engine starts runs or proposes actions: active when a pipeline is configured and the runner (or action service) is available. */
   get enabled(): boolean {
-    return this.#options.pipeline !== null && this.#runs.enabled;
+    return this.#options.pipeline !== null && (this.#runs.enabled || this.#actions !== null);
   }
 
   /** Throws NotFoundError for an unknown case. */
@@ -116,16 +128,30 @@ export class PipelineService {
       const event = await pipelineEventOf(this.#pool, entry);
       if (!event) continue;
       for (const rule of rulesFor(pipeline, event)) {
-        fired.push({
-          caseId: event.caseId,
-          pipelineVersion: pipeline.version,
-          rule: rule.name,
-          stage: rule.stage,
-          agentId: rule.run,
-          task: rule.task,
-          event: event.name,
-          eventSeq: event.seq,
-        });
+        if (rule.propose) {
+          fired.push({
+            caseId: event.caseId,
+            pipelineVersion: pipeline.version,
+            rule: rule.name,
+            stage: rule.stage,
+            agentId: rule.propose.agent,
+            task: rule.propose.reason,
+            event: event.name,
+            eventSeq: event.seq,
+            proposeType: rule.propose.type,
+          });
+        } else if (rule.run && rule.task) {
+          fired.push({
+            caseId: event.caseId,
+            pipelineVersion: pipeline.version,
+            rule: rule.name,
+            stage: rule.stage,
+            agentId: rule.run,
+            task: rule.task,
+            event: event.name,
+            eventSeq: event.seq,
+          });
+        }
       }
     }
     return fired;
@@ -170,6 +196,10 @@ export class PipelineService {
         await skipTrigger(this.#pool, trigger.id, stopped);
         continue;
       }
+      if (trigger.proposeType) {
+        await this.#dispatchProposal(pipeline, trigger);
+        continue;
+      }
       if (waiting.has(trigger.caseId)) continue;
       const runs = await countRunsOfCase(this.#pool, trigger.caseId);
       if (runs >= pipeline.maxRunsPerCase) {
@@ -193,6 +223,57 @@ export class PipelineService {
         }
         await skipTrigger(this.#pool, trigger.id, error instanceof Error ? error.message : String(error));
       }
+    }
+  }
+
+  /**
+   * Deterministically proposes a governed action for a `propose:` pipeline rule without spawning a
+   * relay LLM run (e.g. queuing `pr.merge` for human approval after automated review approves).
+   */
+  async #dispatchProposal(pipeline: Pipeline, trigger: { id: string; caseId: string; rule: string; agentId: string; task: string; proposeType?: string | null }): Promise<void> {
+    if (!this.#actions) {
+      await skipTrigger(this.#pool, trigger.id, 'Action service is unavailable for deterministic pipeline proposals');
+      return;
+    }
+    if (trigger.proposeType !== 'pr.merge') {
+      await skipTrigger(this.#pool, trigger.id, `Unsupported deterministic proposal type ${trigger.proposeType}`);
+      return;
+    }
+    try {
+      const pulls = await listPullRequestsOfCase(this.#pool, trigger.caseId);
+      const openPull = [...pulls].reverse().find((pull) => pull.state === 'open');
+      if (!openPull) {
+        await skipTrigger(this.#pool, trigger.id, 'No open pull request on this case');
+        return;
+      }
+      const existing = await listActions(this.#pool, { caseId: trigger.caseId });
+      const alreadyPending = existing.some(
+        (action) =>
+          action.type === 'pr.merge' &&
+          action.target.repo === openPull.repo &&
+          action.target.pr === openPull.number &&
+          (action.status === 'queued' || action.status === 'approved' || action.status === 'executing' || action.status === 'executed'),
+      );
+      if (alreadyPending) {
+        await skipTrigger(this.#pool, trigger.id, `A merge action for ${openPull.repo}#${openPull.number} is already queued or completed`);
+        return;
+      }
+      const rule = pipeline.rules.find((candidate) => candidate.name === trigger.rule);
+      const method = rule?.propose?.method;
+      const reason = openPull.reviewSummary
+        ? `${trigger.task} (${openPull.reviewSummary})`
+        : trigger.task;
+      const action = await this.#actions.propose({
+        caseId: trigger.caseId,
+        agentId: trigger.agentId,
+        type: 'pr.merge',
+        target: { repo: openPull.repo, pr: openPull.number },
+        payload: method ? { method } : {},
+        reason: reason.slice(0, 2000),
+      });
+      await markTriggerProposed(this.#pool, trigger.id, action.id);
+    } catch (error) {
+      await skipTrigger(this.#pool, trigger.id, error instanceof Error ? error.message : String(error));
     }
   }
 }

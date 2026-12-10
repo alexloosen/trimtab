@@ -18,6 +18,7 @@ const KNOWN_EVENTS = [
   { value: 'action.executed', label: 'Action executed' },
   { value: 'action.rejected', label: 'Action rejected' },
   { value: 'pr.opened', label: 'Pull request opened' },
+  { value: 'pr.updated', label: 'Pull request updated (new commits)' },
   { value: 'pr.reviewed', label: 'Pull request reviewed' },
   { value: 'pr.merged', label: 'Pull request merged' },
   { value: 'case.opened', label: 'Case opened' },
@@ -79,8 +80,10 @@ function RuleEditorDrawer({
   const [name, setName] = useState(rule?.name ?? '');
   const [stage, setStage] = useState(rule?.stage ?? 'triage');
   const [on, setOn] = useState(rule?.on ?? 'message.received');
-  const [run, setRun] = useState(rule?.run ?? roles[0] ?? '');
-  const [task, setTask] = useState(rule?.task ?? '');
+  const [mode, setMode] = useState<'run' | 'propose'>(rule?.propose ? 'propose' : 'run');
+  const [run, setRun] = useState(rule?.run ?? rule?.propose?.agent ?? roles[0] ?? '');
+  const [task, setTask] = useState(rule?.task ?? rule?.propose?.reason ?? '');
+  const [proposeType, setProposeType] = useState<'pr.merge'>(rule?.propose?.type ?? 'pr.merge');
   const [conditions, setConditions] = useState<ConditionRow[]>(() => conditionRowsFrom(rule?.when));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<Error | null>(null);
@@ -98,8 +101,9 @@ function RuleEditorDrawer({
         stage: stage.trim(),
         on: on.trim(),
         ...(when ? { when } : {}),
-        run: run.trim(),
-        task: task.trim(),
+        ...(mode === 'propose'
+          ? { propose: { type: proposeType, agent: run.trim(), reason: task.trim() } }
+          : { run: run.trim(), task: task.trim() }),
       });
       onClose();
     } catch (err) {
@@ -161,7 +165,24 @@ function RuleEditorDrawer({
         </label>
 
         <label className="field">
-          <span className="field-label">Run agent role</span>
+          <span className="field-label">Action mode</span>
+          <select value={mode} onChange={(e) => setMode(e.target.value as 'run' | 'propose')}>
+            <option value="run">Launch agent run (LLM)</option>
+            <option value="propose">Propose governed action directly (no LLM)</option>
+          </select>
+        </label>
+
+        {mode === 'propose' && (
+          <label className="field">
+            <span className="field-label">Action type to propose</span>
+            <select value={proposeType} onChange={(e) => setProposeType(e.target.value as 'pr.merge')}>
+              <option value="pr.merge">pr.merge (queue pull request merge for human approval)</option>
+            </select>
+          </label>
+        )}
+
+        <label className="field">
+          <span className="field-label">{mode === 'propose' ? 'Propose as agent' : 'Run agent role'}</span>
           {roles.length > 0 ? (
             <select value={roles.includes(run) ? run : ''} onChange={(e) => setRun(e.target.value)}>
               {roles.map((r) => (
@@ -225,12 +246,12 @@ function RuleEditorDrawer({
         </div>
 
         <label className="field">
-          <span className="field-label">Task instructions</span>
+          <span className="field-label">{mode === 'propose' ? 'Action reason' : 'Task instructions'}</span>
           <textarea
             rows={5}
             value={task}
             onChange={(e) => setTask(e.target.value)}
-            placeholder="Describe what the agent should do when this rule fires…"
+            placeholder={mode === 'propose' ? 'Reason recorded on the proposed action…' : 'Describe what the agent should do when this rule fires…'}
             required
           />
         </label>
@@ -530,12 +551,25 @@ export function PipelineTab({
                       </>
                     )}
                     <span className="flow-arrow">→</span>
-                    <span className="muted">run</span>
-                    <a className="badge" href={`#/agents/${encodeURIComponent(rule.run)}`}>
-                      {rule.run}
-                    </a>
+                    {rule.propose ? (
+                      <>
+                        <span className="muted">propose</span>
+                        <code className="badge">{rule.propose.type}</code>
+                        <span className="muted">as</span>
+                        <a className="badge" href={`#/agents/${encodeURIComponent(rule.propose.agent)}`}>
+                          {rule.propose.agent}
+                        </a>
+                      </>
+                    ) : (
+                      <>
+                        <span className="muted">run</span>
+                        <a className="badge" href={`#/agents/${encodeURIComponent(rule.run ?? '')}`}>
+                          {rule.run}
+                        </a>
+                      </>
+                    )}
                   </div>
-                  <p className="muted small">{rule.task}</p>
+                  <p className="muted small">{rule.propose ? rule.propose.reason : rule.task}</p>
                 </div>
               ))}
             </div>
