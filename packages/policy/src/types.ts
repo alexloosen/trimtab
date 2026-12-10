@@ -119,6 +119,11 @@ export interface Policy {
   trustRamp: TrustRamp[];
 }
 
+export type PolicyDraft = Omit<Policy, 'version'>;
+
+/** Policy or draft before a content-addressed version hash is attached. */
+export type PolicyLike = PolicyDraft & { version?: string };
+
 /** An agent's recent proposals (rejected ones excluded), counted per action type and period. */
 export type Usage = Record<BudgetPeriod, Record<string, number>>;
 

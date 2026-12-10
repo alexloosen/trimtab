@@ -13,6 +13,7 @@ import { auditRoutes } from './routes/audit-routes.ts';
 import { identifyCaller } from './routes/auth.ts';
 import { authRoutes } from './routes/auth-routes.ts';
 import { caseRoutes } from './routes/case-routes.ts';
+import { IssueWatcher } from './github/issue-watcher.ts';
 import { PullRequestWatcher } from './github/pull-request-watcher.ts';
 import { deliverMail } from './mail/deliver.ts';
 import { ImapMailWatcher, type ImapSettings } from './mail/imap-watcher.ts';
@@ -69,8 +70,14 @@ export interface TenantOptions {
   /** Inbound mail: the mailbox to watch while background jobs run, and how often. Off if not given. */
   /** `opensCases: false`: the mailbox only takes replies to approval notifications. */
   mail?: { imap: ImapSettings; pollMs: number; opensCases: boolean };
-  /** Pull requests opened by actions: watched for reviews and merges while background jobs run. Off if not given. */
-  github?: { api: GithubApi; pollMs: number };
+  /** Pull requests (and optionally issues) watched while background jobs run. Off if not given. */
+  github?: {
+    api: GithubApi;
+    pollMs: number;
+    repos?: readonly string[];
+    syncIssues?: boolean;
+    issueLabels?: readonly string[];
+  };
   /** Where audit anchors are kept; in memory if not given. */
   anchors?: AnchorSink;
   /** Calls back n8n workflows that wait for their actions (ADR 0024); off if not given. */
@@ -135,10 +142,11 @@ interface RunningTenant {
   services: Services;
   mailWatcher: ImapMailWatcher | null;
   pullRequestWatcher: PullRequestWatcher | null;
+  issueWatcher: IssueWatcher | null;
   close?: () => void;
 }
 
-async function startTenant({ services, mailWatcher, pullRequestWatcher }: RunningTenant): Promise<void> {
+async function startTenant({ services, mailWatcher, pullRequestWatcher, issueWatcher }: RunningTenant): Promise<void> {
   services.execution.start();
   await services.runs.resume();
   services.pipeline.start();
@@ -147,11 +155,13 @@ async function startTenant({ services, mailWatcher, pullRequestWatcher }: Runnin
   services.callbacks.start();
   mailWatcher?.start();
   pullRequestWatcher?.start();
+  issueWatcher?.start();
 }
 
-async function stopTenant({ services, mailWatcher, pullRequestWatcher }: RunningTenant): Promise<void> {
+async function stopTenant({ services, mailWatcher, pullRequestWatcher, issueWatcher }: RunningTenant): Promise<void> {
   await mailWatcher?.stop();
   await pullRequestWatcher?.stop();
+  await issueWatcher?.stop();
   await services.pipeline.stop();
   await services.breakers.stop();
   await services.callbacks.stop();
@@ -224,6 +234,7 @@ export function buildApp(options: AppOptions): FastifyInstance {
         publicUrl,
         anchorMinutes: Math.round(anchorIntervalMs / 60_000),
       },
+      githubApi: tenant.github?.api ?? null,
       anchors: tenant.anchors ?? new MemoryAnchorSink(),
       runner: { ...(tenant.runner ?? DEFAULT_RUNNER_OPTIONS), onError: logged(`Runner error${label}`) },
       pipeline: { ...DEFAULT_PIPELINE_OPTIONS, pipeline: tenant.pipeline ?? null, onError: logged(`Pipeline error${label}`) },
@@ -246,7 +257,16 @@ export function buildApp(options: AppOptions): FastifyInstance {
           onError: logged(`Pull request watcher error${label}`),
         })
       : null;
-    return { tenantId, pool: tenantPool, policy: tenantPolicy, services, mailWatcher, pullRequestWatcher, close: tenant.close };
+    const issueWatcher =
+      tenant.github?.syncIssues && (tenant.github.repos?.length ?? 0) > 0
+        ? new IssueWatcher(tenant.github.api, services.cases, services.messages, {
+            repos: tenant.github.repos!,
+            labels: tenant.github.issueLabels ?? [],
+            pollMs: tenant.github.pollMs,
+            onError: logged(`Issue watcher error${label}`),
+          })
+        : null;
+    return { tenantId, pool: tenantPool, policy: tenantPolicy, services, mailWatcher, pullRequestWatcher, issueWatcher, close: tenant.close };
   }
 
   const defaultTenant = buildTenant(DEFAULT_TENANT_ID, pool, policy, options);

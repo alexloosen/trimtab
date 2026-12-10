@@ -70,14 +70,16 @@ export interface Config extends InstallationConfig {
   rolesDir: string;
   /** Working directories of runs; removed when a run ends. */
   runsDir: string;
-  /** GitHub: git.push and pull requests for real, and watching them; null leaves them simulated. */
-  github: (GithubConnectorSettings & { pollSeconds: number }) | null;
+  /** GitHub: git.push, pull requests and optional issue sync; null leaves them simulated. */
+  github: (GithubConnectorSettings & { pollSeconds: number; syncIssues: boolean; issueLabels: string[] }) | null;
   /** Whether n8n workflows are active; false keeps them disabled even if a file or document exists. */
   n8nEnabled: boolean;
   /** The action types n8n workflows carry out (ADR 0024); null: no n8n file. */
   n8nFile: string | null;
   /** Direct encrypted secrets for n8n set in the console, avoiding `${VAR}` indirection. */
   n8nSecrets: { secret: string | null; token: string | null };
+  /** Opt-in allowing an admin to activate policies directly even when multiple active admins exist. */
+  policyDirectActivate: boolean;
 }
 
 /** A setting that is "on" (the default) or "off". */
@@ -160,6 +162,10 @@ function githubFrom(env: NodeJS.ProcessEnv): Config['github'] {
   if (repos.length === 0) throw new Error('TRIMTAB_GITHUB_TOKEN is set, so TRIMTAB_GITHUB_REPOS must name the repositories (owner/name, comma-separated)');
   const invalid = repos.filter((repo) => !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo));
   if (invalid.length > 0) throw new Error(`TRIMTAB_GITHUB_REPOS must be owner/name, got ${invalid.join(', ')}`);
+  const issueLabels = (env.TRIMTAB_GITHUB_ISSUE_LABELS ?? '')
+    .split(',')
+    .map((label) => label.trim())
+    .filter(Boolean);
   return {
     token: env.TRIMTAB_GITHUB_TOKEN,
     repos,
@@ -167,6 +173,8 @@ function githubFrom(env: NodeJS.ProcessEnv): Config['github'] {
     apiUrl: (env.TRIMTAB_GITHUB_API_URL ?? 'https://api.github.com').replace(/\/$/, ''),
     gitUrl: (env.TRIMTAB_GITHUB_GIT_URL ?? 'https://github.com').replace(/\/$/, ''),
     pollSeconds: positiveNumber('TRIMTAB_GITHUB_POLL_SECONDS', env.TRIMTAB_GITHUB_POLL_SECONDS, 60),
+    syncIssues: onOff('TRIMTAB_GITHUB_ISSUES', env.TRIMTAB_GITHUB_ISSUES, 'off'),
+    issueLabels,
   };
 }
 
@@ -261,6 +269,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       secret: env.TRIMTAB_N8N_SECRET?.trim() || null,
       token: env.TRIMTAB_N8N_TOKEN?.trim() || null,
     },
+    policyDirectActivate: onOff('TRIMTAB_POLICY_DIRECT_ACTIVATE', env.TRIMTAB_POLICY_DIRECT_ACTIVATE, 'off'),
   };
 }
 

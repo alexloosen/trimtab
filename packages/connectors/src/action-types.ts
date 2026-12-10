@@ -84,6 +84,31 @@ export const ACTION_TYPES: readonly ActionTypeSpec[] = [
     payload: object({ method: { enum: ['merge', 'squash', 'rebase'] } }, []),
   },
   {
+    type: 'issue.comment',
+    description: 'Comment on a GitHub issue.',
+    target: object({ repo: text(200), issue: { type: 'integer', minimum: 1 } }),
+    payload: object({ body: text(20000) }),
+  },
+  {
+    type: 'issue.close',
+    description: 'Close a GitHub issue, optionally posting a closing comment first.',
+    target: object({ repo: text(200), issue: { type: 'integer', minimum: 1 } }),
+    payload: object({ comment: text(20000) }, []),
+  },
+  {
+    type: 'plan.propose',
+    description: 'Propose an implementation plan and acceptance criteria for human review before coding starts.',
+    target: object({ case: text(200) }),
+    payload: object(
+      {
+        summary: text(500),
+        plan: text(20000),
+        acceptanceCriteria: { type: 'array', items: text(500), maxItems: 30 },
+      },
+      ['summary', 'plan'],
+    ),
+  },
+  {
     type: 'deploy.staging',
     description: 'Deploy a version to staging.',
     target: object({ app: text(200), environment: { const: 'staging' } }),

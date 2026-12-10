@@ -48,12 +48,21 @@ rules:
     run: planner
     task: The clarifier recorded the clarified requirement on the ticket. Write the specification with acceptance criteria.
 
+  - name: revise-rejected-plan
+    stage: Specifying
+    on: action.rejected
+    when: { type: plan.propose, agent: planner }
+    run: planner
+    task: >
+      A person rejected your implementation plan. Read their comment on it with case_actions.
+      Revise and re-submit the plan with plan_propose if they asked for changes; otherwise stop and say so.
+
   - name: implement-specification
     stage: Implementing
     on: action.executed
-    when: { type: ticket.comment, agent: planner }
+    when: { type: plan.propose, agent: planner }
     run: implementer
-    task: The planner wrote the specification. Implement it, push your commit and open a pull request.
+    task: The implementation plan was approved. Read it with case_actions, implement it, push your commit and open a pull request.
 
   - name: review-pull-request
     stage: Review

@@ -113,7 +113,7 @@ test('over MCP an agent is offered only the tools its role may use', async () =>
     const { tools } = await client.listTools();
     assert.deepEqual(
       tools.map((t) => t.name).sort(),
-      ['action_status', 'case_actions', 'case_messages', 'case_pull_requests', 'git_push', 'open_case', 'pr_comment', 'pr_open'],
+      ['action_status', 'case_actions', 'case_messages', 'case_pull_requests', 'git_push', 'issue_comment', 'open_case', 'pr_comment', 'pr_open'],
     );
     assert.match(tools.find((t) => t.name === 'git_push')?.description ?? '', /You may use it only for branch agent\/\*\./);
 

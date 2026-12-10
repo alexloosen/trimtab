@@ -371,6 +371,8 @@ function GithubDrawer({
   const [token, setToken] = useState('');
   const [clearToken, setClearToken] = useState(false);
   const [reposText, setReposText] = useState(github.repos.join('\n'));
+  const [syncIssues, setSyncIssues] = useState(github.syncIssues);
+  const [issueLabelsText, setIssueLabelsText] = useState(github.issueLabels.join(', '));
   const [pollSeconds, setPollSeconds] = useState(github.pollSeconds ? String(github.pollSeconds) : '60');
   const [apiUrl, setApiUrl] = useState(github.apiUrl === 'https://api.github.com' ? '' : github.apiUrl);
   const [gitUrl, setGitUrl] = useState(github.gitUrl === 'https://github.com' ? '' : github.gitUrl);
@@ -383,6 +385,12 @@ function GithubDrawer({
     reposText
       .split(/[\n,]/)
       .map((line) => line.trim())
+      .filter(Boolean);
+
+  const parsedLabels = () =>
+    issueLabelsText
+      .split(/[\n,]/)
+      .map((label) => label.trim())
       .filter(Boolean);
 
   async function runTest() {
@@ -414,6 +422,8 @@ function GithubDrawer({
         pollSeconds: pollSeconds.trim() ? Number(pollSeconds) : null,
         apiUrl: apiUrl.trim(),
         gitUrl: gitUrl.trim(),
+        syncIssues,
+        issueLabels: parsedLabels(),
       });
       onSaved(next);
       toast.success('GitHub configuration saved and applied live.');
@@ -482,6 +492,27 @@ function GithubDrawer({
           />
           <span className="field-help">One repository per line (`owner/name`). Trimtab refuses pushes to any other repository.</span>
         </label>
+
+        <Switch
+          checked={syncIssues}
+          onChange={setSyncIssues}
+          label="Sync GitHub issues into cases"
+          description="Open issues in the repositories above automatically open Trimtab cases and sync comments into the conversation."
+          disabled={busy}
+        />
+
+        {syncIssues && (
+          <label className="field">
+            <span>Issue label filter (optional)</span>
+            <input
+              value={issueLabelsText}
+              onChange={(e) => setIssueLabelsText(e.target.value)}
+              placeholder="trimtab, bug (leave empty for all open issues)"
+              disabled={busy}
+            />
+            <span className="field-help">Comma-separated labels. Only issues carrying all listed labels are synced.</span>
+          </label>
+        )}
 
         <Disclosure title="Advanced & GitHub Enterprise">
           <div className="stack">
@@ -1049,10 +1080,13 @@ export function IntegrationsTab({
             </span>
             <span>
               <strong>Polling:</strong> {config.github.enabled ? `every ${config.github.pollSeconds ?? 60} s` : 'Off'}
+              {config.github.enabled && config.github.syncIssues && (
+                <> · syncing issues{config.github.issueLabels.length > 0 ? ` (${config.github.issueLabels.join(', ')})` : ''}</>
+              )}
             </span>
           </div>
           <div className="integration-card-foot">
-            <span className="muted small">Actions: git.push, pr.*</span>
+            <span className="muted small">Actions: git.push, pr.*, issue.*</span>
             <button type="button" className="button small primary" onClick={() => setDrawer('github')}>
               Configure
             </button>

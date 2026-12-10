@@ -12,6 +12,7 @@ import type {
   CasePipeline,
   CaseSummary,
   ChainStatus,
+  CockpitOverview,
   ConnectionTestResult,
   ConnectorActionTypeView,
   ConnectorOverviewView,
@@ -28,13 +29,21 @@ import type {
   N8nTestRequest,
   OutboxEntry,
   PipelineConfigUpdate,
+  PolicyCatalogView,
+  PolicyRollbackResult,
+  PolicyValidationResult,
   PolicyVersion,
   PolicyVersionWithSource,
   PostmortemText,
+  PullRequestEvent,
+  PullRequestInspection,
+  PullRequestReviewVerdict,
   PullRequestWithEvents,
   Role,
   RoleConfigUpdate,
+  RunOutputChunk,
   RuntimeAccess,
+  RuntimeModelCatalog,
   RuntimesConfigUpdate,
   Switches,
   TenantConfigOverview,
@@ -236,19 +245,82 @@ export const api = {
   rotateAgentToken: (id: string) => request<{ agent: Agent; token: string }>('POST', `/agents/${id}/rotate`),
 
   policy: () => request<Policy>('GET', '/policy'),
+  policyCatalog: () => request<PolicyCatalogView>('GET', '/policy/catalog'),
+  validatePolicy: (source: string) => request<PolicyValidationResult>('POST', '/policy/validate', { source }),
+  activatePolicy: (source: string, replaces: number | null, reason: string) =>
+    request<PolicyVersionWithSource>('POST', '/policy/activate', { source, replaces, reason }),
+  rollbackPolicyVersion: (seq: number, body: { reason?: string; mode?: 'direct' | 'propose' } = {}) =>
+    request<PolicyRollbackResult>('POST', `/policy/versions/${seq}/rollback`, body),
+  cockpit: () => request<CockpitOverview>('GET', '/cockpit'),
   reportFile,
   policyVersions: () => request<PolicyVersion[]>('GET', '/policy/versions'),
   policyVersion: (seq: number) => request<PolicyVersionWithSource>('GET', `/policy/versions/${seq}`),
   proposePolicyChange: (source: string, summary: string) => request<Action>('POST', '/policy/changes', { source, summary }),
   outbox: () => request<OutboxEntry[]>('GET', '/outbox'),
   cases: () => request<CaseSummary[]>('GET', '/cases'),
+  openCase: (body: { title: string; source?: string; externalRef?: string; url?: string; description?: string }) =>
+    request<Case>('POST', '/cases', body),
+  restartCase: (id: string, body: { agentId?: string; task?: string; repo?: string; clearQueued?: boolean } = {}) =>
+    request<{ case: Case; rejectedQueuedCount: number; skippedTriggersCount: number; run: AgentRun | null }>('POST', `/cases/${id}/restart`, body),
+  deleteCase: (id: string) =>
+    request<{ deleted: true; id: string; number: number; title: string }>('DELETE', `/cases/${id}`),
   case: (id: string) => request<Case>('GET', `/cases/${id}`),
   caseActions: (id: string) => request<Action[]>('GET', `/cases/${id}/actions`),
   caseMessages: (id: string) => request<Message[]>('GET', `/cases/${id}/messages`),
+  addCaseNote: (caseId: string, note: { text: string; startRole?: string; repo?: string }) =>
+    request<{ message: Message; run: AgentRun | null }>('POST', `/cases/${caseId}/notes`, note),
   caseRuns: (id: string) => request<AgentRun[]>('GET', `/cases/${id}/runs`),
+  runOutput: (runId: string) => request<{ runId: string; status: string; active: boolean; chunks: RunOutputChunk[] }>('GET', `/runs/${runId}/output`),
+  streamRunOutput: (
+    runId: string,
+    handlers: { onChunk: (chunk: RunOutputChunk) => void; onDone: (status: string) => void; onError?: (error: Error) => void },
+    signal?: AbortSignal,
+  ): Promise<void> => {
+    return (async () => {
+      try {
+        const response = await fetch(`/api/runs/${encodeURIComponent(runId)}/stream`, {
+          headers: { 'x-trimtab-request': '1', 'x-trimtab-tenant': activeTenant, accept: 'text/event-stream' },
+          signal,
+        });
+        if (!response.ok || !response.body) {
+          throw new ApiError(response.status, `Stream failed (${response.status})`);
+        }
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        let currentEvent = 'message';
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split('\n');
+          buffer = lines.pop() ?? '';
+          for (const rawLine of lines) {
+            const line = rawLine.replace(/\r$/, '');
+            if (line === '') {
+              currentEvent = 'message';
+            } else if (line.startsWith('event:')) {
+              currentEvent = line.slice(6).trim();
+            } else if (line.startsWith('data:')) {
+              const payload = line.slice(5).trim();
+              if (!payload) continue;
+              const parsed: unknown = JSON.parse(payload);
+              if (currentEvent === 'chunk') handlers.onChunk(parsed as RunOutputChunk);
+              else if (currentEvent === 'done') handlers.onDone(String((parsed as { status?: string }).status ?? ''));
+            }
+          }
+        }
+      } catch (error) {
+        if (signal?.aborted) return;
+        handlers.onError?.(error instanceof Error ? error : new Error(String(error)));
+      }
+    })();
+  },
   startRun: (caseId: string, run: { agentId: string; task: string; repo?: string }) => request<AgentRun>('POST', `/cases/${caseId}/runs`, run),
   cancelRun: (id: string) => request<AgentRun>('POST', `/runs/${id}/cancel`),
   runner: () => request<RunnerInfo>('GET', '/runner'),
+  runnerModels: (refresh = false) =>
+    request<Record<AgentRuntime, RuntimeModelCatalog>>('GET', refresh ? '/runner/models?refresh=true' : '/runner/models'),
 
   // Setup & structured configuration
   setup: () => request<{ connectors: ConnectorOverviewView[]; areas: SetupArea[] }>('GET', '/setup'),
@@ -269,6 +341,8 @@ export const api = {
 
   assignAgent: (agentId: string, assignment: { runtime: AgentRuntime; model: string | null; pricing: ModelPricing | null }) =>
     request<EffectiveAssignment>('PUT', `/agents/${agentId}/assignment`, assignment),
+  assignAllAgents: (assignment: { runtime: AgentRuntime; model: string | null; pricing: ModelPricing | null; scope?: 'managed' | 'all' }) =>
+    request<{ updated: string[]; runtime: AgentRuntime; model: string | null; pricing: ModelPricing | null }>('PUT', '/agents/assignment', assignment),
   casePipeline: (id: string) => request<CasePipeline>('GET', `/cases/${id}/pipeline`),
   pauseCasePipeline: (caseId: string) => request<CasePipeline>('POST', `/cases/${caseId}/pipeline/pause`),
   resumeCasePipeline: (caseId: string) => request<CasePipeline>('POST', `/cases/${caseId}/pipeline/resume`),
@@ -297,6 +371,9 @@ export const api = {
   resumePipeline: () => request<Switches>('POST', '/switches/pipeline/release'),
   pipeline: () => request<{ enabled: boolean; pipeline: Pipeline | null }>('GET', '/pipeline'),
   casePullRequests: (id: string) => request<PullRequestWithEvents[]>('GET', `/cases/${id}/pull-requests`),
+  inspectPullRequest: (id: string) => request<PullRequestInspection>('GET', `/pull-requests/${id}/inspect`),
+  submitPullRequestReview: (id: string, review: { verdict: PullRequestReviewVerdict; body: string }) =>
+    request<PullRequestEvent>('POST', `/pull-requests/${id}/review`, review),
   actions: (status?: ActionStatus) => request<Action[]>('GET', status ? `/actions?status=${status}` : '/actions'),
   approve: (id: string, comment: string) => request<Action>('POST', `/actions/${id}/approve`, comment ? { comment } : {}),
   reject: (id: string, comment: string) => request<Action>('POST', `/actions/${id}/reject`, comment ? { comment } : {}),

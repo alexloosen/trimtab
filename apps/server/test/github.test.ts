@@ -8,6 +8,7 @@ import { defaultCatalog, GitWorkspace, GithubApi, GithubConnector } from '@trimt
 import { commitsIn, type Action, type JsonObject } from '@trimtab/core';
 import { loadConfig } from '../src/config.ts';
 import { resetDemo } from '../src/demo-reset.ts';
+import { IssueWatcher } from '../src/github/issue-watcher.ts';
 import { PullRequestWatcher } from '../src/github/pull-request-watcher.ts';
 import { createServices, type Services } from '../src/services/index.ts';
 import { FAKE_GITHUB_TOKEN, FakeGithub } from './fake-github.ts';
@@ -64,9 +65,15 @@ beforeEach(async () => {
   git(workingCopy, 'push', '-q', remote, `${base}:refs/heads/main`);
 
   github.pulls.clear();
+  github.issues.clear();
   github.comments.clear();
   github.reviewComments.clear();
   github.reviews.clear();
+  github.pullFiles.clear();
+  github.pullCommits.clear();
+  github.checkRuns.clear();
+  github.commitStatuses.clear();
+  github.rejectSelfReview = false;
   github.requests.length = 0;
   github.gitRoot = null;
 
@@ -77,8 +84,9 @@ beforeEach(async () => {
     apiUrl: github.url,
     gitUrl: remoteRoot.replaceAll('\\', '/'),
   });
-  services = createServices(context.pool, fixedPolicy(context.policy), { catalog: defaultCatalog([connector]) });
-  watcher = new PullRequestWatcher(new GithubApi({ token: FAKE_GITHUB_TOKEN, baseUrl: github.url }), services.pullRequests, {
+  const githubApi = new GithubApi({ token: FAKE_GITHUB_TOKEN, baseUrl: github.url });
+  services = createServices(context.pool, fixedPolicy(context.policy), { catalog: defaultCatalog([connector]), githubApi });
+  watcher = new PullRequestWatcher(githubApi, services.pullRequests, {
     pollMs: 60_000,
     onError: (error) => assert.fail(String(error)),
   });
@@ -371,4 +379,170 @@ test('undoing a merge pushes a revert onto base; a retry finds it, and a revert 
   assert.equal(conflicting.status, 'failed');
   assert.match(String(conflicting.execution?.error), /Reverting conflicts with what changed on main since the merge; revert it by hand/);
   assert.equal(remoteHead('main'), hotfix, 'nothing pushed');
+});
+
+test('issue.comment and issue.close act on GitHub issues and can be undone cleanly', async () => {
+  await api.registerAgent('intake');
+  const issue = github.openIssue(REPO, 'octocat', 'Broken dark mode', 'Contrast is too low.');
+
+  const comment = await carryOut('issue.comment', { repo: REPO, issue: issue.number }, { body: 'Investigating this now.' });
+  assert.equal(comment.status, 'executed', JSON.stringify(comment.execution));
+  assert.equal(github.comments.get(`${REPO}#${issue.number}`)?.length, 1);
+
+  // Retrying issue.comment finds the marked comment instead of posting twice.
+  const connector = services.actions.catalog.connectorFor('issue.comment');
+  const retry = await connector.execute(comment, {} as never);
+  assert.match(retry.summary, /\(posted before a retry\)$/);
+  assert.equal(github.comments.get(`${REPO}#${issue.number}`)?.length, 1);
+
+  const closed = await services.actions.propose({
+    caseId,
+    agentId: 'intake',
+    type: 'issue.close',
+    target: { repo: REPO, issue: issue.number },
+    payload: { comment: 'Fixed in the latest release.' },
+    reason: 'Closing resolved issue.',
+  });
+  await services.execution.drain();
+  const executedClose = await services.actions.get(closed.id);
+  assert.equal(executedClose.status, 'executed', JSON.stringify(executedClose.execution));
+  assert.equal(issue.state, 'closed');
+  assert.equal(github.comments.get(`${REPO}#${issue.number}`)?.length, 2);
+
+  // Undoing issue.comment deletes it; undoing issue.close reopens the issue.
+  const approver = { type: 'human' as const, id: 'approver' };
+  const undoComment = await services.undo.undo(comment.id, 'Wrong issue', approver);
+  const undoClose = await services.undo.undo(executedClose.id, 'Still reproduces', approver);
+  await services.execution.drain();
+  assert.equal((await services.actions.get(undoComment.id)).status, 'executed');
+  assert.equal((await services.actions.get(undoClose.id)).status, 'executed');
+  assert.equal(github.comments.get(`${REPO}#${issue.number}`)?.length, 1);
+  assert.equal(issue.state, 'open');
+});
+
+test('the issue watcher syncs labeled issues and comments into cases without duplicating or picking up pull requests', async () => {
+  await carryOut('pr.open', { repo: REPO, base: 'main', head: 'agent/fix' }, { title: 'Open PR that must be ignored' });
+  const synced = github.openIssue(REPO, 'alice', 'Add keyboard shortcuts', 'Please add j/k navigation.', ['trimtab', 'ux']);
+  github.openIssue(REPO, 'bob', 'Unlabeled issue', 'Should be skipped by the filter.', ['ux']);
+  github.comment(REPO, synced.number, 'alice', 'Also support "a" to approve.');
+
+  const issueWatcher = new IssueWatcher(
+    new GithubApi({ token: FAKE_GITHUB_TOKEN, baseUrl: github.url }),
+    services.cases,
+    services.messages,
+    { repos: [REPO], labels: ['trimtab'], pollMs: 60_000, onError: (error) => assert.fail(String(error)) },
+  );
+
+  assert.equal(await issueWatcher.pollOnce(), 2, '1 new case + 1 new comment');
+  assert.equal(await issueWatcher.pollOnce(), 0, 'idempotent on re-poll');
+
+  const allCases = await services.cases.list();
+  const issueCase = allCases.find((candidate) => candidate.externalRef === `${REPO}#${synced.number}`);
+  assert.ok(issueCase, 'synced issue opened a case');
+  assert.equal(issueCase.source, 'github');
+  assert.equal(issueCase.title, 'Add keyboard shortcuts');
+  assert.equal(allCases.some((candidate) => candidate.title === 'Unlabeled issue'), false);
+
+  const messages = await services.messages.ofCase(issueCase.id);
+  assert.equal(messages.length, 2);
+  assert.equal(messages[0]?.text, 'Please add j/k navigation.');
+  assert.equal(messages[0]?.from.address, 'alice');
+  assert.equal(messages[1]?.text, 'Also support "a" to approve.');
+  assert.equal(messages[1]?.direction, 'in');
+
+  // An agent's own issue.comment is synced as outgoing with fromTrimtab=true and marker stripped.
+  const agentComment = await services.actions.propose({
+    caseId: issueCase.id,
+    agentId: 'implementer',
+    type: 'issue.comment',
+    target: { repo: REPO, issue: synced.number },
+    payload: { body: 'Working on shortcuts now.' },
+    reason: 'Acknowledge issue.',
+  });
+  await services.execution.drain();
+  assert.equal(await issueWatcher.pollOnce(), 1);
+
+  const afterAgent = await services.messages.ofCase(issueCase.id);
+  assert.equal(afterAgent.length, 3);
+  assert.equal(afterAgent[2]?.text, 'Working on shortcuts now.');
+  assert.equal(afterAgent[2]?.direction, 'out');
+
+  const audit = await api.auditEntries();
+  const issueCommentAudits = audit.filter((entry) => entry.eventType === 'issue.comment' && entry.caseId === issueCase.id);
+  assert.equal(issueCommentAudits.length, 2);
+  assert.equal(issueCommentAudits[1]?.payload.fromTrimtab, true);
+  assert.equal(issueCommentAudits[1]?.payload.actionId, agentComment.id);
+  // Syncing GitHub issues must not emit email `message.received` entries.
+  assert.equal(audit.filter((entry) => entry.eventType === 'message.received' && entry.caseId === issueCase.id).length, 0);
+});
+
+test('in-console PR inspection returns files, unified diffs, commits, and CI checks; human reviews record under the human actor', async () => {
+  await carryOut('pr.open', { repo: REPO, base: 'main', head: 'agent/fix' }, { title: 'Add dash immunity', body: 'Implements invulnerability frames.' });
+  const [tracked] = await services.pullRequests.ofCase(caseId);
+  assert.ok(tracked);
+
+  const headSha = 'a'.repeat(40);
+  github.pullFiles.set(`${REPO}#1`, [
+    {
+      filename: 'src/player.ts',
+      status: 'modified',
+      additions: 2,
+      deletions: 1,
+      changes: 3,
+      patch: '@@ -10,3 +10,4 @@\n function takeDamage(player) {\n-  player.hp -= 1;\n+  if (player.isDashing) return;\n+  player.hp -= 1;\n }',
+    },
+  ]);
+  github.pullCommits.set(`${REPO}#1`, [
+    { sha: headSha, commit: { message: 'Ignore damage during dash', author: { name: 'Implementer', date: '2026-12-10T10:00:00Z' } }, author: { login: 'implementer' } },
+  ]);
+  github.checkRuns.set(`${REPO}@${headSha}`, [
+    { id: 1, name: 'CI / test', status: 'completed', conclusion: 'success', html_url: 'https://github.com/acme/app/runs/1', output: { title: '42 passed' } },
+  ]);
+  github.commitStatuses.set(`${REPO}@${headSha}`, [
+    { id: 2, context: 'lint', state: 'success', description: 'Clean', target_url: null },
+  ]);
+
+  const inspected = await services.pullRequests.inspect(tracked.id);
+  assert.equal(inspected.live, true);
+  assert.equal(inspected.title, 'Add dash immunity');
+  assert.equal(inspected.changedFiles, 1);
+  assert.equal(inspected.additions, 2);
+  assert.equal(inspected.deletions, 1);
+  assert.equal(inspected.files[0]?.filename, 'src/player.ts');
+  assert.match(inspected.files[0]?.patch ?? '', /if \(player\.isDashing\) return;/);
+  assert.equal(inspected.commits.length, 1);
+  assert.equal(inspected.checks.length, 2);
+  assert.equal(inspected.checksOverall, 'passing');
+
+  // Human submits a review requesting changes from Trimtab.
+  const reviewEvent = await services.pullRequests.submitReview(tracked.id, {
+    verdict: 'changes_requested',
+    body: 'Please add a unit test for dash end.',
+    by: { type: 'human', id: 'approver' },
+  });
+  assert.equal(reviewEvent.kind, 'review');
+  assert.equal(reviewEvent.author, 'approver');
+  assert.match(reviewEvent.body, /Changes requested: Please add a unit test/);
+
+  // Single-token fallback: when GitHub refuses self-review with 422, Trimtab posts a comment and still records the verdict.
+  github.rejectSelfReview = true;
+  const fallback = await services.pullRequests.submitReview(tracked.id, {
+    verdict: 'approve',
+    body: 'Looks great now.',
+    by: { type: 'human', id: 'approver' },
+  });
+  assert.equal(fallback.kind, 'review');
+  assert.equal(github.comments.get(`${REPO}#1`)?.length, 1);
+
+  const audit = await api.auditEntries();
+  const humanReviews = audit.filter((entry) => entry.eventType === 'pull_request.review' && entry.actor.type === 'human');
+  assert.equal(humanReviews.length, 2);
+  assert.equal(humanReviews[0]?.payload.verdict, 'changes_requested');
+  assert.equal(humanReviews[1]?.payload.verdict, 'approved');
+
+  // Role guard check over HTTP: auditor can inspect, cannot submit review.
+  const inspectRes = await api.inject({ method: 'GET', url: `/api/pull-requests/${tracked.id}/inspect` }, 'auditor');
+  assert.equal(inspectRes.statusCode, 200, inspectRes.body);
+  const reviewForbidden = await api.inject({ method: 'POST', url: `/api/pull-requests/${tracked.id}/review`, payload: { verdict: 'comment', body: 'hi' } }, 'auditor');
+  assert.equal(reviewForbidden.statusCode, 403);
 });

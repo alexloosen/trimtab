@@ -1,6 +1,6 @@
-import type { AgentRun, RunStatus } from '@trimtab/core';
+import type { AgentRun, RunOutputChunk, RunStatus } from '@trimtab/core';
 import { isRunActive } from '@trimtab/core/domain';
-import { useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { api, type RunnerInfo } from '../api.ts';
 import { useRefresh } from '../lib/refresh.ts';
 import { WorksWith } from './AgentAssignments.tsx';
@@ -22,6 +22,74 @@ function duration(run: AgentRun): string | null {
   if (!run.startedAt || !run.finishedAt) return null;
   const seconds = Math.round((Date.parse(run.finishedAt) - Date.parse(run.startedAt)) / 1000);
   return seconds < 60 ? `${seconds} s` : `${Math.floor(seconds / 60)} min ${seconds % 60} s`;
+}
+
+function RunLiveStream({ run }: { run: AgentRun }) {
+  const active = isRunActive(run.status);
+  const [chunks, setChunks] = useState<RunOutputChunk[]>([]);
+  const [streaming, setStreaming] = useState(active);
+  const [expanded, setExpanded] = useState(active);
+  const preRef = useRef<HTMLPreElement | null>(null);
+
+  useEffect(() => {
+    if (!expanded) return;
+    const controller = new AbortController();
+    void api.streamRunOutput(
+      run.id,
+      {
+        onChunk: (chunk) => {
+          setChunks((prev) => (prev.some((c) => c.seq === chunk.seq) ? prev : [...prev, chunk]));
+        },
+        onDone: () => setStreaming(false),
+        onError: () => setStreaming(false),
+      },
+      controller.signal,
+    );
+    return () => controller.abort();
+  }, [run.id, expanded]);
+
+  useEffect(() => {
+    if (preRef.current) preRef.current.scrollTop = preRef.current.scrollHeight;
+  }, [chunks.length]);
+
+  if (!active && !expanded) {
+    return (
+      <div className="row" style={{ marginTop: 4 }}>
+        <button type="button" className="link-button small" onClick={() => setExpanded(true)}>
+          Show live output buffer
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="run-stream">
+      <div className="run-stream-head">
+        <span className={streaming && active ? 'run-stream-dot live' : 'run-stream-dot'} aria-hidden="true" />
+        <span className="small">
+          <strong>{active ? 'Live agent activity' : 'Run output buffer'}</strong>
+          {chunks.length > 0 && <span className="muted"> · {chunks.length} {chunks.length === 1 ? 'chunk' : 'chunks'}</span>}
+        </span>
+        <span className="spacer" />
+        {!active && (
+          <button type="button" className="link-button small" onClick={() => setExpanded(false)}>
+            Hide
+          </button>
+        )}
+      </div>
+      <pre ref={preRef} className="run-stream-log">
+        {chunks.length === 0 ? (
+          <span className="muted">{active ? 'Waiting for output from the agent process…' : 'No buffered live output (buffers are kept in memory for 5 minutes after a run finishes).'}</span>
+        ) : (
+          chunks.map((chunk) => (
+            <span key={chunk.seq} className={`run-chunk-${chunk.stream}`}>
+              {chunk.text}
+            </span>
+          ))
+        )}
+      </pre>
+    </div>
+  );
 }
 
 function RunCard({ run, mayDecide }: { run: AgentRun; mayDecide: boolean }) {
@@ -82,6 +150,7 @@ function RunCard({ run, mayDecide }: { run: AgentRun; mayDecide: boolean }) {
       </details>
       {run.result && <p className="mail-body">{run.result}</p>}
       {run.error && <p className="error-note">{run.error}</p>}
+      <RunLiveStream run={run} />
       {error && (
         <p className="error-note" role="alert">
           {error}

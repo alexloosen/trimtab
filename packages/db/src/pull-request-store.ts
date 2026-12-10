@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import type { Actor, PullRequest, PullRequestEvent, PullRequestEventKind, PullRequestState, PullRequestWithEvents } from '@trimtab/core';
+import { NotFoundError, type Actor, type PullRequest, type PullRequestEvent, type PullRequestEventKind, type PullRequestState, type PullRequestWithEvents } from '@trimtab/core';
 import { appendAudit } from './audit-store.ts';
 import { withTransaction, type Pool } from './pool.ts';
 
@@ -175,4 +175,16 @@ export async function listPullRequestsOfCase(pool: Pool, caseId: string): Promis
     ...toPullRequest(row),
     events: events.rows.filter((event) => event.pull_request_id === row.id).map(toEvent),
   }));
+}
+
+/** One tracked pull request with its recorded events. Throws NotFoundError if unknown. */
+export async function getPullRequest(pool: Pool, id: string): Promise<PullRequestWithEvents> {
+  const result = await pool.query<PullRequestRow>('SELECT * FROM pull_requests WHERE id = $1', [id]);
+  const row = result.rows[0];
+  if (!row) throw new NotFoundError('Pull request', id);
+  const events = await pool.query<PullRequestEventRow>(
+    'SELECT * FROM pull_request_events WHERE pull_request_id = $1 ORDER BY occurred_at, created_at, id',
+    [row.id],
+  );
+  return { ...toPullRequest(row), events: events.rows.map(toEvent) };
 }

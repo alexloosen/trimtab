@@ -1,12 +1,17 @@
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { mkdir } from 'node:fs/promises';
+import { mkdir, rename, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 
 const run = promisify(execFile);
+
+const DEFAULT_GIT_TIMEOUT_MS = 120_000;
+/** Large repositories (e.g. game repos) need more than 2 minutes for initial clone, fetch, or first checkout. */
+const NETWORK_GIT_TIMEOUT_MS = 15 * 60_000;
+const GIT_MAX_BUFFER = 16 * 1024 * 1024;
 
 /** System variables git needs without leaking Trimtab's database URL, encryption keys, or connector secrets. */
 const GIT_SYSTEM_VARIABLES = [
@@ -85,6 +90,7 @@ export interface GitWorkspaceSettings {
  */
 export class GitWorkspace {
   readonly #settings: GitWorkspaceSettings;
+  readonly #cloning = new Map<string, Promise<'cloned' | 'exists'>>();
 
   constructor(settings: GitWorkspaceSettings) {
     this.#settings = settings;
@@ -96,13 +102,61 @@ export class GitWorkspace {
     return dir;
   }
 
-  /** Clones the repository into its working copy, unless it is there already. */
+  /**
+   * Clones the repository into its working copy, unless a valid working copy is there already
+   * (serialized per repo). Clones into a sibling staging folder first so an interrupted clone never
+   * leaves a corrupt directory behind. For HTTP(S) remotes, uses a blobless partial clone so
+   * multi-gigabyte historical binary assets aren't downloaded up front.
+   */
   async clone(repo: string): Promise<'cloned' | 'exists'> {
     const dir = this.#dirOf(repo);
-    if (existsSync(dir)) return 'exists';
-    await mkdir(dirname(dir), { recursive: true });
-    await this.#git(dirname(dir), ['clone', '--quiet', this.remoteOf(repo), dir]);
-    return 'cloned';
+    if (await this.#hasValidWorkingCopy(dir)) return 'exists';
+    const inFlight = this.#cloning.get(repo);
+    if (inFlight) return inFlight;
+    const task = (async (): Promise<'cloned' | 'exists'> => {
+      if (await this.#hasValidWorkingCopy(dir)) return 'exists';
+      // Remove any broken leftover from an earlier interrupted clone.
+      if (existsSync(dir)) await rm(dir, { recursive: true, force: true });
+      await mkdir(dirname(dir), { recursive: true });
+      const staging = `${dir}.cloning-${randomUUID()}`;
+      const remote = this.remoteOf(repo);
+      const isHttp = /^https?:\/\//i.test(remote);
+      try {
+        if (isHttp) {
+          // Blobless + no-checkout clone downloads only commits and trees; worktree checkout fetches HEAD blobs on demand.
+          await this.#git(dirname(dir), ['clone', '--quiet', '--filter=blob:none', '--no-checkout', remote, staging], NETWORK_GIT_TIMEOUT_MS).catch(
+            async () => {
+              await rm(staging, { recursive: true, force: true });
+              await this.#git(dirname(dir), ['clone', '--quiet', '--no-checkout', remote, staging], NETWORK_GIT_TIMEOUT_MS);
+            },
+          );
+        } else {
+          await this.#git(dirname(dir), ['clone', '--quiet', remote, staging], NETWORK_GIT_TIMEOUT_MS);
+        }
+        await rename(staging, dir);
+        return 'cloned';
+      } catch (error) {
+        await rm(staging, { recursive: true, force: true }).catch(() => undefined);
+        throw error;
+      }
+    })().finally(() => {
+      this.#cloning.delete(repo);
+    });
+    this.#cloning.set(repo, task);
+    return task;
+  }
+
+  async #hasValidWorkingCopy(dir: string): Promise<boolean> {
+    if (!existsSync(join(dir, '.git'))) return false;
+    return this.#git(dir, ['rev-parse', '--verify', '--quiet', 'HEAD'])
+      .then(() => true)
+      .catch(() => false);
+  }
+
+  /** The working copy's default branch name (e.g. `main` or `develop`). */
+  async defaultBranchOf(repo: string): Promise<string> {
+    await this.clone(repo);
+    return this.git(repo, ['symbolic-ref', '--short', 'HEAD']);
   }
 
   /**
@@ -144,28 +198,42 @@ export class GitWorkspace {
   }
 
   /** Runs git in the repository's working copy. */
-  git(repo: string, args: string[]): Promise<string> {
-    return this.#git(this.workingCopyOf(repo), args);
+  git(repo: string, args: string[], timeoutMs = DEFAULT_GIT_TIMEOUT_MS): Promise<string> {
+    return this.#git(this.workingCopyOf(repo), args, timeoutMs);
   }
 
   /**
-   * Gives a run its own worktree on `branch`: the existing branch if an earlier run made it,
-   * otherwise a new one from the remote's current default branch.
+   * Gives a run its own worktree on `branch`: clones the repository on first use if needed.
+   * For write runs, attaches the existing branch if an earlier run made it, otherwise creates a new
+   * branch from the remote's current default branch. For read-only runs (e.g. planner, reviewer),
+   * creates a detached worktree at the existing branch or latest remote default branch so it never
+   * creates stale agent branches or blocks concurrent worktrees.
    */
-  async addWorktree(repo: string, dir: string, branch: string): Promise<void> {
-    const git = (args: string[]) => this.git(repo, args);
+  async addWorktree(repo: string, dir: string, branch: string, options: { readOnly?: boolean } = {}): Promise<void> {
+    await this.clone(repo);
+    const git = (args: string[], timeoutMs = DEFAULT_GIT_TIMEOUT_MS) => this.git(repo, args, timeoutMs);
     await git(['check-ref-format', '--branch', branch]);
     const exists = await git(['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]).then(
       () => true,
       () => false,
     );
+    if (options.readOnly) {
+      if (exists) {
+        await git(['worktree', 'add', '--detach', resolve(dir), `refs/heads/${branch}`], NETWORK_GIT_TIMEOUT_MS);
+        return;
+      }
+      const base = await git(['symbolic-ref', '--short', 'HEAD']);
+      await git(['fetch', '--quiet', this.remoteOf(repo), base], NETWORK_GIT_TIMEOUT_MS);
+      await git(['worktree', 'add', '--detach', resolve(dir), 'FETCH_HEAD'], NETWORK_GIT_TIMEOUT_MS);
+      return;
+    }
     if (exists) {
-      await git(['worktree', 'add', resolve(dir), branch]);
+      await git(['worktree', 'add', resolve(dir), branch], NETWORK_GIT_TIMEOUT_MS);
       return;
     }
     const base = await git(['symbolic-ref', '--short', 'HEAD']);
-    await git(['fetch', '--quiet', this.remoteOf(repo), base]);
-    await git(['worktree', 'add', '-b', branch, resolve(dir), 'FETCH_HEAD']);
+    await git(['fetch', '--quiet', this.remoteOf(repo), base], NETWORK_GIT_TIMEOUT_MS);
+    await git(['worktree', 'add', '-b', branch, resolve(dir), 'FETCH_HEAD'], NETWORK_GIT_TIMEOUT_MS);
   }
 
   /**
@@ -263,11 +331,13 @@ export class GitWorkspace {
   }
 
   /** Runs git with the token in a header, passed through the environment: never in arguments, URLs or the clone's config. */
-  async #git(cwd: string, args: string[]): Promise<string> {
+  async #git(cwd: string, args: string[], timeoutMs = DEFAULT_GIT_TIMEOUT_MS): Promise<string> {
     const basic = Buffer.from(`x-access-token:${this.#settings.token}`).toString('base64');
     const env = {
       ...safeGitEnv(process.env),
       GIT_TERMINAL_PROMPT: '0',
+      // Code agents don't need multi-gigabyte binary LFS assets downloaded during clone/worktree checkout.
+      GIT_LFS_SKIP_SMUDGE: '1',
       GIT_CONFIG_COUNT: '2',
       GIT_CONFIG_KEY_0: 'http.extraHeader',
       GIT_CONFIG_VALUE_0: `Authorization: Basic ${basic}`,
@@ -276,11 +346,14 @@ export class GitWorkspace {
       GIT_CONFIG_VALUE_1: '',
     };
     try {
-      const { stdout } = await run('git', args, { cwd, env, timeout: 120_000 });
+      const { stdout } = await run('git', args, { cwd, env, timeout: timeoutMs, maxBuffer: GIT_MAX_BUFFER });
       return stdout.trim();
     } catch (error) {
-      const stderr = (error as { stderr?: string }).stderr?.trim();
-      throw new Error(`git ${args[0]} failed${stderr ? `: ${stderr}` : ''}`, { cause: error });
+      const err = error as { stderr?: string; killed?: boolean; signal?: string };
+      const stderr = err.stderr?.trim();
+      const timedOut = err.killed ? `timed out after ${Math.round(timeoutMs / 1000)}s` : '';
+      const detail = [timedOut, stderr].filter(Boolean).join(': ');
+      throw new Error(`git ${args[0]} failed${detail ? `: ${detail}` : ''}`, { cause: error });
     }
   }
 }

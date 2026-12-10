@@ -38,6 +38,7 @@ One short record per decision a newcomer would otherwise question. Records are n
 | [0032](0032-one-way-to-give-runtimes-their-keys.md) | One way to give runtimes their keys | Accepted, extends 0028, 0031 |
 | [0033](0033-one-process-that-restarts-itself.md) | One process that restarts itself | Accepted, extends 0031 |
 | [0034](0034-structured-configuration-and-live-reload.md) | Structured configuration API and per-tenant live reload | Accepted, extends 0023, 0029, 0031, 0033 |
+| [0035](0035-in-app-policy-editor-and-solo-admin-activation.md) | In-app policy editor and solo-admin activation | Accepted, extends 0018, 0019 |
 
 ## Template
 

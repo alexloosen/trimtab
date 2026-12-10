@@ -294,6 +294,11 @@ export class ConfigService {
     }
     if (input.apiUrl !== undefined) changes.push({ key: 'TRIMTAB_GITHUB_API_URL', value: input.apiUrl.trim() || null });
     if (input.gitUrl !== undefined) changes.push({ key: 'TRIMTAB_GITHUB_GIT_URL', value: input.gitUrl.trim() || null });
+    if (input.syncIssues !== undefined) changes.push({ key: 'TRIMTAB_GITHUB_ISSUES', value: input.syncIssues ? 'on' : 'off' });
+    if (input.issueLabels !== undefined) {
+      const cleaned = input.issueLabels.map((label) => label.trim()).filter(Boolean);
+      changes.push({ key: 'TRIMTAB_GITHUB_ISSUE_LABELS', value: cleaned.length > 0 ? cleaned.join(',') : null });
+    }
     if (changes.length === 0) throw new ValidationError('Nothing to change');
     await this.#settings.update(changes, by);
   }
@@ -556,12 +561,27 @@ export class ConfigService {
     const repos = reposRaw
       ? reposRaw.split(',').map((r) => r.trim()).filter(Boolean)
       : [...(config?.github?.repos ?? [])];
+    const labelsRaw = settingText(byKey, 'TRIMTAB_GITHUB_ISSUE_LABELS');
+    const issueLabels = labelsRaw
+      ? labelsRaw.split(',').map((label) => label.trim()).filter(Boolean)
+      : [...(config?.github?.issueLabels ?? [])];
+    const syncIssuesRaw = settingText(byKey, 'TRIMTAB_GITHUB_ISSUES');
+    const syncIssues = syncIssuesRaw === 'on' ? true : syncIssuesRaw === 'off' ? false : (config?.github?.syncIssues ?? false);
     return {
       enabled: enabledFlag && Boolean(config?.github),
       configured: Boolean(config?.github || token?.console || token?.base),
       source: sectionSource(
         overview.settings,
-        ['TRIMTAB_GITHUB_ENABLED', 'TRIMTAB_GITHUB_TOKEN', 'TRIMTAB_GITHUB_REPOS', 'TRIMTAB_GITHUB_POLL_SECONDS', 'TRIMTAB_GITHUB_API_URL', 'TRIMTAB_GITHUB_GIT_URL'],
+        [
+          'TRIMTAB_GITHUB_ENABLED',
+          'TRIMTAB_GITHUB_TOKEN',
+          'TRIMTAB_GITHUB_REPOS',
+          'TRIMTAB_GITHUB_POLL_SECONDS',
+          'TRIMTAB_GITHUB_API_URL',
+          'TRIMTAB_GITHUB_GIT_URL',
+          'TRIMTAB_GITHUB_ISSUES',
+          'TRIMTAB_GITHUB_ISSUE_LABELS',
+        ],
         isDefault,
       ),
       hasToken: Boolean(token?.console || token?.base),
@@ -571,6 +591,8 @@ export class ConfigService {
       apiUrl: settingText(byKey, 'TRIMTAB_GITHUB_API_URL') || config?.github?.apiUrl || 'https://api.github.com',
       gitUrl: settingText(byKey, 'TRIMTAB_GITHUB_GIT_URL') || config?.github?.gitUrl || 'https://github.com',
       workspaceDir: config?.github?.workspaceDir ?? defaultWorkspace,
+      syncIssues,
+      issueLabels,
     };
   }
 

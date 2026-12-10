@@ -1,4 +1,4 @@
-import { defaultCatalog, type ConnectorCatalog } from '@trimtab/connectors';
+import { defaultCatalog, type ConnectorCatalog, type GithubApi } from '@trimtab/connectors';
 import { DEFAULT_TENANT_ID } from '@trimtab/core';
 import type { Pool } from '@trimtab/db';
 import { ActionService } from './action-service.ts';
@@ -129,6 +129,10 @@ export interface ServiceOptions {
   settings: Omit<SettingsOptions, 'tenantId'>;
   /** Active tenant config & installation info for ConfigService. */
   config: Omit<ConfigServiceOptions, 'tenantId' | 'pipeline'>;
+  /** Optional GitHub REST client for live PR inspection (diffs, checks) and in-console reviews. */
+  githubApi: GithubApi | null;
+  /** Override for allowing direct admin policy activation even with multiple active admins. */
+  policyDirectActivate: boolean;
 }
 
 export const DEFAULT_NOTIFICATION_OPTIONS: ServiceOptions['notifications'] = {
@@ -142,7 +146,8 @@ export const DEFAULT_AUTH_OPTIONS: AuthOptions = { sessionHours: 12 };
 
 /** `policy` is where every service reads the policy: in production the one stored in the database (StoredPolicy). */
 export function createServices(pool: Pool, policy: PolicySource, options: Partial<ServiceOptions> = {}): Services {
-  const policyVersions = new PolicyService(pool);
+  const directActivate = options.policyDirectActivate ?? options.config?.config?.policyDirectActivate ?? false;
+  const policyVersions = new PolicyService(pool, { directActivate });
   const audit = new AuditService(pool, options.anchors ?? new MemoryAnchorSink(), options.anchoring ?? DEFAULT_ANCHORING_OPTIONS);
   const callbacks = new CallbackService(pool, options.callbacks ?? DEFAULT_CALLBACK_OPTIONS);
   // Policy changes are carried out by Trimtab itself, whatever the other connectors are.
@@ -196,7 +201,7 @@ export function createServices(pool: Pool, policy: PolicySource, options: Partia
     firstAdmin: new FirstAdminService(pool, auth),
     cases,
     messages: new MessageService(pool),
-    pullRequests: new PullRequestService(pool),
+    pullRequests: new PullRequestService(pool, options.githubApi ?? null),
     actions,
     policy,
     policyVersions,

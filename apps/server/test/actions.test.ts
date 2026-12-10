@@ -58,6 +58,129 @@ test('agents can open cases too, recorded as the agent', async () => {
   assert.equal((await api.inject({ method: 'POST', url: '/api/cases', payload: { title: 'x' } }, 'auditor')).statusCode, 403);
 });
 
+test('opening a case with a description stores the opening brief without emitting a mail message.received event', async () => {
+  const res = await api.inject(
+    {
+      method: 'POST',
+      url: '/api/cases',
+      payload: {
+        title: 'Direct console task',
+        source: 'console',
+        description: 'Add a keyboard shortcut to approve queued actions.',
+      },
+    },
+    'approver',
+  );
+  assert.equal(res.statusCode, 201, res.body);
+  const opened = res.json<Case>();
+  assert.equal(opened.source, 'console');
+
+  const msgRes = await api.inject({ method: 'GET', url: `/api/cases/${opened.id}/messages` }, 'auditor');
+  assert.equal(msgRes.statusCode, 200, msgRes.body);
+  const messages = msgRes.json<{ messageId: string; text: string; from: { name: string | null } }[]>();
+  assert.equal(messages.length, 1);
+  assert.equal(messages[0]?.messageId, `case:${opened.id}:brief`);
+  assert.equal(messages[0]?.text, 'Add a keyboard shortcut to approve queued actions.');
+
+  const entries = (await api.auditEntries()).filter((e) => e.caseId === opened.id);
+  assert.equal(entries.filter((e) => e.eventType === 'case.opened').length, 1);
+  assert.equal(typeof entries[0]?.payload.descriptionSha256, 'string');
+  assert.equal(entries.filter((e) => e.eventType === 'message.received').length, 0);
+});
+
+test('approvers can post human steering notes on a case and plan.propose queues as T2 under the default policy', async () => {
+  const opened = await api.openCase('Plan and steer');
+  const forbidden = await api.inject({ method: 'POST', url: `/api/cases/${opened.id}/notes`, payload: { text: 'Not allowed' } }, 'auditor');
+  assert.equal(forbidden.statusCode, 403);
+
+  const noteRes = await api.inject(
+    { method: 'POST', url: `/api/cases/${opened.id}/notes`, payload: { text: 'Keep zero new runtime dependencies.' } },
+    'approver',
+  );
+  assert.equal(noteRes.statusCode, 201, noteRes.body);
+  const { message } = noteRes.json<{ message: { messageId: string; text: string }; run: null }>();
+  assert.match(message.messageId, /^steering:/);
+  assert.equal(message.text, 'Keep zero new runtime dependencies.');
+
+  const noteAudit = (await api.auditEntries()).filter((e) => e.caseId === opened.id && e.eventType === 'case.note');
+  assert.equal(noteAudit.length, 1);
+  assert.equal(noteAudit[0]?.actor.type, 'human');
+
+  // plan.propose is granted to planner and rated T2 in the shipped default policy.
+  const plannerToken = await api.registerAgent('planner');
+  const planRes = await context.app.inject({
+    method: 'POST',
+    url: '/api/actions',
+    headers: { authorization: `Bearer ${plannerToken}` },
+    payload: {
+      caseId: opened.id,
+      type: 'plan.propose',
+      target: { case: `TT-${opened.number}` },
+      payload: {
+        summary: 'Add dash immunity flag to player state',
+        plan: '1. Guard damage handler during dash.\n2. Add unit tests.',
+        acceptanceCriteria: ['Player takes 0 damage while dashing', 'Damage resumes immediately after dash ends'],
+      },
+      reason: 'Requesting approval of the implementation plan before coding.',
+    },
+  });
+  assert.equal(planRes.statusCode, 201, planRes.body);
+  const plan = planRes.json<Action>();
+  assert.equal(plan.riskTier, 'T2');
+  assert.equal(plan.status, 'queued');
+
+  // Cockpit endpoint summarizes waiting actions, T3 count, and 30-day first-pass approval rate.
+  const beforeCockpit = await api.inject({ method: 'GET', url: '/api/cockpit' }, 'auditor');
+  assert.equal(beforeCockpit.statusCode, 200, beforeCockpit.body);
+  const beforeData = beforeCockpit.json<{ queuedActionsCount: number; metrics: { decidedLast30Days: number; firstPassApprovalRate: number | null } }>();
+  assert.equal(beforeData.queuedActionsCount, 1);
+  assert.equal(beforeData.metrics.decidedLast30Days, 0);
+
+  await api.inject({ method: 'POST', url: `/api/actions/${plan.id}/approve`, payload: { comment: 'Looks good' } }, 'approver');
+  const afterCockpit = await api.inject({ method: 'GET', url: '/api/cockpit' }, 'auditor');
+  assert.equal(afterCockpit.statusCode, 200, afterCockpit.body);
+  const afterData = afterCockpit.json<{ queuedActionsCount: number; metrics: { decidedLast30Days: number; firstPassApprovalRate: number | null } }>();
+  assert.equal(afterData.queuedActionsCount, 0);
+  assert.equal(afterData.metrics.decidedLast30Days, 1);
+  assert.equal(afterData.metrics.firstPassApprovalRate, 100);
+});
+
+test('only admins can restart or delete a case, and deleting preserves an intact append-only audit chain', async () => {
+  const opened = await api.openCase('Cleanup test case');
+  const proposed = await context.app.inject({
+    method: 'POST',
+    url: '/api/actions',
+    headers: { authorization: `Bearer ${token}` },
+    payload: api.actionBody(opened.id),
+  });
+  assert.equal(proposed.statusCode, 201, proposed.body);
+
+  // Approvers and auditors cannot restart or delete cases.
+  assert.equal((await api.inject({ method: 'POST', url: `/api/cases/${opened.id}/restart`, payload: {} }, 'approver')).statusCode, 403);
+  assert.equal((await api.inject({ method: 'DELETE', url: `/api/cases/${opened.id}` }, 'approver')).statusCode, 403);
+  assert.equal((await api.inject({ method: 'DELETE', url: `/api/cases/${opened.id}` }, 'auditor')).statusCode, 403);
+
+  // Admin restarts the case: queued actions are rejected and case.restarted is audited.
+  const restartRes = await api.inject({ method: 'POST', url: `/api/cases/${opened.id}/restart`, payload: { clearQueued: true } }, 'admin');
+  assert.equal(restartRes.statusCode, 200, restartRes.body);
+  const restarted = restartRes.json<{ rejectedQueuedCount: number; run: null }>();
+  assert.equal(restarted.rejectedQueuedCount, 1);
+  assert.equal(restarted.run, null);
+
+  // Admin deletes the case: operational rows disappear, but the audit chain stays intact and records case.deleted.
+  const deleteRes = await api.inject({ method: 'DELETE', url: `/api/cases/${opened.id}` }, 'admin');
+  assert.equal(deleteRes.statusCode, 200, deleteRes.body);
+  assert.equal(deleteRes.json<{ deleted: boolean }>().deleted, true);
+
+  const missing = await api.inject({ method: 'GET', url: `/api/cases/${opened.id}` }, 'auditor');
+  assert.equal(missing.statusCode, 404);
+
+  const entries = (await api.auditEntries()).filter((e) => e.caseId === opened.id);
+  assert.ok(entries.some((e) => e.eventType === 'case.restarted'));
+  assert.ok(entries.some((e) => e.eventType === 'case.deleted'));
+  assert.equal((await api.verify()).ok, true, 'audit hash chain remains intact after case deletion');
+});
+
 test('opening a case for the same ticket again returns the first case and records nothing new', async () => {
   const open = (title: string) =>
     context.app.inject({

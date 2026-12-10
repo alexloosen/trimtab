@@ -1,5 +1,5 @@
 import { matchesActionType, matchesValue } from './patterns.ts';
-import { DECISIONS, type Decision, type Evaluation, type Policy, type PolicyRule, type Proposal, type Usage } from './types.ts';
+import { DECISIONS, type Decision, type Evaluation, type PolicyLike, type PolicyRule, type Proposal, type Usage } from './types.ts';
 
 function stricter(a: Decision, b: Decision): Decision {
   return DECISIONS.indexOf(a) >= DECISIONS.indexOf(b) ? a : b;
@@ -36,7 +36,7 @@ export function ruleLabel(rule: PolicyRule): string {
 }
 
 /** Why the agent may not propose this, or null if a capability covers it. */
-function capabilityRefusal(policy: Policy, proposal: Proposal & { agentId: string }): string | null {
+function capabilityRefusal(policy: PolicyLike, proposal: Proposal & { agentId: string }): string | null {
   if (!policy.agents) return null;
   const grant = policy.agents[proposal.agentId];
   if (!grant) return `Agent ${proposal.agentId} has no capabilities in this policy.`;
@@ -48,7 +48,7 @@ function capabilityRefusal(policy: Policy, proposal: Proposal & { agentId: strin
 }
 
 /** Whether the agent may propose this type at all, regardless of target and budget (e.g. to offer it a tool). */
-export function isGranted(policy: Policy, agentId: string, type: string): boolean {
+export function isGranted(policy: PolicyLike, agentId: string, type: string): boolean {
   if (!policy.agents) return true;
   return policy.agents[agentId]?.may.some((capability) => matchesActionType(capability.match, type)) ?? false;
 }
@@ -62,7 +62,7 @@ export function isGranted(policy: Policy, agentId: string, type: string): boolea
  * 3. beyond a budget, the action is queued or denied as the budget says.
  * Capabilities and budgets need `proposal.agentId`; budgets also need `usage`.
  */
-export function evaluate(policy: Policy, proposal: Proposal, usage?: Usage): Evaluation {
+export function evaluate(policy: PolicyLike, proposal: Proposal, usage?: Usage): Evaluation {
   const rule = policy.rules.find((candidate) => ruleApplies(candidate, proposal));
   const rated = rule?.tier ?? policy.fallback.tier;
   const irreversible = rated === 'T1' && proposal.reversible === false;
@@ -74,7 +74,7 @@ export function evaluate(policy: Policy, proposal: Proposal, usage?: Usage): Eva
     reason: irreversible ? `${reason} Trimtab can't undo it, though, so it counts as T2.` : reason,
     rule: rule ? ruleLabel(rule) : 'fallback',
     limitedBy: null,
-    policyVersion: policy.version,
+    policyVersion: policy.version ?? 'draft',
   };
   if (proposal.agentId === undefined) return base;
 

@@ -9,7 +9,7 @@ import { AgentStatusBadge } from '../components/badges.tsx';
 import { Empty, ErrorNote, PageHeader } from '../components/page.tsx';
 import { Drawer } from '../components/ui/Drawer.tsx';
 import { PlusIcon, SearchIcon } from '../components/ui/Icons.tsx';
-import { ConfirmDialog, PromptDialog } from '../components/ui/Modal.tsx';
+import { ConfirmDialog, Modal, PromptDialog } from '../components/ui/Modal.tsx';
 import { StatusPill, Switch, Tabs } from '../components/ui/Primitives.tsx';
 import { useToast } from '../components/ui/Toast.tsx';
 import { Time } from '../components/values.tsx';
@@ -248,6 +248,133 @@ function runtimeStatus(runner: RunnerInfo | null, runtime: AgentRuntime): boolea
   return runner.runtimes.find((r) => r.id === runtime)?.available ?? false;
 }
 
+function AssignAllModal({
+  open,
+  runner,
+  managedCount,
+  allCount,
+  onApplied,
+  onClose,
+}: {
+  open: boolean;
+  runner: RunnerInfo | null;
+  managedCount: number;
+  allCount: number;
+  onApplied: (count: number, runtime: AgentRuntime, model: string | null) => void;
+  onClose: () => void;
+}) {
+  const choices = runner?.runtimes ?? AGENT_RUNTIMES.map((id) => ({ id, name: RUNTIME_NAMES[id], setUp: false, access: null, available: false }));
+  const firstAvailable = choices.find((c) => c.available)?.id ?? choices[0]?.id ?? 'claude-code';
+  const [runtime, setRuntime] = useState<AgentRuntime>(firstAvailable);
+  const [model, setModel] = useState('');
+  const [scope, setScope] = useState<'managed' | 'all'>(managedCount > 0 ? 'managed' : 'all');
+  const [inputPrice, setInputPrice] = useState('');
+  const [outputPrice, setOutputPrice] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const priced = runtime !== 'claude-code';
+  const targetCount = scope === 'managed' ? managedCount : allCount;
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    let pricing: { inputUsdPerMTok: number; outputUsdPerMTok: number } | null = null;
+    if (priced && (inputPrice.trim() !== '' || outputPrice.trim() !== '')) {
+      const i = Number(inputPrice);
+      const o = Number(outputPrice);
+      if (!Number.isFinite(i) || !Number.isFinite(o) || i < 0 || o < 0) {
+        setError('Enter both input and output prices in USD per million tokens, or leave both empty.');
+        return;
+      }
+      pricing = { inputUsdPerMTok: i, outputUsdPerMTok: o };
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await api.assignAllAgents({
+        runtime,
+        model: model.trim() || null,
+        pricing,
+        scope,
+      });
+      onApplied(res.updated.length, res.runtime, res.model);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal
+      open={open}
+      title="Set model for all agents"
+      subtitle="Choose one primary runtime and model as a baseline; you can still override any individual agent afterwards."
+      onClose={busy ? () => undefined : onClose}
+      footer={
+        <>
+          <button type="button" className="button" onClick={onClose} disabled={busy}>
+            Cancel
+          </button>
+          <button type="submit" form="assign-all-form" className="button primary" disabled={busy || targetCount === 0}>
+            {busy ? 'Applying…' : `Apply to ${targetCount} ${targetCount === 1 ? 'agent' : 'agents'}`}
+          </button>
+        </>
+      }
+    >
+      <form id="assign-all-form" className="stack" onSubmit={submit}>
+        <label className="field">
+          <span>Apply to</span>
+          <select value={scope} onChange={(e) => setScope(e.target.value as 'managed' | 'all')} disabled={busy}>
+            <option value="managed">Managed roles only ({managedCount})</option>
+            <option value="all">All agents ({allCount})</option>
+          </select>
+        </label>
+
+        <label className="field">
+          <span>Runtime</span>
+          <select
+            value={runtime}
+            onChange={(e) => {
+              setRuntime(e.target.value as AgentRuntime);
+              setModel('');
+            }}
+            disabled={busy}
+          >
+            {choices.map((candidate) => (
+              <option key={candidate.id} value={candidate.id} disabled={scope === 'managed' && !candidate.available}>
+                {candidate.name}
+                {candidate.available ? '' : candidate.setUp ? ' (no API key)' : ' (not set up)'}
+              </option>
+            ))}
+          </select>
+        </label>
+
+        <ModelField key={runtime} runtime={runtime} value={model} onChange={setModel} disabled={busy} />
+
+        {priced && (
+          <div className="form-grid-2">
+            <label className="field">
+              <span>USD / 1M input tokens (optional)</span>
+              <input type="number" min="0" step="any" inputMode="decimal" value={inputPrice} onChange={(e) => setInputPrice(e.target.value)} disabled={busy} />
+            </label>
+            <label className="field">
+              <span>USD / 1M output tokens (optional)</span>
+              <input type="number" min="0" step="any" inputMode="decimal" value={outputPrice} onChange={(e) => setOutputPrice(e.target.value)} disabled={busy} />
+            </label>
+          </div>
+        )}
+
+        {error && (
+          <p className="error-note" role="alert">
+            {error}
+          </p>
+        )}
+      </form>
+    </Modal>
+  );
+}
+
 /** Unified Agents & Roles directory: managed roles Trimtab runs and external MCP/REST agents. */
 export function AgentsView() {
   const { user } = useSession();
@@ -261,6 +388,7 @@ export function AgentsView() {
   const [filter, setFilter] = useState<AgentFilter>('all');
   const [query, setQuery] = useState('');
   const [addOpen, setAddOpen] = useState(false);
+  const [assignAllOpen, setAssignAllOpen] = useState(false);
   const [secret, setSecret] = useState<SecretBanner | null>(null);
   const [pauseTarget, setPauseTarget] = useState<Agent | null>(null);
   const [rotateTarget, setRotateTarget] = useState<Agent | null>(null);
@@ -355,9 +483,14 @@ export function AgentsView() {
         subtitle="Manage AI roles launched by Trimtab and external agents connected over MCP or REST. Click any agent to edit its role, model, permissions, or track record."
         actions={
           isAdmin && (
-            <button type="button" className="button primary" onClick={() => setAddOpen(true)}>
-              <PlusIcon size={14} /> Add agent
-            </button>
+            <div className="row" style={{ gap: 8 }}>
+              <button type="button" className="button" onClick={() => setAssignAllOpen(true)}>
+                Set model for all
+              </button>
+              <button type="button" className="button primary" onClick={() => setAddOpen(true)}>
+                <PlusIcon size={14} /> Add agent
+              </button>
+            </div>
           )
         }
       />
@@ -529,6 +662,21 @@ export function AgentsView() {
             toast.success('External agent registered.');
             bump();
           }}
+        />
+      )}
+
+      {isAdmin && assignAllOpen && (
+        <AssignAllModal
+          open={assignAllOpen}
+          runner={runner}
+          managedCount={counts.managed}
+          allCount={agents.filter((a) => a.id !== 'trimtab').length}
+          onApplied={(updatedCount, rt, mdl) => {
+            setAssignAllOpen(false);
+            toast.success(`Updated ${updatedCount} ${updatedCount === 1 ? 'agent' : 'agents'} to ${RUNTIME_NAMES[rt]}${mdl ? ` (${mdl})` : ''}.`);
+            bump();
+          }}
+          onClose={() => setAssignAllOpen(false)}
         />
       )}
 

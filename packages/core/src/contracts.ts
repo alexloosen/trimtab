@@ -1,4 +1,4 @@
-import type { Actor, AgentRuntime, RiskTier, RuntimeAccess } from './domain.ts';
+import type { Action, Actor, AgentRuntime, PolicyVersionWithSource, PullRequestWithEvents, RiskTier, RuntimeAccess } from './domain.ts';
 
 /** Browser-safe JSON Schema object shape shared by connector contracts and the console. */
 export type SchemaObject = Record<string, unknown>;
@@ -81,6 +81,8 @@ export interface GithubConfigView {
   apiUrl: string;
   gitUrl: string;
   workspaceDir: string;
+  syncIssues: boolean;
+  issueLabels: string[];
 }
 
 export interface N8nActionTypeConfig {
@@ -233,6 +235,8 @@ export interface GithubConfigUpdate {
   pollSeconds?: number | null;
   apiUrl?: string;
   gitUrl?: string;
+  syncIssues?: boolean;
+  issueLabels?: string[];
 }
 
 export interface N8nConfigUpdate {
@@ -295,3 +299,163 @@ export interface GithubTestRequest {
 export interface N8nTestRequest {
   baseUrl?: string;
 }
+
+/** One file changed in a pull request, with its unified diff patch when available. */
+export interface PullRequestFile {
+  filename: string;
+  status: 'added' | 'modified' | 'removed' | 'renamed' | 'copied' | 'changed';
+  additions: number;
+  deletions: number;
+  changes: number;
+  patch: string | null;
+  previousFilename?: string | null;
+}
+
+/** One commit included in a pull request. */
+export interface PullRequestCommit {
+  sha: string;
+  message: string;
+  author: string;
+  date: string | null;
+  url: string | null;
+}
+
+/** A CI check run or commit status reported for the pull request head commit. */
+export interface PullRequestCheck {
+  id: string;
+  name: string;
+  status: 'queued' | 'in_progress' | 'completed';
+  conclusion: 'success' | 'failure' | 'neutral' | 'cancelled' | 'skipped' | 'timed_out' | 'action_required' | 'pending' | null;
+  summary: string | null;
+  url: string | null;
+}
+
+export type PullRequestChecksOverall = 'passing' | 'failing' | 'pending' | 'none';
+
+/** Complete in-console view of a tracked pull request: diff, commits, CI checks, and review history. */
+export interface PullRequestInspection {
+  pullRequest: PullRequestWithEvents;
+  live: boolean;
+  title: string | null;
+  body: string | null;
+  draft: boolean;
+  mergeable: boolean | null;
+  headSha: string | null;
+  additions: number;
+  deletions: number;
+  changedFiles: number;
+  files: PullRequestFile[];
+  commits: PullRequestCommit[];
+  checks: PullRequestCheck[];
+  checksOverall: PullRequestChecksOverall;
+  error: string | null;
+}
+
+export type PullRequestReviewVerdict = 'comment' | 'approve' | 'changes_requested';
+
+/** One streamed output chunk from a running or recently finished agent process. */
+export interface RunOutputChunk {
+  seq: number;
+  stream: 'stdout' | 'stderr' | 'status';
+  text: string;
+  at: string;
+}
+
+export interface CockpitRunSummary {
+  id: string;
+  caseId: string;
+  caseNumber: number;
+  caseTitle: string;
+  agentId: string;
+  runtime: AgentRuntime | null;
+  model: string | null;
+  status: string;
+  costUsd: number | null;
+  createdAt: string;
+  startedAt: string | null;
+  finishedAt: string | null;
+}
+
+/** Operational command-center overview returned by `GET /api/cockpit`. */
+export interface CockpitOverview {
+  queuedActionsCount: number;
+  queuedT3Count: number;
+  openIncidentsCount: number;
+  pausedAgents: { id: string; reason: string | null }[];
+  activeRuns: CockpitRunSummary[];
+  recentRuns: CockpitRunSummary[];
+  spendTodayUsd: number;
+  dailyBudgetUsd: number | null;
+  metrics: {
+    decidedLast30Days: number;
+    firstPassApprovalRate: number | null;
+    mergedPrsLast30Days: number;
+    avgCycleTimeMinutes: number | null;
+    avgCostPerMergedPrUsd: number | null;
+  };
+}
+
+export type ModelCatalogSource = 'api' | 'cli' | 'preset';
+
+/** One selectable model entry for an AI runtime. */
+export interface DiscoveredModel {
+  id: string;
+  label: string;
+  source: ModelCatalogSource;
+  alias?: boolean;
+  description?: string | null;
+}
+
+/** Live or fallback catalog of available models for one AI runtime. */
+export interface RuntimeModelCatalog {
+  runtime: AgentRuntime;
+  source: ModelCatalogSource;
+  models: DiscoveredModel[];
+  fetchedAt: string;
+  error: string | null;
+}
+
+/** An action type offered by a built-in or configured connector, for policy capability & rule editing. */
+export interface PolicyActionTypeInfo {
+  type: string;
+  description: string;
+  readOnly: boolean;
+  isUndo: boolean;
+  connectorId: string;
+  targetFields: string[];
+}
+
+/** Policy catalog and tenant governance mode returned by `GET /api/policy/catalog`. */
+export interface PolicyCatalogView {
+  actionTypes: PolicyActionTypeInfo[];
+  managedRoleIds: string[];
+  activeAdminCount: number;
+  directActivationAllowed: boolean;
+  directActivationForced: boolean;
+}
+
+export interface PolicyShadowedRule {
+  index: number;
+  rule: string;
+  by: string;
+}
+
+export interface PolicyValidationWarning {
+  kind: 'ungranted_role';
+  agentId: string;
+  message: string;
+}
+
+/** Outcome of validating a candidate policy YAML via `POST /api/policy/validate`. */
+export interface PolicyValidationResult {
+  valid: boolean;
+  error: string | null;
+  version: string | null;
+  shadowedRules: PolicyShadowedRule[];
+  warnings: PolicyValidationWarning[];
+}
+
+/** Result of restoring a historical policy version via `POST /api/policy/versions/:seq/rollback`. */
+export type PolicyRollbackResult =
+  | { mode: 'activated'; version: PolicyVersionWithSource }
+  | { mode: 'proposed'; action: Action };

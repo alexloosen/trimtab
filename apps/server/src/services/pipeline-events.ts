@@ -54,6 +54,12 @@ export async function pipelineEventOf(pool: Pool, entry: AuditEntry): Promise<Pi
     }
     case 'pull_request.review':
       return event('pr.reviewed', { repo: text(payload.repo), author: text(payload.author), verdict: text(payload.verdict) || 'commented' });
+    case 'issue.comment': {
+      const agent = typeof payload.actionId === 'string' ? (await getAction(pool, payload.actionId)).agentId : '';
+      return event('issue.commented', { repo: text(payload.repo), author: text(payload.author), fromTrimtab: payload.fromTrimtab === true, agent });
+    }
+    case 'case.note':
+      return event('case.noted', { author: text(payload.author) });
     default:
       return null;
   }

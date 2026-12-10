@@ -52,6 +52,8 @@ export const SETTINGS: readonly SettingDescriptor[] = [
   { key: 'TRIMTAB_GITHUB_TOKEN', area: 'GitHub', label: 'Token', kind: secret, help: 'Fine-grained, limited to the repositories below' },
   { key: 'TRIMTAB_GITHUB_REPOS', area: 'GitHub', label: 'Repositories', kind: text, help: 'owner/name, comma-separated' },
   { key: 'TRIMTAB_GITHUB_POLL_SECONDS', area: 'GitHub', label: 'Check pull requests every (seconds)', kind: number },
+  { key: 'TRIMTAB_GITHUB_ISSUES', area: 'GitHub', label: 'Sync GitHub issues into cases', kind: onOff, help: 'on: open GitHub issues open cases and sync comments' },
+  { key: 'TRIMTAB_GITHUB_ISSUE_LABELS', area: 'GitHub', label: 'Issue labels filter', kind: text, help: 'Comma-separated labels (leave empty to sync all open issues)' },
   { key: 'TRIMTAB_GITHUB_API_URL', area: 'GitHub', label: 'API address', kind: text, help: 'Only for GitHub Enterprise' },
   { key: 'TRIMTAB_GITHUB_GIT_URL', area: 'GitHub', label: 'Git address', kind: text, help: 'Only for GitHub Enterprise' },
 

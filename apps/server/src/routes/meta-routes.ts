@@ -1,4 +1,4 @@
-import { actorOf } from '@trimtab/core';
+import { actorOf, undoneTypeOf, ValidationError, type PolicyActionTypeInfo, type PolicyCatalogView, type PolicyRollbackResult } from '@trimtab/core';
 import type { FastifyPluginAsync } from 'fastify';
 import { humanOf, requireRole, servicesOf } from './auth.ts';
 import { UUID } from './schemas.ts';
@@ -26,13 +26,92 @@ const POLICY_CHANGE_BODY = {
   },
 } as const;
 
+const POLICY_VALIDATE_BODY = {
+  type: 'object',
+  required: ['source'],
+  additionalProperties: false,
+  properties: {
+    source: { type: 'string', minLength: 1, maxLength: 200_000 },
+  },
+} as const;
+
+interface PolicyActivateBody {
+  source: string;
+  replaces: number | null;
+  reason: string;
+}
+
+const POLICY_ACTIVATE_BODY = {
+  type: 'object',
+  required: ['source', 'replaces', 'reason'],
+  additionalProperties: false,
+  properties: {
+    source: { type: 'string', minLength: 1, maxLength: 200_000 },
+    replaces: { type: ['integer', 'null'], minimum: 1 },
+    reason: { type: 'string', minLength: 1, maxLength: 2000 },
+  },
+} as const;
+
+interface PolicyRollbackBody {
+  reason?: string;
+  mode?: 'direct' | 'propose';
+}
+
+const POLICY_ROLLBACK_BODY = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    reason: { type: 'string', maxLength: 2000 },
+    mode: { enum: ['direct', 'propose'] },
+  },
+} as const;
+
+function targetFieldsOf(target: unknown): string[] {
+  if (typeof target !== 'object' || target === null || Array.isArray(target)) return [];
+  const props = (target as { properties?: unknown }).properties;
+  if (typeof props !== 'object' || props === null || Array.isArray(props)) return [];
+  return Object.keys(props);
+}
+
 /** Health check (public), the active policy, its versions (ADR 0018) and changes to it (ADR 0019). */
 export const metaRoutes: FastifyPluginAsync = async (api) => {
   const read = { onRequest: requireRole('auditor') };
+  const admin = { onRequest: requireRole('admin') };
 
   api.get('/health', async () => ({ ok: true }));
 
+  api.get('/cockpit', read, async (request) => {
+    const services = servicesOf(request);
+    const budget = services.pipeline.pipeline?.maxUsdPerDay ?? null;
+    return services.cases.cockpit(budget);
+  });
+
   api.get('/policy', read, async (request) => servicesOf(request).policy.current());
+
+  api.get('/policy/catalog', read, async (request): Promise<PolicyCatalogView> => {
+    const services = servicesOf(request);
+    const { catalog } = services.actions;
+    const actionTypes: PolicyActionTypeInfo[] = catalog.specs().map((spec) => ({
+      type: spec.type,
+      description: spec.description,
+      readOnly: spec.readOnly === true,
+      isUndo: undoneTypeOf(spec.type) !== null,
+      connectorId: catalog.connectorFor(spec.type).id,
+      targetFields: targetFieldsOf(spec.target),
+    }));
+    const governance = await services.policyVersions.governanceStatus();
+    return {
+      actionTypes,
+      managedRoleIds: services.runs.roles().map((role) => role.id),
+      ...governance,
+    };
+  });
+
+  api.post<{ Body: { source: string } }>('/policy/validate', { ...admin, schema: { body: POLICY_VALIDATE_BODY } }, async (request) => {
+    const services = servicesOf(request);
+    const managedRoleIds = services.runs.roles().map((role) => role.id);
+    return services.policyVersions.validate(request.body.source, managedRoleIds);
+  });
 
   /** Every version ever activated, the active one first; without their sources. */
   api.get('/policy/versions', read, async (request) => servicesOf(request).policyVersions.history());
@@ -41,8 +120,50 @@ export const metaRoutes: FastifyPluginAsync = async (api) => {
     servicesOf(request).policyVersions.get(request.params.seq),
   );
 
+  /** Direct activation for solo-admin tenants or explicit setup/dev opt-in. */
+  api.post<{ Body: PolicyActivateBody }>('/policy/activate', { ...admin, schema: { body: POLICY_ACTIVATE_BODY } }, async (request, reply) =>
+    reply.code(201).send(await servicesOf(request).policyVersions.activateDirect({ ...request.body, by: actorOf(humanOf(request).user) })),
+  );
+
   /** Admins propose; the policy rates it T3, and a second person approves it in the inbox. */
-  api.post<{ Body: PolicyChangeBody }>('/policy/changes', { onRequest: requireRole('admin'), schema: { body: POLICY_CHANGE_BODY } }, async (request, reply) =>
+  api.post<{ Body: PolicyChangeBody }>('/policy/changes', { ...admin, schema: { body: POLICY_CHANGE_BODY } }, async (request, reply) =>
     reply.code(201).send(await servicesOf(request).policyChanges.propose({ ...request.body, by: actorOf(humanOf(request).user) })),
+  );
+
+  /** Restore a historical policy version directly (solo-admin) or as a T3 proposal (multi-admin). */
+  api.post<{ Params: { seq: number }; Body: PolicyRollbackBody }>(
+    '/policy/versions/:seq/rollback',
+    {
+      ...admin,
+      schema: { params: SEQ_PARAMS, body: POLICY_ROLLBACK_BODY },
+      preValidation: async (request) => {
+        request.body ??= {};
+      },
+    },
+    async (request, reply): Promise<PolicyRollbackResult> => {
+      const services = servicesOf(request);
+      const by = actorOf(humanOf(request).user);
+      const historical = await services.policyVersions.get(request.params.seq);
+      const reason = request.body.reason?.trim() || `Rollback to version ${historical.seq}`;
+      const governance = await services.policyVersions.governanceStatus();
+      const mode = request.body.mode ?? (governance.directActivationAllowed ? 'direct' : 'propose');
+      if (mode === 'direct') {
+        const active = await services.policyVersions.active();
+        if (!active) throw new ValidationError('No policy is active yet, so there is nothing to roll back');
+        const version = await services.policyVersions.activateDirect({
+          source: historical.source,
+          replaces: active.seq,
+          reason,
+          by,
+        });
+        return reply.code(201).send({ mode: 'activated', version });
+      }
+      const action = await services.policyChanges.propose({
+        source: historical.source,
+        summary: reason,
+        by,
+      });
+      return reply.code(201).send({ mode: 'proposed', action });
+    },
   );
 };

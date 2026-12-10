@@ -38,13 +38,15 @@ const REPO_NAME = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
  */
 export class GithubConnector implements Connector {
   readonly id = 'github';
-  readonly actionTypes: readonly ActionTypeSpec[] = ['git.push', 'pr.open', 'pr.comment', 'pr.merge'].map(actionType);
+  readonly actionTypes: readonly ActionTypeSpec[] = ['git.push', 'pr.open', 'pr.comment', 'pr.merge', 'issue.comment', 'issue.close'].map(actionType);
   readonly undo: readonly UndoMethod[] = [
     { type: 'git.push', how: 'Puts the branch back where it was, or deletes it if the push created it', restores: true },
     { type: 'pr.open', how: 'Closes the pull request', restores: true },
     { type: 'pr.comment', how: 'Deletes the comment', restores: true },
     // The merge stays in the history, and whoever pulled or deployed in between saw it: a counter-action.
     { type: 'pr.merge', how: 'Pushes a commit to the base branch that reverts the merge', restores: false },
+    { type: 'issue.comment', how: 'Deletes the comment', restores: true },
+    { type: 'issue.close', how: 'Reopens the issue', restores: true },
   ];
   readonly #settings: GithubConnectorSettings;
   readonly #api: GithubApi;
@@ -103,6 +105,18 @@ export class GithubConnector implements Connector {
         const deleted = await this.#api.deleteComment(repo, result.commentId);
         return { summary: `${deleted ? 'Deleted' : 'Already deleted:'} the comment on ${repo}#${String(original.target.pr)}` };
       }
+      case 'issue.comment': {
+        if (typeof result.commentId !== 'number') throw new Error("The comment's id was not recorded; delete it on GitHub");
+        const deleted = await this.#api.deleteComment(repo, result.commentId);
+        return { summary: `${deleted ? 'Deleted' : 'Already deleted:'} the comment on ${repo}#${String(original.target.issue)}` };
+      }
+      case 'issue.close': {
+        const number = Number(original.target.issue);
+        const issue = await this.#api.getIssue(repo, number);
+        if (issue.state === 'open') return { summary: `${repo}#${number} was open already`, url: issue.html_url };
+        const reopened = await this.#api.reopenIssue(repo, number);
+        return { summary: `Reopened ${repo}#${number}`, url: reopened.html_url };
+      }
       default:
         throw new Error(`The GitHub connector can't undo ${original.type}`);
     }
@@ -116,9 +130,13 @@ export class GithubConnector implements Connector {
       case 'pr.open':
         return this.#open(action, repo, context);
       case 'pr.comment':
-        return this.#comment(action, repo);
+        return this.#comment(action, repo, Number(action.target.pr));
       case 'pr.merge':
         return this.#merge(repo, Number(action.target.pr), typeof action.payload.method === 'string' ? action.payload.method : 'merge');
+      case 'issue.comment':
+        return this.#comment(action, repo, Number(action.target.issue));
+      case 'issue.close':
+        return this.#closeIssue(action, repo, Number(action.target.issue));
       default:
         throw new Error(`The GitHub connector does not carry out ${action.type}`);
     }
@@ -200,12 +218,27 @@ export class GithubConnector implements Connector {
     return { summary, number: pull.number, url: pull.html_url };
   }
 
-  async #comment(action: Action, repo: string): Promise<ConnectorResult> {
-    const pr = Number(action.target.pr);
+  async #comment(action: Action, repo: string, number: number): Promise<ConnectorResult> {
     const marker = actionMarker(action.id);
-    const earlier = (await this.#api.listComments(repo, pr)).find((comment) => comment.body.includes(marker));
-    const comment = earlier ?? (await this.#api.createComment(repo, pr, `${String(action.payload.body)}\n\n${marker}`));
-    return { summary: `Comment on ${repo}#${pr}${earlier ? ' (posted before a retry)' : ''}`, url: comment.html_url, commentId: comment.id };
+    const earlier = (await this.#api.listComments(repo, number)).find((comment) => comment.body.includes(marker));
+    const comment = earlier ?? (await this.#api.createComment(repo, number, `${String(action.payload.body)}\n\n${marker}`));
+    return { summary: `Comment on ${repo}#${number}${earlier ? ' (posted before a retry)' : ''}`, url: comment.html_url, commentId: comment.id };
+  }
+
+  async #closeIssue(action: Action, repo: string, number: number): Promise<ConnectorResult> {
+    const issue = await this.#api.getIssue(repo, number);
+    let commentId: number | undefined;
+    if (typeof action.payload.comment === 'string' && action.payload.comment.trim() !== '') {
+      const marker = actionMarker(action.id);
+      const earlier = (await this.#api.listComments(repo, number)).find((comment) => comment.body.includes(marker));
+      const posted = earlier ?? (await this.#api.createComment(repo, number, `${action.payload.comment}\n\n${marker}`));
+      commentId = posted.id;
+    }
+    if (issue.state === 'closed') {
+      return { summary: `${repo}#${number} was closed already`, url: issue.html_url, ...(commentId !== undefined ? { commentId } : {}) };
+    }
+    const closed = await this.#api.closeIssue(repo, number);
+    return { summary: `Closed ${repo}#${number}`, url: closed.html_url, ...(commentId !== undefined ? { commentId } : {}) };
   }
 
   async #merge(repo: string, pr: number, method: string): Promise<ConnectorResult> {

@@ -35,7 +35,9 @@ export function codexArguments(spec: LaunchSpec): string[] {
     '--cd',
     spec.workDir,
     '--sandbox',
-    spec.role.workspace ? 'workspace-write' : 'read-only',
+    spec.role.workspace && (spec.role.tools.length === 0 || spec.role.tools.includes('Edit') || spec.role.tools.includes('Write'))
+      ? 'workspace-write'
+      : 'read-only',
     ...(spec.model ? ['--model', spec.model] : []),
     '-c',
     `approval_policy=${toml('never')}`,
@@ -112,6 +114,7 @@ export class CodexLauncher implements AgentLauncher {
       ),
       input: promptWithRole(spec),
       signal: spec.signal,
+      onOutput: spec.onOutput,
     });
     if (!outcome.started) return failedLaunch(outcome.error);
     const { failed, ...parsed } = parseCodexEvents(outcome.stdout);

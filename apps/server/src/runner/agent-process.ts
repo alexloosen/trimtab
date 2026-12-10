@@ -79,6 +79,8 @@ export interface ProcessRun {
   /** Sent through stdin: command-line arguments get mangled on Windows when they contain quotes. */
   input: string;
   signal: AbortSignal;
+  /** Optional live output callback invoked as stdout/stderr chunks arrive. */
+  onOutput?: (stream: 'stdout' | 'stderr', chunk: string) => void;
 }
 
 /** How an agent process ended: its exit code and output, or why it couldn't start. */
@@ -125,8 +127,14 @@ export function runAgentProcess(run: ProcessRun): Promise<ProcessOutcome> {
     const child = spawn(program.command, program.args, { cwd: run.cwd, env: run.env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
     let stdout = '';
     let stderr = '';
-    child.stdout.setEncoding('utf8').on('data', (chunk: string) => (stdout += chunk));
-    child.stderr.setEncoding('utf8').on('data', (chunk: string) => (stderr = (stderr + chunk).slice(-MAX_STDERR)));
+    child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
+      stdout += chunk;
+      run.onOutput?.('stdout', chunk);
+    });
+    child.stderr.setEncoding('utf8').on('data', (chunk: string) => {
+      stderr = (stderr + chunk).slice(-MAX_STDERR);
+      run.onOutput?.('stderr', chunk);
+    });
 
     const abort = () => child.pid !== undefined && killTree(child.pid);
     if (run.signal.aborted) abort();

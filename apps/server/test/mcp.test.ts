@@ -158,6 +158,41 @@ test('agents only see the status of their own actions', async () => {
   await other.close();
 });
 
+test('case_actions exposes approved plans and decision comments so downstream agents can read them', async () => {
+  const plannerToken = await api.registerAgent('planner');
+  const planner = await connect(plannerToken);
+  const caseId = ((await call(planner, 'open_case', { title: 'Dash immunity' })).structuredContent as { caseId: string }).caseId;
+  const proposed = await call(planner, 'plan_propose', {
+    caseId,
+    reason: 'Implementation plan for dash immunity.',
+    target: { case: 'TT-1' },
+    payload: {
+      summary: 'Grant immunity during dash movement frames.',
+      plan: '1. Toggle isDashImmune in DashController.\n2. Guard TakeDamage.',
+      acceptanceCriteria: ['Player ignores damage while dashing.', 'Immunity clears on cancel.'],
+    },
+  });
+  const actionId = (proposed.structuredContent as { id: string }).id;
+  await context.services.actions.decide(actionId, {
+    approve: true,
+    by: { type: 'human', id: 'approver' },
+    comment: 'Looks good, keep kill zones lethal.',
+  });
+
+  const implementerToken = await api.registerAgent('implementer');
+  const implementer = await connect(implementerToken);
+  const overview = await call(implementer, 'case_actions', { caseId });
+  assert.match(overview.text, /plan\.propose by planner: approved \(T2\)/);
+  assert.match(overview.text, /Grant immunity during dash movement frames\./);
+  assert.match(overview.text, /Toggle isDashImmune in DashController\./);
+  assert.match(overview.text, /1\. Player ignores damage while dashing\./);
+  assert.match(overview.text, /Looks good, keep kill zones lethal\./);
+  const actions = (overview.structuredContent as { actions: { payload: { summary: string } }[] }).actions;
+  assert.equal(actions[0]?.payload.summary, 'Grant immunity during dash movement frames.');
+  await implementer.close();
+  await planner.close();
+});
+
 test('without a valid token there is no MCP at all; a paused agent is cut off at once', async () => {
   await assert.rejects(connect('tt_not-a-real-token'), /401|Unauthorized|Invalid agent token/);
 

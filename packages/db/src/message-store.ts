@@ -175,6 +175,102 @@ export async function recordOutgoingMessage(pool: Pool, caseId: string, message:
   });
 }
 
+export interface ObservedIssueComment {
+  repo: string;
+  issue: number;
+  commentId: number;
+  author: string;
+  body: string;
+  url: string;
+  occurredAt: Date;
+  fromTrimtab: boolean;
+  actionId?: string;
+}
+
+/**
+ * Records a GitHub issue comment into its case's conversation and audits it as `issue.comment`.
+ * Idempotent per comment ID so repeated polls never duplicate comments or audit entries.
+ */
+export async function recordIssueComment(pool: Pool, caseId: string, comment: ObservedIssueComment, by: Actor): Promise<Message | null> {
+  return withTransaction(pool, async (client) => {
+    const messageId = `github:${comment.repo}#${comment.issue}:comment:${comment.commentId}`;
+    const inserted = await client.query<MessageRow>(
+      `INSERT INTO messages (id, case_id, direction, message_id, in_reply_to, "references", from_address, from_name,
+                             to_addresses, subject, text_body, sent_at)
+       VALUES ($1, $2, $3, $4, NULL, '{}', $5, NULL, $6, $7, $8, $9)
+       ON CONFLICT (message_id) DO NOTHING
+       RETURNING *`,
+      [
+        randomUUID(),
+        caseId,
+        comment.fromTrimtab ? 'out' : 'in',
+        messageId,
+        comment.author,
+        [comment.repo],
+        `${comment.repo}#${comment.issue}`,
+        comment.body,
+        comment.occurredAt,
+      ],
+    );
+    const row = inserted.rows[0];
+    if (!row) return null;
+    const stored = toMessage(row);
+    await appendAudit(client, {
+      actor: by,
+      eventType: 'issue.comment',
+      subject: { type: 'message', id: stored.id },
+      caseId,
+      payload: {
+        repo: comment.repo,
+        issue: comment.issue,
+        commentId: comment.commentId,
+        author: comment.author,
+        fromTrimtab: comment.fromTrimtab,
+        ...(comment.actionId ? { actionId: comment.actionId } : {}),
+        url: comment.url,
+        bodySha256: createHash('sha256').update(comment.body, 'utf8').digest('hex'),
+      },
+    });
+    return stored;
+  });
+}
+
+/**
+ * Records a human steering note on a case so agents read it via `case_messages` and pipelines can
+ * react to `case.noted`. Audited as `case.note` in the same transaction.
+ */
+export async function recordHumanNote(
+  pool: Pool,
+  caseId: string,
+  note: { text: string; authorName: string },
+  by: Actor,
+): Promise<Message> {
+  return withTransaction(pool, async (client) => {
+    await getCase(client, caseId);
+    const id = randomUUID();
+    const messageId = `steering:${id}`;
+    const inserted = await client.query<MessageRow>(
+      `INSERT INTO messages (id, case_id, direction, message_id, in_reply_to, "references", from_address, from_name,
+                             to_addresses, subject, text_body, sent_at)
+       VALUES ($1, $2, 'in', $3, NULL, '{}', $4, $5, '{}', 'Steering note', $6, now())
+       RETURNING *`,
+      [id, caseId, messageId, by.id, note.authorName, note.text],
+    );
+    const stored = toMessage(inserted.rows[0]!);
+    await appendAudit(client, {
+      actor: by,
+      eventType: 'case.note',
+      subject: { type: 'message', id: stored.id },
+      caseId,
+      payload: {
+        author: by.id,
+        bodySha256: createHash('sha256').update(note.text, 'utf8').digest('hex'),
+      },
+    });
+    return stored;
+  });
+}
+
 /**
  * A case's conversation, oldest first. Date headers only have second precision, so mails from the
  * same second are ordered by when Trimtab stored them.

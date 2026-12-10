@@ -99,6 +99,7 @@ export class ClaudeCodeLauncher implements AgentLauncher {
       ),
       input: spec.prompt,
       signal: spec.signal,
+      onOutput: spec.onOutput,
     });
     if (!outcome.started) return failedLaunch(outcome.error);
     // `claude --print --output-format json` ends with one result object.

@@ -183,3 +183,36 @@ test('on a fresh installation, the roles are registered as agents by Trimtab, so
   await services.runs.assignments();
   assert.equal((await api.auditEntries()).filter((e: AuditEntry) => e.eventType === 'agent.registered' && e.subject.id === 'reviewer').length, 1);
 });
+
+test('admins can assign one runtime and model to all managed roles at once, auditing each agent', async () => {
+  await api.registerAgent('external-bot');
+  const forbidden = await api.inject(
+    { method: 'PUT', url: '/api/agents/assignment', payload: { runtime: 'codex', model: 'gpt-6.2-sol', pricing: null } },
+    'approver',
+  );
+  assert.equal(forbidden.statusCode, 403);
+
+  const managedRes = await api.inject(
+    { method: 'PUT', url: '/api/agents/assignment', payload: { runtime: 'codex', model: 'gpt-6.2-sol', pricing: null, scope: 'managed' } },
+    'admin',
+  );
+  assert.equal(managedRes.statusCode, 200, managedRes.body);
+  const managed = managedRes.json<{ updated: string[]; runtime: string; model: string | null }>();
+  assert.deepEqual(managed.updated.sort(), ['clarifier', 'planner']);
+  assert.equal(managed.runtime, 'codex');
+  assert.equal(managed.model, 'gpt-6.2-sol');
+
+  const assignedAudits = (await api.auditEntries()).filter((e: AuditEntry) => e.eventType === 'agent.assigned');
+  assert.equal(assignedAudits.length, 2);
+
+  // Scope 'all' also covers external agents, while never touching internal 'trimtab'.
+  await api.registerAgent('trimtab');
+  const allRes = await api.inject(
+    { method: 'PUT', url: '/api/agents/assignment', payload: { runtime: 'codex', model: 'gpt-6.2-astra', pricing: null, scope: 'all' } },
+    'admin',
+  );
+  assert.equal(allRes.statusCode, 200, allRes.body);
+  const all = allRes.json<{ updated: string[] }>();
+  assert.ok(all.updated.includes('external-bot'));
+  assert.ok(!all.updated.includes('trimtab'));
+});

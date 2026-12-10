@@ -273,3 +273,112 @@ test('the roles in the repository load, and each is an agent of the default poli
   assert.throws(() => parseRole('x', 'no front matter'), /must start with front matter/);
   assert.throws(() => parseRole('x', '---\ndescription: X\nsudo: true\n---\nGo.'), /unknown field sudo/);
 });
+
+test('live agent run output is buffered and exposed via /api/runs/:id/output while a run executes', async () => {
+  const started = gate();
+  const release = gate();
+  launcher.script = async (spec) => {
+    spec.onOutput?.('stdout', 'Reading case_messages...\n');
+    started.open();
+    await release.opened;
+    spec.onOutput?.('stderr', 'Warning: retrying tool call\n');
+    return { result: 'Done with live output.' };
+  };
+
+  const startedRes = await startRun(caseId, { task: 'Stream test.' });
+  assert.equal(startedRes.statusCode, 201, startedRes.body);
+  const runId = startedRes.json<AgentRun>().id;
+  await started.opened;
+
+  const midRes = await api.inject({ method: 'GET', url: `/api/runs/${runId}/output` }, 'auditor');
+  assert.equal(midRes.statusCode, 200, midRes.body);
+  const mid = midRes.json<{ active: boolean; chunks: { stream: string; text: string }[] }>();
+  assert.equal(mid.active, true);
+  assert.ok(mid.chunks.some((c) => c.stream === 'status' && c.text.includes('Starting clarifier')));
+  assert.ok(mid.chunks.some((c) => c.stream === 'stdout' && c.text.includes('Reading case_messages')));
+
+  release.open();
+  await finished(runId);
+
+  const afterRes = await api.inject({ method: 'GET', url: `/api/runs/${runId}/output` }, 'auditor');
+  assert.equal(afterRes.statusCode, 200, afterRes.body);
+  const after = afterRes.json<{ active: boolean; chunks: { stream: string; text: string }[] }>();
+  assert.equal(after.active, false);
+  assert.ok(after.chunks.some((c) => c.stream === 'stderr' && c.text.includes('Warning: retrying tool call')));
+  assert.ok(after.chunks.some((c) => c.stream === 'status' && c.text.includes('Run finished: succeeded')));
+});
+
+test('read-only workspace roles auto-clone the repository on first use without creating an agent branch, and run without a workspace if GitHub is off', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'trimtab-readonly-worktree-'));
+  try {
+    const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+    const remote = join(dir, 'remote', 'acme', 'game.git');
+    const seed = join(dir, 'seed');
+    mkdirSync(remote, { recursive: true });
+    mkdirSync(seed, { recursive: true });
+    git(remote, 'init', '-q', '--bare', '-b', 'develop');
+    git(seed, 'init', '-q', '-b', 'develop');
+    git(seed, 'config', 'core.autocrlf', 'false');
+    writeFileSync(join(seed, 'Dash.cs'), 'public class Dash {}\n');
+    git(seed, 'add', '.');
+    git(seed, '-c', 'user.name=Setup', '-c', 'user.email=setup@test', 'commit', '-q', '-m', 'Initial');
+    git(seed, 'push', '-q', remote, 'develop');
+
+    const plannerRole = role('planner', { workspace: true, tools: ['Read', 'Glob', 'Grep'] });
+    const inspector = new ScriptedLauncher();
+    inspector.script = async (spec) => {
+      const files = execFileSync('git', ['ls-files'], { cwd: spec.workDir, encoding: 'utf8' }).trim();
+      return { result: `files:${files}` };
+    };
+    await api.registerAgent('planner');
+    const services = createServices(context.pool, fixedPolicy(context.policy), {
+      runner: {
+        ...RUNNER,
+        launchers: [inspector],
+        roles: new Map([['planner', plannerRole]]),
+        // Note: workspaces/acme/game does NOT exist yet — addWorktree must auto-clone it.
+        workspace: new GitWorkspace({ token: 'unused', workspaceDir: join(dir, 'workspaces'), gitUrl: join(dir, 'remote').replaceAll('\\', '/') }),
+        repos: ['acme/game'],
+        runsDir: join(dir, 'runs'),
+      },
+    });
+
+    const run = await services.runs.start({ caseId, agentId: 'planner', task: 'Plan the dash fix.', by: TEST_SETUP });
+    await services.runs.settled();
+    const done = await services.runs.get(run.id);
+    assert.equal(done.status, 'succeeded', done.error ?? '');
+    assert.equal(done.result, 'files:Dash.cs');
+    assert.match(inspector.launches[0]?.prompt ?? '', /read-only git worktree of acme\/game \(default branch: develop\)/);
+    assert.doesNotMatch(inspector.launches[0]?.prompt ?? '', /git rev-parse HEAD/);
+    const workingCopy = join(dir, 'workspaces', 'acme', 'game');
+    assert.equal(git(workingCopy, 'branch', '--list', 'agent/*'), '', 'read-only run did not create a stale agent branch');
+
+    // A broken leftover working copy (e.g. from an interrupted clone without HEAD) is replaced cleanly.
+    const brokenDir = join(dir, 'workspaces-broken');
+    const brokenRepo = join(brokenDir, 'acme', 'game');
+    mkdirSync(brokenRepo, { recursive: true });
+    git(brokenRepo, 'init', '-q');
+    const recovering = new GitWorkspace({ token: 'unused', workspaceDir: brokenDir, gitUrl: join(dir, 'remote').replaceAll('\\', '/') });
+    assert.equal(await recovering.clone('acme/game'), 'cloned');
+    assert.equal(await recovering.defaultBranchOf('acme/game'), 'develop');
+
+    // Without GitHub configured, planner still starts cleanly without a workspace.
+    const noGithubLauncher = new ScriptedLauncher();
+    const noGithub = createServices(context.pool, fixedPolicy(context.policy), {
+      runner: {
+        ...RUNNER,
+        launchers: [noGithubLauncher],
+        roles: new Map([['planner', plannerRole]]),
+        workspace: null,
+        repos: [],
+        runsDir: join(dir, 'runs-no-gh'),
+      },
+    });
+    const noWs = await noGithub.runs.start({ caseId, agentId: 'planner', task: 'Plan without git.', by: TEST_SETUP });
+    await noGithub.runs.settled();
+    assert.equal((await noGithub.runs.get(noWs.id)).status, 'succeeded');
+    assert.equal((await noGithub.runs.get(noWs.id)).workspace, null);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

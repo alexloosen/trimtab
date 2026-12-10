@@ -38,14 +38,32 @@ interface FakeReview {
   submitted_at: string;
 }
 
+interface FakeIssue {
+  id: number;
+  number: number;
+  title: string;
+  body: string;
+  state: 'open' | 'closed';
+  user: { login: string };
+  labels: { name: string }[];
+  created_at: string;
+  updated_at: string;
+}
+
 export const FAKE_GITHUB_TOKEN = 'ghp_fake-test-token';
 
 export class FakeGithub {
   readonly #app: FastifyInstance;
   readonly pulls = new Map<string, FakePull[]>();
+  readonly issues = new Map<string, FakeIssue[]>();
   readonly comments = new Map<string, FakeComment[]>();
   readonly reviewComments = new Map<string, FakeComment[]>();
   readonly reviews = new Map<string, FakeReview[]>();
+  readonly pullFiles = new Map<string, { filename: string; status: string; additions: number; deletions: number; changes: number; patch?: string }[]>();
+  readonly pullCommits = new Map<string, { sha: string; commit: { message: string; author: { name: string; date: string } }; author: { login: string } }[]>();
+  readonly checkRuns = new Map<string, { id: number; name: string; status: string; conclusion: string | null; html_url: string | null; output?: { title?: string; summary?: string } }[]>();
+  readonly commitStatuses = new Map<string, { id: number; context: string; state: string; description: string | null; target_url: string | null }[]>();
+  rejectSelfReview = false;
   /** Every request as `METHOD path`, to check what Trimtab did. */
   readonly requests: string[] = [];
   #nextId = 1000;
@@ -154,6 +172,86 @@ export class FakeGithub {
     app.get<{ Params: PullParams }>('/repos/:owner/:name/pulls/:number/reviews', async (request) =>
       this.#page(this.#listOf(this.reviews, request.params), request.query),
     );
+
+    app.get<{ Params: PullParams }>('/repos/:owner/:name/pulls/:number/files', async (request) => {
+      const key = `${request.params.owner}/${request.params.name}#${request.params.number}`;
+      return this.#page(this.pullFiles.get(key) ?? [], request.query);
+    });
+
+    app.get<{ Params: PullParams }>('/repos/:owner/:name/pulls/:number/commits', async (request) => {
+      const key = `${request.params.owner}/${request.params.name}#${request.params.number}`;
+      return this.#page(this.pullCommits.get(key) ?? [], request.query);
+    });
+
+    app.get<{ Params: RepoParams & { ref: string } }>('/repos/:owner/:name/commits/:ref/check-runs', async (request) => {
+      const key = `${request.params.owner}/${request.params.name}@${request.params.ref}`;
+      return { check_runs: this.checkRuns.get(key) ?? [] };
+    });
+
+    app.get<{ Params: RepoParams & { ref: string } }>('/repos/:owner/:name/commits/:ref/status', async (request) => {
+      const key = `${request.params.owner}/${request.params.name}@${request.params.ref}`;
+      const statuses = this.commitStatuses.get(key) ?? [];
+      return { state: statuses.some((s) => s.state === 'failure') ? 'failure' : 'success', statuses };
+    });
+
+    app.post<{ Params: PullParams; Body: { event: string; body: string } }>('/repos/:owner/:name/pulls/:number/reviews', async (request, reply) => {
+      const repo = `${request.params.owner}/${request.params.name}`;
+      const number = Number(request.params.number);
+      if (this.rejectSelfReview && request.body.event !== 'COMMENT') {
+        return reply.code(422).send({ message: 'Can not request changes on your own pull request' });
+      }
+      const state = request.body.event === 'APPROVE' ? 'APPROVED' : request.body.event === 'REQUEST_CHANGES' ? 'CHANGES_REQUESTED' : 'COMMENTED';
+      const created = { id: this.#nextId++, state, body: request.body.body, user: { login: 'trimtab-bot' }, submitted_at: new Date().toISOString() };
+      this.#list(this.reviews, repo, number).push(created);
+      return reply.code(200).send({ ...created, html_url: `https://github.com/${repo}/pull/${number}#pullrequestreview-${created.id}` });
+    });
+
+    app.get<{ Params: RepoParams; Querystring: { state?: string; labels?: string } }>('/repos/:owner/:name/issues', async (request) => {
+      const repo = `${request.params.owner}/${request.params.name}`;
+      const state = request.query.state ?? 'open';
+      const requiredLabels = (request.query.labels ?? '')
+        .split(',')
+        .map((label) => label.trim())
+        .filter(Boolean);
+      const matchingIssues = this.#issuesOf(repo)
+        .filter((item) => (state === 'all' || item.state === state) && requiredLabels.every((label) => item.labels.some((l) => l.name === label)))
+        .map((item) => this.#issueView(repo, item));
+      // Mirror GitHub's REST API, which also includes pull requests in /issues responses.
+      const matchingPulls =
+        requiredLabels.length === 0
+          ? this.#pullsOf(repo)
+              .filter((pull) => state === 'all' || pull.state === state)
+              .map((pull) => ({
+                id: 900_000 + pull.number,
+                number: pull.number,
+                title: pull.title,
+                body: pull.body,
+                state: pull.state,
+                html_url: `https://github.com/${repo}/pull/${pull.number}`,
+                user: { login: 'trimtab-bot' },
+                labels: [],
+                created_at: new Date().toISOString(),
+                updated_at: new Date().toISOString(),
+                pull_request: { url: `https://api.github.com/repos/${repo}/pulls/${pull.number}` },
+              }))
+          : [];
+      return this.#page([...matchingIssues, ...matchingPulls], request.query);
+    });
+
+    app.get<{ Params: PullParams }>('/repos/:owner/:name/issues/:number', async (request, reply) => {
+      const repo = `${request.params.owner}/${request.params.name}`;
+      const item = this.#issue(repo, Number(request.params.number));
+      return item ? this.#issueView(repo, item) : reply.code(404).send({ message: 'Not Found' });
+    });
+
+    app.patch<{ Params: PullParams; Body: { state?: 'open' | 'closed' } }>('/repos/:owner/:name/issues/:number', async (request, reply) => {
+      const repo = `${request.params.owner}/${request.params.name}`;
+      const item = this.#issue(repo, Number(request.params.number));
+      if (!item) return reply.code(404).send({ message: 'Not Found' });
+      if (request.body.state) item.state = request.body.state;
+      item.updated_at = new Date().toISOString();
+      return this.#issueView(repo, item);
+    });
   }
 
   async start(): Promise<void> {
@@ -182,6 +280,41 @@ export class FakeGithub {
   merge(repo: string, number: number, login: string): void {
     const pull = this.#pull(repo, number)!;
     Object.assign(pull, { state: 'closed', merged: true, merged_at: new Date().toISOString(), closed_at: new Date().toISOString(), merged_by: { login } });
+  }
+
+  /** Creates a GitHub issue in the fake repository. */
+  openIssue(repo: string, login: string, title: string, body = '', labels: readonly string[] = []): FakeIssue {
+    const list = this.#issuesOf(repo);
+    const now = new Date().toISOString();
+    const created: FakeIssue = {
+      id: this.#nextId++,
+      number: 100 + list.length + 1,
+      title,
+      body,
+      state: 'open',
+      user: { login },
+      labels: labels.map((name) => ({ name })),
+      created_at: now,
+      updated_at: now,
+    };
+    list.push(created);
+    return created;
+  }
+
+  #issuesOf(repo: string): FakeIssue[] {
+    if (!this.issues.has(repo)) this.issues.set(repo, []);
+    return this.issues.get(repo)!;
+  }
+
+  #issue(repo: string, number: number): FakeIssue | undefined {
+    return this.#issuesOf(repo).find((item) => item.number === number);
+  }
+
+  #issueView(repo: string, item: FakeIssue) {
+    return {
+      ...item,
+      html_url: `https://github.com/${repo}/issues/${item.number}`,
+    };
   }
 
   #pullsOf(repo: string): FakePull[] {

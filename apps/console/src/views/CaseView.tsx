@@ -1,6 +1,7 @@
-﻿import { caseReference } from '@trimtab/core/domain';
-import { useState } from 'react';
-import { api } from '../api.ts';
+﻿import type { AgentRun } from '@trimtab/core';
+import { caseReference } from '@trimtab/core/domain';
+import { useState, type FormEvent } from 'react';
+import { api, type RunnerInfo } from '../api.ts';
 import { ActionCard } from '../components/ActionCard.tsx';
 import { AgentRuns } from '../components/AgentRuns.tsx';
 import { CasePipelineSection } from '../components/CasePipelineSection.tsx';
@@ -10,7 +11,10 @@ import { Timeline } from '../components/Timeline.tsx';
 import { UndoSection } from '../components/UndoSection.tsx';
 import { StatusBadge, TierBadge } from '../components/badges.tsx';
 import { Empty, ErrorNote, PageHeader } from '../components/page.tsx';
-import { Tabs } from '../components/ui/Primitives.tsx';
+import { TrashIcon } from '../components/ui/Icons.tsx';
+import { ConfirmDialog, Modal } from '../components/ui/Modal.tsx';
+import { Switch, Tabs } from '../components/ui/Primitives.tsx';
+import { useToast } from '../components/ui/Toast.tsx';
 import { ActorName, Time } from '../components/values.tsx';
 import { useRefresh } from '../lib/refresh.ts';
 import { useResource } from '../lib/resource.ts';
@@ -18,10 +22,216 @@ import { can, useSession } from '../lib/session.ts';
 
 type CaseTab = 'overview' | 'actions' | 'runs' | 'timeline';
 
+function RestartCaseModal({
+  open,
+  caseId,
+  caseTitle,
+  lastRun,
+  defaultTask,
+  runner,
+  onRestarted,
+  onClose,
+}: {
+  open: boolean;
+  caseId: string;
+  caseTitle: string;
+  lastRun: AgentRun | undefined;
+  defaultTask: string;
+  runner: RunnerInfo | undefined;
+  onRestarted: (startedRole: string | null) => void;
+  onClose: () => void;
+}) {
+  const roles = runner?.enabled ? runner.roles : [];
+  const initialRole = lastRun && roles.some((r) => r.id === lastRun.agentId) ? lastRun.agentId : (roles[0]?.id ?? '');
+  const [agentId, setAgentId] = useState(initialRole);
+  const [task, setTask] = useState(lastRun?.task ?? defaultTask);
+  const [repo, setRepo] = useState(lastRun?.workspace?.repo ?? '');
+  const [clearQueued, setClearQueued] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const selectedRole = roles.find((role) => role.id === agentId) ?? null;
+  const repos = runner?.repos ?? [];
+  const effectiveRepo = repo || repos[0] || '';
+  const needsRepoPicker = Boolean(selectedRole?.workspace && repos.length > 1);
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      const result = await api.restartCase(caseId, {
+        clearQueued,
+        ...(selectedRole ? { agentId: selectedRole.id, task: task.trim() || defaultTask || caseTitle } : {}),
+        ...(selectedRole?.workspace && effectiveRepo ? { repo: effectiveRepo } : {}),
+      });
+      onRestarted(result.run?.agentId ?? null);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal
+      open={open}
+      title="Restart case"
+      subtitle="Stops any active run, unpauses the case pipeline, and optionally starts a fresh agent run."
+      onClose={busy ? () => undefined : onClose}
+      footer={
+        <>
+          <button type="button" className="button" onClick={onClose} disabled={busy}>
+            Cancel
+          </button>
+          <button type="submit" form="restart-case-form" className="button primary" disabled={busy}>
+            {busy ? 'Restarting…' : selectedRole ? `Restart & run ${selectedRole.id}` : 'Restart case'}
+          </button>
+        </>
+      }
+    >
+      <form id="restart-case-form" className="stack" onSubmit={submit}>
+        <Switch
+          checked={clearQueued}
+          onChange={setClearQueued}
+          label="Reject queued actions & skip pending triggers"
+          description="Clears stale actions waiting in the inbox so the case starts cleanly."
+          disabled={busy}
+        />
+
+        {roles.length > 0 && (
+          <>
+            <label className="field">
+              <span>Start agent after restart</span>
+              <select value={agentId} onChange={(e) => setAgentId(e.target.value)} disabled={busy}>
+                <option value="">Reset only (don&apos;t start a run)</option>
+                {roles.map((role) => (
+                  <option key={role.id} value={role.id}>
+                    {role.id} — {role.description}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {selectedRole && (
+              <>
+                {needsRepoPicker && (
+                  <label className="field">
+                    <span>Repository</span>
+                    <select value={effectiveRepo} onChange={(e) => setRepo(e.target.value)} disabled={busy}>
+                      {repos.map((candidate) => (
+                        <option key={candidate} value={candidate}>
+                          {candidate}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+                <label className="field">
+                  <span>Task prompt</span>
+                  <textarea rows={4} value={task} onChange={(e) => setTask(e.target.value)} disabled={busy} />
+                </label>
+              </>
+            )}
+          </>
+        )}
+
+        {error && (
+          <p className="error-note" role="alert">
+            {error}
+          </p>
+        )}
+      </form>
+    </Modal>
+  );
+}
+
+function SteeringForm({ caseId, runner, onSaved }: { caseId: string; runner: RunnerInfo | undefined; onSaved: () => void }) {
+  const toast = useToast();
+  const [text, setText] = useState('');
+  const [startRole, setStartRole] = useState('');
+  const [repo, setRepo] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const roles = runner?.enabled ? runner.roles : [];
+  const selectedRole = roles.find((role) => role.id === startRole) ?? null;
+  const repos = runner?.repos ?? [];
+  const effectiveRepo = repo || repos[0] || '';
+  const needsRepoPicker = Boolean(selectedRole?.workspace && repos.length > 1);
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (!text.trim()) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const result = await api.addCaseNote(caseId, {
+        text: text.trim(),
+        ...(selectedRole ? { startRole: selectedRole.id } : {}),
+        ...(selectedRole?.workspace && effectiveRepo ? { repo: effectiveRepo } : {}),
+      });
+      setText('');
+      setStartRole('');
+      toast.success(result.run ? `Steering note saved and ${result.run.agentId} run started.` : 'Steering note added to case.');
+      onSaved();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <form className="card steering-form" onSubmit={submit}>
+      <label className="field">
+        <span>Steer agents / add note</span>
+        <textarea
+          rows={3}
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          placeholder="Give course-corrections, constraints, or answers directly on this case. Agents read this via case_messages."
+          disabled={busy}
+        />
+      </label>
+      <div className="steering-controls">
+        {roles.length > 0 && (
+          <select aria-label="Optional agent role to start" value={startRole} onChange={(e) => setStartRole(e.target.value)} disabled={busy}>
+            <option value="">Note only (don&apos;t start a run)</option>
+            {roles.map((role) => (
+              <option key={role.id} value={role.id}>
+                Steer &amp; run {role.id}
+              </option>
+            ))}
+          </select>
+        )}
+        {needsRepoPicker && (
+          <select aria-label="Target repository" value={effectiveRepo} onChange={(e) => setRepo(e.target.value)} disabled={busy}>
+            {repos.map((candidate) => (
+              <option key={candidate} value={candidate}>
+                {candidate}
+              </option>
+            ))}
+          </select>
+        )}
+        <span className="spacer" />
+        <button type="submit" className="button small primary" disabled={busy || !text.trim()}>
+          {busy ? 'Saving…' : selectedRole ? `Steer & run ${selectedRole.id}` : 'Add note'}
+        </button>
+      </div>
+      {error && (
+        <p className="error-note" role="alert">
+          {error}
+        </p>
+      )}
+    </form>
+  );
+}
+
 /** One case organized into clean tabs: Overview (waiting decisions + messages + PRs), Actions & Undo, Runs & Pipeline, Timeline. */
 export function CaseView({ id }: { id: string }) {
-  const { version } = useRefresh();
+  const { version, bump } = useRefresh();
   const { user } = useSession();
+  const toast = useToast();
   const detail = useResource(`case:${id}:${version}`, () => api.case(id));
   const actions = useResource(`case-actions:${id}:${version}`, () => api.caseActions(id), 5000);
   const audit = useResource(`case-audit:${id}:${version}`, () => api.audit({ caseId: id, limit: 1000 }), 5000);
@@ -33,6 +243,9 @@ export function CaseView({ id }: { id: string }) {
   const casePipeline = useResource(`case-pipeline:${id}:${version}`, () => api.casePipeline(id), 3000);
   const pullRequests = useResource(`case-pull-requests:${id}:${version}`, () => api.casePullRequests(id), 10000);
   const [tab, setTab] = useState<CaseTab>('overview');
+  const [restartOpen, setRestartOpen] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleting, setDeleting] = useState(false);
 
   if (detail.error) return <ErrorNote error={detail.error} />;
   if (!detail.data) return <p className="muted">Loading…</p>;
@@ -46,6 +259,21 @@ export function CaseView({ id }: { id: string }) {
   const auditEntries = audit.data?.entries ?? [];
   const showPipeline = Boolean(casePipeline.data && (pipelineInfo.data?.enabled || casePipeline.data.triggers.length > 0));
   const overviewEmpty = queued.length === 0 && messageList.length === 0 && prList.length === 0;
+  const isAdmin = can(user, 'admin');
+
+  async function confirmDelete() {
+    setDeleting(true);
+    try {
+      await api.deleteCase(id);
+      setDeleteOpen(false);
+      bump();
+      toast.success(`Case ${caseReference(detail.data!.number)} deleted.`);
+      window.location.hash = '#/cases';
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : String(e));
+      setDeleting(false);
+    }
+  }
 
   return (
     <>
@@ -54,6 +282,19 @@ export function CaseView({ id }: { id: string }) {
       </p>
       <PageHeader
         title={detail.data.title}
+        actions={
+          isAdmin ? (
+            <div className="row" style={{ gap: 8 }}>
+              <button type="button" className="button small" onClick={() => setRestartOpen(true)}>
+                Restart case
+              </button>
+              <button type="button" className="button small danger" onClick={() => setDeleteOpen(true)}>
+                <TrashIcon size={14} />
+                Delete
+              </button>
+            </div>
+          ) : undefined
+        }
         subtitle={
           <span className="muted">
             <code>{caseReference(detail.data.number)}</code> · {detail.data.source ?? 'no source'} · opened <Time iso={detail.data.createdAt} />
@@ -122,14 +363,20 @@ export function CaseView({ id }: { id: string }) {
             </section>
           )}
 
-          {prList.length > 0 && (
+          {can(user, 'approver') && (
             <section className="section" style={{ marginTop: queued.length === 0 && messageList.length === 0 ? 0 : undefined }}>
+              <SteeringForm caseId={id} runner={runner.data} onSaved={bump} />
+            </section>
+          )}
+
+          {prList.length > 0 && (
+            <section className="section" style={{ marginTop: queued.length === 0 && messageList.length === 0 && !can(user, 'approver') ? 0 : undefined }}>
               <h2>Pull requests ({prList.length})</h2>
               <PullRequests pullRequests={prList} />
             </section>
           )}
 
-          {overviewEmpty && (
+          {overviewEmpty && !can(user, 'approver') && (
             <Empty title="Nothing waiting for review.">
               Inspect all {allActions.length} actions, start an agent run, or view the full audit timeline using the tabs above.
             </Empty>
@@ -213,6 +460,37 @@ export function CaseView({ id }: { id: string }) {
           {audit.error && <ErrorNote error={audit.error} />}
           {audit.data && <Timeline entries={auditEntries} actions={byId} />}
         </section>
+      )}
+
+      {isAdmin && restartOpen && (
+        <RestartCaseModal
+          open={restartOpen}
+          caseId={id}
+          caseTitle={detail.data.title}
+          lastRun={runList.at(-1)}
+          defaultTask={messageList[0]?.text ?? detail.data.title}
+          runner={runner.data}
+          onRestarted={(startedRole) => {
+            setRestartOpen(false);
+            bump();
+            toast.success(startedRole ? `Case restarted and ${startedRole} run started.` : 'Case restarted.');
+            if (startedRole) setTab('runs');
+          }}
+          onClose={() => setRestartOpen(false)}
+        />
+      )}
+
+      {isAdmin && (
+        <ConfirmDialog
+          open={deleteOpen}
+          title={`Delete ${caseReference(detail.data.number)}?`}
+          message="This removes the case and its messages, actions, and agent runs. Any active run is stopped first. The append-only audit log remains intact and records case.deleted."
+          confirmLabel="Delete case"
+          danger
+          busy={deleting}
+          onConfirm={() => void confirmDelete()}
+          onCancel={() => setDeleteOpen(false)}
+        />
       )}
     </>
   );

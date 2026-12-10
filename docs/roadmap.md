@@ -322,3 +322,87 @@ Work packages:
 11. ✅ **Structured configuration, per-tenant live reload & console overhaul** (2026-12-01, full audit and UX/architecture refactoring). [ADR 0034](decisions/0034-structured-configuration-and-live-reload.md): splits installation settings from per-tenant configuration (`loadInstallationConfig`), adds typed `/api/config/*` endpoints with dry-run connection checks (SMTP, IMAP, GitHub, n8n) and per-tenant live reload (`reloadTenant`) without restarting the server, hardens multi-tenant isolation (`allowHostAuth`, strict git subprocess allowlist, default-tenant restart guard, `var:*` isolation), and fixes transactional policy re-evaluation + approval code invalidation on `amendAction` and `resolveIncident` state guards. Replaces the flat Setup page with a structured **Settings Hub** (`Overview`, `Integrations`, `AI Runtimes`, `Pipeline`, `Action Catalog`, `System`), modularizes the console CSS with light/dark/system theme switching and reusable Modal/Drawer/Toast primitives (zero browser-native dialogs), unifies Agents & Roles into a tabbed directory and detail page, adds guided policy YAML helpers, search/filters on Cases/Incidents/Audit with newest-first cursor pagination, and tabbed Case details.
 
 Known limit: model cost of a pipeline's own agent runs (outside Trimtab's runner) is not counted against cost budgets yet; a pipeline can only report it in an action's reason.
+
+## Phase 7 – Engineering cockpit (work without leaving Trimtab)
+
+**Goal:** Turn Trimtab from a pure approval gate into a daily command center for developers and tech leads. Starting work, following agents live, reviewing real code diffs and CI results, steering an agent mid-course, and merging pull requests all happen inside Trimtab — without opening GitHub, an email client, or a terminal.
+
+**Done when:** An approver opens a case directly in Trimtab (or from a synced GitHub issue), reviews and steers the planner's specification before code is written, follows the implementer's run live, inspects the full pull request diff, CI check statuses, and reviewer verdict right inside Trimtab's Decision Workspace, and approves the merge with a single keyboard shortcut — completing an entire real task without visiting GitHub once.
+
+Work packages, in this order (each ends with green CI and updated docs):
+
+1. ✅ **Direct case creation & GitHub Issues ingress.**
+   - Console: `+ New case` modal/drawer on the **Cases** page (title, task description, target repository, optional starting role or pipeline trigger) so tasks no longer have to start with an inbound email.
+   - GitHub Issues watcher (optional per repository, with label filter such as `trimtab`): synced issues open or attach to a case via `externalRef` and `url`, issue comments flow into the case conversation, and `issue.comment` / `issue.close` become built-in action types.
+   - As built: `POST /api/cases` (and MCP `open_case`) accept an optional `description` stored in `messages` inside `insertCase`'s transaction and hashed into `case.opened` (`descriptionSha256`) without emitting an email `message.received` event; `+ New case` drawer on **Cases** lets approvers create a case, attach a task brief and optional external link, and optionally start an agent role immediately. `GithubApi` and `GithubConnector` add `issue.comment` and `issue.close` (with undo via comment deletion / issue reopen), `policies/default.yaml` rates both `T1` and grants them to pipeline roles, `IssueWatcher` syncs open issues (filtering out pull requests) and comments (`issue.comment` audit entry / `issue.commented` pipeline event) per tenant, and **Settings → Integrations → GitHub** exposes `TRIMTAB_GITHUB_ISSUES` and `TRIMTAB_GITHUB_ISSUE_LABELS` with live reload.
+2. ✅ **In-console PR inspection: diffs, CI checks & review actions.**
+   - Extend `GithubApi` and pull request routes to load changed files with unified diffs, commit history, and GitHub Check Runs / commit statuses (pass, fail, pending, with summaries and links).
+   - Rich PR panel on the **Case** page and embedded inside `ActionCard` for `pr.merge`, `pr.open`, and `git.push`: file tree with `+/-` counts, syntax-highlighted unified diff viewer, live CI check badges, and the reviewer agent's verdict side by side.
+   - Allow approvers to post PR review comments or request changes directly from Trimtab (audited and fed back into the case pipeline).
+   - As built: `GithubApi` adds `listPullFiles`, `listPullCommits`, `listCheckRuns`, `getCombinedStatus`, and `createReview`; `PullRequestService.inspect` merges live files, unified patches, commits, check runs, and commit statuses into `GET /api/pull-requests/:id/inspect`, and `submitReview` (`POST /api/pull-requests/:id/review`) posts reviews to GitHub (falling back to a verdict comment when GitHub refuses single-token self-reviews with 422) and records them in the case + audit log under the approver's identity. `PullRequestInspector` renders file tabs, unified diffs with line numbers, CI check pills, commits, and an inline review form on **Case** and compactly inside `ActionCard` for `pr.merge` and `pr.comment`.
+3. ✅ **Decision Workspace & keyboard-first Inbox.**
+   - Upgrade **Inbox** into a fast triage workspace: desktop split-pane layout (queue list on the left, full decision package on the right), filters by tier/type/agent/case, and keyboard navigation (`j`/`k` move, `a` approve, `r` reject, `e` edit, `o` open case).
+   - Enrich decision cards with case context (specification / acceptance criteria, diff + CI status for PRs, conversation context for mail) so a human can judge an action in under a minute without tab-switching.
+   - As built: `InboxView` becomes a split-pane Decision Workspace with search, tier tabs (`T3 Critical`, `T2 Review`), agent filter, embedded `CaseContextPanel` (conversation/brief + prior case actions), and global keyboard triage (`j`/`k`, `a`, `r`, `e`, `o`) with visual `<kbd>` hints.
+4. ✅ **Live agent run streaming & human steering.**
+   - Stream active agent runs from `runner/agent-process.ts` to the console via Server-Sent Events (SSE): current tool call, files read/edited, partial output, and live token/cost counters — replacing black-box waiting while a run is active.
+   - First-class **Steering** on a case: humans can post an instruction/note directly on the case to redirect the next agent run, and an explicit **Plan / Spec gate** (`plan.propose`) lets humans approve or adjust the implementation plan before the implementer starts coding.
+   - As built: `runAgentProcess` streams live `stdout`/`stderr` chunks via `onOutput` into a bounded ring buffer on `AgentRunService` exposed at `GET /api/runs/:id/output` and `GET /api/runs/:id/stream` (SSE over tenant-scoped `fetch`); `AgentRuns` streams live output in the console while a run is active. `POST /api/cases/:id/notes` records human steering notes (`case.note` audit entry, `case.noted` pipeline event) with an optional immediate agent run trigger, surfaced via the **Steer agents / add note** form on **Case**. `plan.propose` is added as a `T2` built-in action type granted to `planner` with a structured summary/plan/acceptance-criteria renderer in `ActionCard`, and `agents/roles/planner.md` is updated to propose plans with `plan_propose`.
+5. ✅ **Operational Cockpit overview.**
+   - A command-center home view showing what needs attention right now: running agents with live status, queued decisions grouped by urgency, active incidents/paused scopes, today's spend vs. budget, and operational metrics (cycle time per case, first-pass approval rate, cost per merged PR).
+   - As built: `readCockpitOverview` in `packages/db/src/cockpit-store.ts` powers `GET /api/cockpit`; `CockpitView` becomes the default home route (`#/`, with Inbox moved to `#/inbox`), showing KPI cards (waiting decisions & T3 blockers, active runs, 24h spend vs. daily budget, 30-day first-pass approval rate / cycle time / cost per merged PR), incident/paused-agent alerts, and two live operational columns for waiting decisions, active runs, recent cases, and recent runs.
+6. ✅ **In-app Policy Editor & Solo/Team Governance Flow.**
+   - Structured visual Policy Editor on the **Policy** page (agent capability matrix across all catalog + n8n action types, editable/reorderable rules table with shadowed-rule warnings, budgets/breakers/trust-ramp forms, bidirectional Raw YAML + live diff, and 1-click version rollback).
+   - Solo-admin direct activation (`POST /api/policy/activate`, audited under `human:<admin>`) when only one active admin exists (or opted in for dev/setup), while preserving strict four-eyes `policy.change` (`T3`) in multi-admin teams.
+   - Missing-capability health banners on both **Policy** and **Agents → Permissions & Access**.
+   - As built: [ADR 0035](decisions/0035-in-app-policy-editor-and-solo-admin-activation.md) adds the browser-safe `@trimtab/policy/codec` (`parsePolicyDraft`, `serializePolicy`, `applyPolicyDraft`, `validatePolicyDraft` preserving comments and untouched YAML sections), `GET /api/policy/catalog` (connector + n8n action types, target fields, managed roles, `activeAdminCount`, `directActivationAllowed`), `POST /api/policy/validate`, `POST /api/policy/activate` (`PermissionError` when multiple active admins exist unless `TRIMTAB_POLICY_DIRECT_ACTIVATE=on`), and `POST /api/policy/versions/:seq/rollback`. The Console upgrades **Policy** (`PolicyEditor`, `AgentCapabilityEditor`, live diff confirmation modal, and version-history `Restore this version`) and **Agents → Permissions & Access** (missing-capability warnings + inline capability editor and deep links into the Policy Editor).
+7. **Mandatory PR review gate, streamlined workflow & concise agent outputs.**
+   - **Review-before-human gate:** Track automated review status per pull request against its current `headSha` (`pending_review` → `approved` / `changes_requested`). While the `reviewer` agent is queued or running (or has not yet reviewed the latest commit), show a clear waiting state on the PR and gate human PR-approval and `pr.merge` actions so a human cannot accidentally approve or merge before the automated review finishes; hold human PR notifications until the review is complete.
+   - **Remove redundant workflow hops:** Replace free-text `"Approve"` comment parsing and the separate relay `release` LLM run for standard PR merges with a structured reviewer verdict (`approve` / `changes_requested`) that lets the pipeline deterministically queue `pr.merge` for human approval (or trigger `implementer` rework on `changes_requested`), reserving the `release` role for actual deployment steps (`deploy.*`).
+   - **Deduplicate Case Overview & tighten output verbosity:**
+     - Render each pull request only once on the Case **Overview** tab by unifying a queued `pr.merge` decision with its PR inspector instead of showing the full PR and reviewer comment twice (and a third summary inside `Agent's reason`).
+     - Add explicit brevity and structure guidelines to role instructions (`agents/roles/*.md`) and runner prompts (`promptFor`): short structured verdicts, blockers first, at most a few concise bullets, 1–2 sentence `Agent's reason` fields, and no repeating action/PR content inside run summaries.
+     - Collapse long run outputs and older/failed runs behind expandable previews on **Runs & Pipeline**, hide raw JSON undo notes in `ActionCard` behind readable formatting, display the PR description (`body`) in `PullRequestInspector`, and surface human approval/rejection steering comments directly in the Case **Overview** conversation.
+8. **Case traceability bar: first-class ClickUp & Git links.**
+   - **Persistent Case Links & Artifacts bar:** Add a compact, always-visible link strip in the Case Header (across all tabs) for every external artifact belonging to the case: external ticket / ClickUp link (auto-linked from external ingress or actions carrying a ticket URL, and attachable/editable on console-opened cases), GitHub repository, branch (`tree` and `compare` links), pull request(s) with state badge, and pushed/merged/reverted commits.
+   - **Automatic Git documentation:** Record every Git artifact produced during a case (branches, pushed commits, opened/merged PRs, review comment URLs, revert commits) as structured case references so nothing created in Git is ever hidden only in the **Timeline** or **Undoing** list.
+   - **Clickable links everywhere:** Turn commit SHAs in `PullRequestInspector` (`Commits` list, using the fetched commit URL), PR review/comment entries, branch and repository labels in **Runs & Pipeline**, and action rows in **Actions & Undo** into direct links.
+9. **Dogfooding milestone (Trimtab builds Trimtab).**
+   - Run 3–5 real small issues against Trimtab's own repository (or a staging branch) end to end exclusively through the cockpit, document every friction point where a human still had to leave Trimtab, and fix the top gaps.
+
+## Phase 8 – Sandboxed verification & evidence-gated policies
+
+**Goal:** Coding agents can safely run builds, linters, typechecks, and test suites inside isolated containers, and the policy engine can require verified evidence before allowing or auto-approving risky actions.
+
+**Done when:** An implementer agent executes inside a network-isolated container sandbox, runs the repository's verification suite (`npm run check`), fixes a failing test on its own, attaches structured check results (and optional UI screenshots) to the case, and a policy rule enforces that `pr.merge` is held or denied unless checks passed and touched paths stay within allowed globs.
+
+Work packages, in this order (each ends with green CI and updated docs):
+
+1. **Containerized agent sandbox.**
+   - Optional Docker-based isolation in the agent runner (configurable per role): mounts only the case's git worktree, blocks external network access except the Trimtab MCP gateway, strips host secrets, and enforces CPU/memory/timeout bounds.
+   - Enables safe command execution (`npm test`, `npm run check`, builds) inside `implementer` and `reviewer` roles (closing open design decision #2 in [architecture.md](architecture.md)).
+2. **Verification artifacts & visual preview evidence.**
+   - Store structured verification artifacts per run/case (test pass/fail summaries, lint/typecheck output, diff stats, optional UI screenshots or preview URLs) and display them directly in the Decision Workspace and on `pr.merge` cards.
+3. **Evidence- & path-aware policy rules.**
+   - Extend `packages/policy` so rules can match on touched file paths (e.g. `docs/**` vs. `packages/db/migrations/**`) and require verification facts (e.g. `checksPassed: true`, `reviewerApproved: true`).
+   - Enables progressive autonomy grounded in proof: low-risk verified changes can auto-merge while schema, auth, or policy changes stay `T3`.
+4. **Shared project context packs.**
+   - Versioned project guidelines (such as `AGENTS.md`, architecture conventions, coding rules) managed per tenant/repository and injected automatically into managed agent runs, with the context version recorded in the audit log.
+
+## Phase 9 – Self-improving governance & team flow
+
+**Goal:** Trimtab learns from human corrections over time, meets teams in their existing chat tools, and lowers the barrier to putting existing agent workflows under governance.
+
+**Done when:** Repeated human edits or rejections on an agent's proposals surface a concrete, reviewable diff to improve that role's instructions; approvers can decide T2 actions from Slack or Teams; and a team can onboard an existing agent in Shadow Mode to see what a policy would have caught before enforcing it.
+
+Work packages, in this order (each ends with green CI and updated docs):
+
+1. **Role improvement proposals from human corrections.**
+   - Analyze recurring patterns across `action.amended` and `action.rejected` entries per agent role and draft concrete proposed edits to `agents/roles/<id>.md` with linked examples as evidence. Applying a role update goes through human approval and is recorded in the audit log.
+2. **Interactive chat approvals (Slack & Microsoft Teams).**
+   - Deliver T2 approval cards (summary, diff/mail excerpt, Approve / Reject buttons) to Slack or Teams with verified user mapping (`channel: slack | teams`). T3 actions still link into the console for four-eyes review.
+3. **Shadow Mode & policy dry-run simulator.**
+   - Observe-only mode per tenant or rule set that evaluates and logs what Trimtab *would* have queued, denied, or tripped without blocking live traffic, producing an onboarding impact report.
+   - Replay simulator on the **Policy** page: test a draft YAML policy against the last *N* historical actions before proposing a `policy.change`.
+4. **Deterministic payload guardrails (secret & PII scanning).**
+   - Built-in deterministic scanners in the Action Gateway to detect leaked secrets (API keys, private keys, tokens) and configurable PII patterns in outbound actions (`mail.send`, `pr.open`, `pr.comment`, webhooks), denying or escalating them to `T3` before anything leaves the system.

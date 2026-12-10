@@ -21,6 +21,8 @@ export interface LaunchSpec {
   signal: AbortSignal;
   /** What the policy's cost budgets leave for this run (ADR 0016); null if they set no limit. */
   maxBudgetUsd: number | null;
+  /** Optional live stream callback invoked as the agent writes stdout/stderr. */
+  onOutput?: (stream: 'stdout' | 'stderr', chunk: string) => void;
 }
 
 /** How a run ended, as far as the agent process can tell. */

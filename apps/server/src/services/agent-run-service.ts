@@ -19,7 +19,9 @@ import {
   type Case,
   type FinishedRunStatus,
   type ModelPricing,
+  type RunOutputChunk,
   type RuntimeAccess,
+  type RuntimeModelCatalog,
 } from '@trimtab/core';
 import {
   assignAgent,
@@ -32,6 +34,7 @@ import {
   getRun,
   getSwitches,
   interruptRunningRuns,
+  listAgents,
   listAssignments,
   listActiveRuns,
   listRunsOfCase,
@@ -40,6 +43,7 @@ import {
 } from '@trimtab/db';
 import type { CostBudget, CostPeriod } from '@trimtab/policy';
 import type { AgentLauncher, LaunchResult } from '../runner/agent-launcher.ts';
+import { ModelCatalogCache, type RuntimeModelSource } from '../runner/model-catalog.ts';
 import type { RoleDefinition } from '../runner/roles.ts';
 import { RUN_TOKEN_PREFIX } from './agent-service.ts';
 import { hashToken, newToken } from './secrets.ts';
@@ -47,6 +51,8 @@ import { hashToken, newToken } from './secrets.ts';
 export interface RunnerOptions {
   /** Start agent processes, one per runtime the server has (ADR 0028); none turns agent runs off. */
   launchers: readonly AgentLauncher[];
+  /** Credentials and commands per runtime for live model discovery; optional in tests. */
+  modelSources?: Partial<Record<AgentRuntime, RuntimeModelSource>>;
   roles: ReadonlyMap<string, RoleDefinition>;
   /** Trimtab's working copies, for roles that write code; null if GitHub isn't configured. */
   workspace: GitWorkspace | null;
@@ -95,6 +101,16 @@ const STATUS_FOR_ABORT: Record<AbortReason, FinishedRunStatus> = {
 };
 
 const MAX_TASK_LENGTH = 20_000;
+const MAX_OUTPUT_CHUNKS = 400;
+const OUTPUT_RETENTION_MS = 5 * 60_000;
+
+interface RunOutputState {
+  chunks: RunOutputChunk[];
+  nextSeq: number;
+  listeners: Set<(chunk: RunOutputChunk) => void>;
+  doneListeners: Set<(status: FinishedRunStatus) => void>;
+  cleanupTimer?: ReturnType<typeof setTimeout>;
+}
 
 /** What an agent works with: an admin's assignment, or else what its role file says (ADR 0028). */
 export interface EffectiveAssignment {
@@ -105,6 +121,14 @@ export interface EffectiveAssignment {
   assigned: AgentAssignment | null;
 }
 
+export interface AssignAllCommand {
+  runtime: AgentRuntime;
+  model: string | null;
+  pricing: ModelPricing | null;
+  /** 'managed' updates every managed role Trimtab launches; 'all' updates all non-system agents. */
+  scope?: 'managed' | 'all';
+  by: Actor;
+}
 export interface AssignCommand {
   agentId: string;
   runtime: AgentRuntime;
@@ -123,7 +147,12 @@ function costOf(inputTokens: number | null, outputTokens: number | null, pricing
 
 const PERIOD_MINUTES: Record<Exclude<CostPeriod, 'run'>, number> = { hour: 60, day: 24 * 60 };
 
-function promptFor(caseOfRun: Case, run: AgentRun): string {
+/** Whether a workspace role edits files (as opposed to read-only inspection roles like planner/reviewer). */
+function roleWritesCode(role: RoleDefinition): boolean {
+  return role.tools.length === 0 || role.tools.includes('Edit') || role.tools.includes('Write');
+}
+
+function promptFor(caseOfRun: Case, run: AgentRun, role: RoleDefinition, baseBranch: string | null): string {
   const lines = [
     `Trimtab case ${caseReference(caseOfRun.number)} (case id ${caseOfRun.id}): "${caseOfRun.title}"`,
     '',
@@ -132,11 +161,19 @@ function promptFor(caseOfRun: Case, run: AgentRun): string {
     'Work only on this case: pass its case id to every Trimtab tool that asks for one.',
   ];
   if (run.workspace) {
-    lines.push(
-      `Your working directory is a git worktree of ${run.workspace.repo} on branch ${run.workspace.branch}. ` +
-        `Commit your changes there with git add and git commit, then propose git_push with repo ${run.workspace.repo}, ` +
-        `branch ${run.workspace.branch} and the full SHA from git rev-parse HEAD. Uncommitted changes are lost when the run ends.`,
-    );
+    const baseInfo = baseBranch ? ` (default branch: ${baseBranch})` : '';
+    if (roleWritesCode(role)) {
+      lines.push(
+        `Your working directory is a git worktree of ${run.workspace.repo} on branch ${run.workspace.branch}${baseInfo}. ` +
+          `Commit your changes there with git add and git commit, then propose git_push with repo ${run.workspace.repo}, ` +
+          `branch ${run.workspace.branch} and the full SHA from git rev-parse HEAD. Uncommitted changes are lost when the run ends.`,
+      );
+    } else {
+      lines.push(
+        `Your working directory is a read-only git worktree of ${run.workspace.repo}${baseInfo}. ` +
+          'Inspect the repository files there; do not modify files or push code.',
+      );
+    }
   }
   lines.push(
     'Nothing leaves this machine except through the Trimtab tools. When a tool says an action waits for approval, do not repeat it.',
@@ -155,9 +192,11 @@ export class AgentRunService {
   readonly #options: RunnerOptions;
   readonly #active = new Map<string, AbortController>();
   readonly #inFlight = new Set<Promise<void>>();
+  readonly #outputs = new Map<string, RunOutputState>();
   #stopping = false;
 
   readonly #costBudgets: () => Promise<readonly CostBudget[]>;
+  readonly #modelCatalog: ModelCatalogCache;
 
   readonly #tenantId: string;
   /** Registers the roles as agents once per service, so they can be assigned and run on a fresh installation. */
@@ -177,6 +216,12 @@ export class AgentRunService {
     this.#pool = pool;
     this.#options = options;
     this.#costBudgets = costBudgets;
+    this.#modelCatalog = new ModelCatalogCache(options.modelSources ?? {});
+  }
+
+  /** Live or fallback available models per runtime (cached with TTL; pass refresh=true to bypass cache). */
+  models(refresh = false): Promise<Record<AgentRuntime, RuntimeModelCatalog>> {
+    return this.#modelCatalog.all(refresh);
   }
 
   /**
@@ -292,6 +337,39 @@ export class AgentRunService {
     return { runtime: assigned.runtime, model: assigned.model, pricing: assigned.pricing, assigned };
   }
 
+  /**
+   * Assigns one runtime and model to all managed roles (or all non-system agents) in a single
+   * operation, auditing each agent's change individually as `agent.assigned`.
+   */
+  async assignAll(command: AssignAllCommand): Promise<{ updated: string[]; runtime: AgentRuntime; model: string | null; pricing: ModelPricing | null }> {
+    await this.#ensureRoleAgents();
+    const scope = command.scope ?? 'managed';
+    const roleIds = this.roles().map((role) => role.id);
+    let targetIds: string[];
+    if (scope === 'managed') {
+      targetIds = roleIds;
+    } else {
+      const agents = await listAgents(this.#pool);
+      targetIds = [...new Set([...roleIds, ...agents.map((a) => a.id)])].filter((id) => id !== 'trimtab');
+    }
+    const includesManaged = targetIds.some((id) => this.#options.roles.has(id));
+    if (includesManaged && !this.#launcherFor(command.runtime)) {
+      throw new ValidationError(this.#unavailable(command.runtime));
+    }
+    const model = command.model?.trim() || null;
+    if (model !== null && !isModelName(model)) throw new ValidationError(`"${model}" is not a model name`);
+    const { pricing } = command;
+    if (pricing && ![pricing.inputUsdPerMTok, pricing.outputUsdPerMTok].every((usd) => Number.isFinite(usd) && usd >= 0 && usd < 100_000_000)) {
+      throw new ValidationError('Prices are US dollars per million tokens, zero or more');
+    }
+    const updated: string[] = [];
+    for (const agentId of targetIds) {
+      await assignAgent(this.#pool, { agentId, runtime: command.runtime, model, pricing, by: command.by });
+      updated.push(agentId);
+    }
+    return { updated, runtime: command.runtime, model, pricing };
+  }
+
   #effective(role: RoleDefinition, assigned: AgentAssignment | null): EffectiveAssignment {
     if (assigned) return { runtime: assigned.runtime, model: assigned.model, pricing: assigned.pricing, assigned };
     return { runtime: role.runtime, model: role.model, pricing: null, assigned: null };
@@ -388,6 +466,59 @@ export class AgentRunService {
     return stopped;
   }
 
+  /** Buffered live output chunks for a run (verifies the run belongs to this tenant). */
+  async outputOf(runId: string): Promise<{ run: AgentRun; chunks: RunOutputChunk[] }> {
+    const run = await getRun(this.#pool, runId);
+    return { run, chunks: [...(this.#outputs.get(runId)?.chunks ?? [])] };
+  }
+
+  /** Subscribes to live output chunks and completion for an active run. */
+  subscribeOutput(
+    runId: string,
+    onChunk: (chunk: RunOutputChunk) => void,
+    onDone: (status: FinishedRunStatus) => void,
+  ): () => void {
+    const state = this.#outputState(runId);
+    state.listeners.add(onChunk);
+    state.doneListeners.add(onDone);
+    return () => {
+      state.listeners.delete(onChunk);
+      state.doneListeners.delete(onDone);
+    };
+  }
+
+  #outputState(runId: string): RunOutputState {
+    let state = this.#outputs.get(runId);
+    if (!state) {
+      state = { chunks: [], nextSeq: 1, listeners: new Set(), doneListeners: new Set() };
+      this.#outputs.set(runId, state);
+    }
+    if (state.cleanupTimer) {
+      clearTimeout(state.cleanupTimer);
+      state.cleanupTimer = undefined;
+    }
+    return state;
+  }
+
+  #pushOutput(runId: string, stream: RunOutputChunk['stream'], text: string): void {
+    if (!text) return;
+    const state = this.#outputState(runId);
+    const chunk: RunOutputChunk = { seq: state.nextSeq++, stream, text, at: new Date().toISOString() };
+    state.chunks.push(chunk);
+    if (state.chunks.length > MAX_OUTPUT_CHUNKS) state.chunks.splice(0, state.chunks.length - MAX_OUTPUT_CHUNKS);
+    for (const listener of state.listeners) listener(chunk);
+  }
+
+  #finishOutput(runId: string, status: FinishedRunStatus): void {
+    const state = this.#outputs.get(runId);
+    if (!state) return;
+    for (const listener of state.doneListeners) listener(status);
+    state.listeners.clear();
+    state.doneListeners.clear();
+    state.cleanupTimer = setTimeout(() => this.#outputs.delete(runId), OUTPUT_RETENTION_MS);
+    state.cleanupTimer.unref();
+  }
+
   /** At startup: runs whose process died with the previous server are interrupted; queued ones start. */
   async resume(): Promise<void> {
     this.#stopping = false;
@@ -407,11 +538,18 @@ export class AgentRunService {
     while (this.#inFlight.size > 0) await Promise.allSettled([...this.#inFlight]);
   }
 
-  #workspaceFor(role: RoleDefinition, caseOfRun: Case, requested: string | undefined): { repo: string; branch: string } {
-    if (!this.#options.workspace) throw new ValidationError(`Role ${role.id} writes code and needs GitHub configured (TRIMTAB_GITHUB_*)`);
+  #workspaceFor(role: RoleDefinition, caseOfRun: Case, requested: string | undefined): { repo: string; branch: string } | null {
+    const optional = !roleWritesCode(role) && !role.tools.includes('Bash');
+    if (!this.#options.workspace) {
+      if (optional) return null;
+      throw new ValidationError(`Role ${role.id} writes code and needs GitHub configured (TRIMTAB_GITHUB_*)`);
+    }
     const { repos } = this.#options;
     const repo = requested ?? (repos.length === 1 ? repos[0] : undefined);
-    if (!repo) throw new ValidationError(`Role ${role.id} writes code: name the repository, one of ${repos.join(', ')}`);
+    if (!repo) {
+      if (optional && repos.length === 0) return null;
+      throw new ValidationError(`Role ${role.id} needs a repository: name one of ${repos.join(', ')}`);
+    }
     if (!repos.includes(repo)) throw new ValidationError(`Trimtab may not work on repository ${repo}; configured: ${repos.join(', ')}`);
     // One branch per case, so a later run continues where the last one stopped.
     return { repo, branch: `agent/${caseReference(caseOfRun.number).toLowerCase()}` };
@@ -456,22 +594,24 @@ export class AgentRunService {
       // The price of the model it runs with, if the assignment still names that model.
       const assigned = await getAssignment(this.#pool, run.agentId);
       pricing = assigned?.runtime === runtime && assigned.model === run.model ? assigned.pricing : null;
-      await this.#prepare(run, workDir);
+      const baseBranch = await this.#prepare(run, workDir, role);
       // Stopped while it was being prepared (a kill switch, a person): the agent never starts.
       if (controller.signal.aborted) throw new Error('Stopped before the agent started');
       // Checked again at launch: the agent's other runs may have spent the budget while this one waited.
       const maxBudgetUsd = await this.#assertAllowance(run.agentId);
+      this.#pushOutput(run.id, 'status', `Starting ${run.agentId} on ${RUNTIME_NAMES[runtime]}${run.model ? ` (${run.model})` : ''}…\n`);
       launched = await launcher.launch({
         runId: run.id,
         role,
         model: run.model,
-        prompt: promptFor(await getCase(this.#pool, run.caseId), run),
+        prompt: promptFor(await getCase(this.#pool, run.caseId), run, role, baseBranch),
         mcpUrl: this.#options.mcpUrl,
         token,
         workDir,
         author: { name: `${run.agentId} (Trimtab agent)`, email: `${run.agentId}@agents.trimtab.invalid` },
         signal: controller.signal,
         maxBudgetUsd,
+        onOutput: (stream, chunk) => this.#pushOutput(run.id, stream, chunk),
       });
     } catch (error) {
       failure = error instanceof Error ? error.message : String(error);
@@ -481,6 +621,8 @@ export class AgentRunService {
 
     const aborted = controller.signal.aborted ? (controller.signal.reason as AbortReason) : null;
     const status: FinishedRunStatus = aborted ? STATUS_FOR_ABORT[aborted] : launched?.ok ? 'succeeded' : 'failed';
+    this.#pushOutput(run.id, 'status', `Run finished: ${status.replace('_', ' ')}\n`);
+    this.#finishOutput(run.id, status);
     // Cleaned up first, so a run recorded as ended has left nothing behind.
     await this.#cleanUp(run, workDir).catch(this.#options.onError);
     try {
@@ -500,13 +642,20 @@ export class AgentRunService {
     }
   }
 
-  async #prepare(run: AgentRun, workDir: string): Promise<void> {
+  async #prepare(run: AgentRun, workDir: string, role: RoleDefinition): Promise<string | null> {
     if (run.workspace && this.#options.workspace) {
+      const readOnly = !roleWritesCode(role);
+      this.#pushOutput(
+        run.id,
+        'status',
+        `Preparing ${readOnly ? 'read-only ' : ''}git workspace for ${run.workspace.repo} (${run.workspace.branch})…\n`,
+      );
       await mkdir(this.#options.runsDir, { recursive: true });
-      await this.#options.workspace.addWorktree(run.workspace.repo, workDir, run.workspace.branch);
-    } else {
-      await mkdir(workDir, { recursive: true });
+      await this.#options.workspace.addWorktree(run.workspace.repo, workDir, run.workspace.branch, { readOnly });
+      return this.#options.workspace.defaultBranchOf(run.workspace.repo).catch(() => null);
     }
+    await mkdir(workDir, { recursive: true });
+    return null;
   }
 
   async #cleanUp(run: AgentRun, workDir: string): Promise<void> {

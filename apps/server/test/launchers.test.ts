@@ -122,6 +122,10 @@ test('Codex runs sandboxed with Trimtab as its only MCP server, and reports toke
   const readOnly = codexArguments(spec());
   assert.equal(readOnly[readOnly.indexOf('--sandbox') + 1], 'read-only', 'every other role only reads');
 
+  const planner = role('planner', { workspace: true, tools: ['Read', 'Glob', 'Grep'] });
+  const readOnlyWorkspace = codexArguments(spec({ role: planner }));
+  assert.equal(readOnlyWorkspace[readOnlyWorkspace.indexOf('--sandbox') + 1], 'read-only', 'read-only workspace roles stay read-only in Codex');
+
   const failed = await new CodexLauncher(program('codex-fail')).launch(spec());
   assert.deepEqual([failed.ok, failed.error], [false, 'stream disconnected']);
 });

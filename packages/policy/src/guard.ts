@@ -1,6 +1,6 @@
 import { evaluate, ruleLabel } from './evaluate.ts';
 import { matchesActionType } from './patterns.ts';
-import { PolicyError, type Policy, type PolicyRule } from './types.ts';
+import { PolicyError, type PolicyLike, type PolicyRule } from './types.ts';
 
 /** The action type that changes the policy itself (phase 4, ADR 0019). */
 export const POLICY_CHANGE_TYPE = 'policy.change';
@@ -14,7 +14,7 @@ export const POLICY_CHANGE_UNDO_TYPE = 'policy.change.undo';
  * is activated. One that refuses policy changes outright passes: it raises the bar, and the CLI can
  * still activate a policy for recovery.
  */
-export function assertGuardsItsOwnChange(policy: Policy): void {
+export function assertGuardsItsOwnChange(policy: PolicyLike): void {
   for (const type of [POLICY_CHANGE_TYPE, POLICY_CHANGE_UNDO_TYPE]) {
     const rating = evaluate(policy, { type, reversible: false });
     if (rating.tier !== 'T3') throw new PolicyError(`${type} must stay T3, but this policy rates it ${rating.tier} (rule ${rating.rule})`);
@@ -39,7 +39,7 @@ export interface ShadowedRule {
  * the same agents and constrains the target no further. It errs on the side of silence: patterns
  * whose overlap it can't tell are not reported.
  */
-export function shadowedRules(policy: Policy): ShadowedRule[] {
+export function shadowedRules(policy: PolicyLike): ShadowedRule[] {
   const result: ShadowedRule[] = [];
   policy.rules.forEach((later, index) => {
     const by = policy.rules.slice(0, index).find((earlier) => covers(earlier, later));

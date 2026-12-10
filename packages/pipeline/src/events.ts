@@ -29,6 +29,10 @@ export const PIPELINE_EVENTS = {
   'pr.reviewed': { repo: 'string', author: 'string', verdict: 'string' },
   'pr.merged': { repo: 'string' },
   'pr.closed': { repo: 'string' },
+  /** Someone commented on a synced GitHub issue. */
+  'issue.commented': { repo: 'string', author: 'string', fromTrimtab: 'boolean', agent: 'string' },
+  /** A person added a steering note directly on the case. */
+  'case.noted': { author: 'string' },
 } as const satisfies Record<string, Record<string, AttributeType>>;
 
 export type PipelineEventName = keyof typeof PIPELINE_EVENTS;

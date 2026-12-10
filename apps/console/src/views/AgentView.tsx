@@ -1,15 +1,18 @@
-import type { AgentRuntime, RoleConfigView, TrackRecordWithRamp } from '@trimtab/core';
-import { AGENT_RUNTIMES, RUNTIME_NAMES } from '@trimtab/core/domain';
-import type { Capability, Policy } from '@trimtab/policy';
+import type { AgentRuntime, PolicyCatalogView, PolicyVersionWithSource, RoleConfigView, TrackRecordWithRamp } from '@trimtab/core';
+import { AGENT_RUNTIMES, RUNTIME_NAMES, TRIMTAB_AGENT_ID } from '@trimtab/core/domain';
+import type { AgentGrant, Capability, Policy } from '@trimtab/policy';
+import { applyPolicyDraft, parsePolicyDraft } from '@trimtab/policy/codec';
 import { useState, type FormEvent } from 'react';
 import { api, type EffectiveAssignment, type RunnerInfo } from '../api.ts';
+import { AgentCapabilityEditor } from '../components/AgentCapabilityEditor.tsx';
 import { AssignmentForm, WorksWith } from '../components/AgentAssignments.tsx';
 import { ModelField } from '../components/ModelField.tsx';
+import { PolicyDiff } from '../components/PolicyDiff.tsx';
 import { SecretNotice } from '../components/SecretNotice.tsx';
 import { AgentStatusBadge, StatusBadge } from '../components/badges.tsx';
 import { Empty, ErrorNote, PageHeader } from '../components/page.tsx';
 import { KeyIcon, TrashIcon } from '../components/ui/Icons.tsx';
-import { ConfirmDialog, PromptDialog } from '../components/ui/Modal.tsx';
+import { ConfirmDialog, Modal, PromptDialog } from '../components/ui/Modal.tsx';
 import { Disclosure, StatusPill, Switch, Tabs } from '../components/ui/Primitives.tsx';
 import { useToast } from '../components/ui/Toast.tsx';
 import { ActorName, Time } from '../components/values.tsx';
@@ -330,23 +333,204 @@ function RuntimeAssignmentSection({
   );
 }
 
+function InlineAgentCapabilityEditor({
+  agentId,
+  onCancel,
+  onApplied,
+}: {
+  agentId: string;
+  onCancel: () => void;
+  onApplied: () => void;
+}) {
+  const toast = useToast();
+  const activeRes = useResource(`agent-policy-source:${agentId}`, async () => {
+    const [newest] = await api.policyVersions();
+    return newest ? api.policyVersion(newest.seq) : null;
+  });
+  const catalogRes = useResource('policy-catalog', api.policyCatalog);
+  const [nextGrant, setNextGrant] = useState<AgentGrant | null>(null);
+  const [reason, setReason] = useState('');
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  const [modalReason, setModalReason] = useState('');
+  const [busy, setBusy] = useState<'propose' | 'activate' | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  if (activeRes.error) return <ErrorNote error={activeRes.error} />;
+  if (catalogRes.error) return <ErrorNote error={catalogRes.error} />;
+  if (!activeRes.data || !catalogRes.data) return <p className="muted small">Loading policy editor…</p>;
+
+  const base: PolicyVersionWithSource = activeRes.data;
+  const catalog: PolicyCatalogView = catalogRes.data;
+  const parsed = parsePolicyDraft(base.source);
+  if (parsed.agents === null) {
+    return (
+      <p className="hint">
+        The active policy is currently unrestricted (no <code>agents</code> section).{' '}
+        <a href={`#/policy?edit=capabilities&agent=${encodeURIComponent(agentId)}`}>Open in Policy Editor →</a> to switch to per-agent grants.
+      </p>
+    );
+  }
+
+  const currentGrant = nextGrant ?? parsed.agents[agentId] ?? { may: [] };
+  const updatedSource = applyPolicyDraft(base.source, {
+    ...parsed,
+    agents: { ...parsed.agents, [agentId]: currentGrant },
+  });
+  const hasChanges = updatedSource !== base.source;
+  const directAllowed = catalog.directActivationAllowed;
+
+  async function submitPropose(event: FormEvent) {
+    event.preventDefault();
+    if (!hasChanges || !reason.trim()) return;
+    setBusy('propose');
+    setError(null);
+    try {
+      const action = await api.proposePolicyChange(updatedSource, reason.trim());
+      toast.success('Policy change proposed for T3 approval.');
+      window.location.hash = `#/cases/${action.caseId}`;
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+      setBusy(null);
+    }
+  }
+
+  async function submitActivate(event: FormEvent) {
+    event.preventDefault();
+    if (!modalReason.trim()) return;
+    setBusy('activate');
+    setError(null);
+    try {
+      const activated = await api.activatePolicy(updatedSource, base.seq, modalReason.trim());
+      setConfirmOpen(false);
+      setBusy(null);
+      toast.success(`Updated capabilities for ${agentId} (policy version ${activated.seq}).`);
+      onApplied();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+      setBusy(null);
+    }
+  }
+
+  return (
+    <div className="stack" style={{ paddingTop: 10, borderTop: '1px solid var(--border)' }}>
+      <AgentCapabilityEditor
+        agentId={agentId}
+        grant={currentGrant}
+        actionTypes={catalog.actionTypes}
+        disabled={busy !== null}
+        onChange={setNextGrant}
+      />
+
+      {hasChanges && <PolicyDiff before={base.source} after={updatedSource} label={`Compared with version ${base.seq}`} />}
+
+      <form className="stack-sm" onSubmit={submitPropose}>
+        <label className="field">
+          <span>Reason for capability change</span>
+          <input
+            value={reason}
+            onChange={(e) => setReason(e.target.value)}
+            placeholder={`e.g. Grant ${agentId} capabilities needed for its role`}
+            maxLength={2000}
+            disabled={busy !== null}
+          />
+        </label>
+        {error && (
+          <p className="error-note" role="alert">
+            {error}
+          </p>
+        )}
+        <div className="decision-buttons">
+          {directAllowed && (
+            <button
+              type="button"
+              className="button primary"
+              disabled={busy !== null || !hasChanges}
+              onClick={() => {
+                setError(null);
+                setModalReason(reason.trim() || `Update capabilities for ${agentId}`);
+                setConfirmOpen(true);
+              }}
+            >
+              Activate directly (Admin)
+            </button>
+          )}
+          <button
+            type="submit"
+            className={directAllowed ? 'button' : 'button primary'}
+            disabled={busy !== null || !hasChanges || !reason.trim()}
+          >
+            {busy === 'propose' ? 'Proposing…' : 'Propose change (T3)'}
+          </button>
+          <button type="button" className="button" onClick={onCancel} disabled={busy !== null}>
+            Cancel
+          </button>
+        </div>
+      </form>
+
+      {confirmOpen && (
+        <Modal
+          open
+          wide
+          title={`Activate capabilities for ${agentId}?`}
+          subtitle={
+            catalog.directActivationForced
+              ? 'Direct activation is enabled for this environment.'
+              : 'Solo-admin mode: takes effect immediately and writes an audit entry under your account.'
+          }
+          onClose={busy === 'activate' ? () => undefined : () => setConfirmOpen(false)}
+          footer={
+            <>
+              <button type="button" className="button" onClick={() => setConfirmOpen(false)} disabled={busy === 'activate'}>
+                Cancel
+              </button>
+              <button type="submit" form="inline-activate-cap-form" className="button primary" disabled={busy === 'activate' || !modalReason.trim()}>
+                {busy === 'activate' ? 'Activating…' : 'Activate policy now'}
+              </button>
+            </>
+          }
+        >
+          <form id="inline-activate-cap-form" className="stack" onSubmit={submitActivate}>
+            <label className="field">
+              <span>Reason</span>
+              <input value={modalReason} onChange={(e) => setModalReason(e.target.value)} required maxLength={2000} disabled={busy === 'activate'} />
+            </label>
+            <PolicyDiff before={base.source} after={updatedSource} label="Changes to be activated" />
+            {error && (
+              <p className="error-note" role="alert">
+                {error}
+              </p>
+            )}
+          </form>
+        </Modal>
+      )}
+    </div>
+  );
+}
+
 function PermissionsAccessSection({
   agentId,
   hasToken,
   tokenCreatedAt,
   policy,
   isAdmin,
+  isManaged,
   onRotate,
+  onUpdated,
 }: {
   agentId: string;
   hasToken: boolean;
   tokenCreatedAt: string | null;
   policy: Policy | null;
   isAdmin: boolean;
+  isManaged: boolean;
   onRotate: () => void;
+  onUpdated: () => void;
 }) {
+  const [editingInline, setEditingInline] = useState(false);
   const grant = policy?.agents ? policy.agents[agentId] : undefined;
   const mcpUrl = `${window.location.origin}/mcp`;
+  const policyEditorHref = `#/policy?edit=capabilities&agent=${encodeURIComponent(agentId)}`;
+  const canEditInline = isAdmin && agentId !== TRIMTAB_AGENT_ID;
 
   return (
     <div className="stack">
@@ -356,9 +540,16 @@ function PermissionsAccessSection({
             <h3>Policy capabilities</h3>
             <p className="muted small">Action types this agent is allowed to propose under the active governance policy.</p>
           </div>
-          <a className="button small" href="#/policy">
-            Open Policy →
-          </a>
+          <div className="row" style={{ gap: 8 }}>
+            {canEditInline && (
+              <button type="button" className="button small" onClick={() => setEditingInline((prev) => !prev)}>
+                {editingInline ? 'Close inline editor' : 'Edit capabilities'}
+              </button>
+            )}
+            <a className="button small" href={isAdmin ? policyEditorHref : '#/policy'}>
+              {isAdmin ? 'Open Policy Editor →' : 'Open Policy →'}
+            </a>
+          </div>
         </div>
 
         {!policy ? (
@@ -369,7 +560,19 @@ function PermissionsAccessSection({
           </p>
         ) : !grant || grant.may.length === 0 ? (
           <div className="callout warn">
-            <strong>No capabilities granted.</strong> This agent is not listed in the active policy's <code>agents</code> section, so any action it proposes will be denied.
+            <div className="row-between" style={{ gap: 12 }}>
+              <div>
+                <strong>No capabilities granted.</strong>{' '}
+                {isManaged
+                  ? `Managed role ${agentId} has zero capabilities in the active policy, so every action it proposes will be denied.`
+                  : 'This agent is not listed in the active policy’s agents section, so any action it proposes will be denied.'}
+              </div>
+              {isAdmin && (
+                <a className="button small" href={policyEditorHref}>
+                  Edit capabilities →
+                </a>
+              )}
+            </div>
           </div>
         ) : (
           <div className="chips">
@@ -379,6 +582,17 @@ function PermissionsAccessSection({
               </code>
             ))}
           </div>
+        )}
+
+        {editingInline && canEditInline && (
+          <InlineAgentCapabilityEditor
+            agentId={agentId}
+            onCancel={() => setEditingInline(false)}
+            onApplied={() => {
+              setEditingInline(false);
+              onUpdated();
+            }}
+          />
         )}
       </div>
 
@@ -619,7 +833,9 @@ export function AgentView({ id }: { id: string }) {
           tokenCreatedAt={agent.tokenCreatedAt}
           policy={policyRes.data ?? null}
           isAdmin={isAdmin}
+          isManaged={isManaged}
           onRotate={() => setRotateOpen(true)}
+          onUpdated={bump}
         />
       )}
 

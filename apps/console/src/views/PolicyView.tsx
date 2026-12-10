@@ -1,14 +1,19 @@
-import { RISK_TIERS, type PolicyVersion } from '@trimtab/core/domain';
+import type { PolicyCatalogView, PolicyVersion } from '@trimtab/core';
+import { RISK_TIERS } from '@trimtab/core/domain';
 import type { Breaker, Capability, Policy, PolicyRule } from '@trimtab/policy';
-import { useState } from 'react';
+import { shadowedRules } from '@trimtab/policy/codec';
+import { useState, type FormEvent } from 'react';
 import { api } from '../api.ts';
 import { PolicyDiff } from '../components/PolicyDiff.tsx';
-import { ProposeChangeForm } from '../components/ProposeChangeForm.tsx';
+import { PolicyEditor, type PolicyEditorTab } from '../components/PolicyEditor.tsx';
 import { TierBadge } from '../components/badges.tsx';
 import { ErrorNote, PageHeader } from '../components/page.tsx';
 import { PlusIcon } from '../components/ui/Icons.tsx';
-import { Tabs } from '../components/ui/Primitives.tsx';
+import { Modal } from '../components/ui/Modal.tsx';
+import { StatusPill, Tabs } from '../components/ui/Primitives.tsx';
+import { useToast } from '../components/ui/Toast.tsx';
 import { ActorName, Time } from '../components/values.tsx';
+import { useRefresh } from '../lib/refresh.ts';
 import { useResource } from '../lib/resource.ts';
 import { can, useSession } from '../lib/session.ts';
 
@@ -16,47 +21,140 @@ const DECISION_LABELS = { allow: 'runs automatically', queue: 'waits for a human
 
 type PolicyTab = 'active' | 'history';
 
-/** The active policy as readable tables, plus guided T3 change proposals and full version history. */
-export function PolicyView() {
+/** The active policy as readable tables, full structured Policy Editor, and version history with 1-click rollback. */
+export function PolicyView({
+  initialEditTab,
+  initialAgentId,
+}: {
+  initialEditTab?: PolicyEditorTab;
+  initialAgentId?: string;
+} = {}) {
   const { user } = useSession();
   const isAdmin = can(user, 'admin');
-  const policy = useResource('policy', api.policy);
-  const versions = useResource('policy-versions', api.policyVersions);
+  const toast = useToast();
+  const { version, bump } = useRefresh();
+
+  const policy = useResource(`policy:${version}`, api.policy);
+  const versions = useResource(`policy-versions:${version}`, api.policyVersions);
+  const catalogRes = useResource(`policy-catalog:${version}`, api.policyCatalog);
+
   const [tab, setTab] = useState<PolicyTab>('active');
-  const [proposing, setProposing] = useState(false);
+  const [editing, setEditing] = useState(Boolean(initialEditTab || initialAgentId));
+  const [editTab, setEditTab] = useState<PolicyEditorTab>(initialEditTab ?? 'capabilities');
+  const [editAgentId, setEditAgentId] = useState<string | undefined>(initialAgentId);
 
   if (policy.error) return <ErrorNote error={policy.error} />;
   if (!policy.data) return <p className="muted">Loading…</p>;
+
   const { data } = policy;
+  const catalog = catalogRes.data ?? null;
+  const ungrantedRoles =
+    data.agents && catalog
+      ? catalog.managedRoleIds.filter((roleId) => !data.agents?.[roleId] || data.agents[roleId].may.length === 0)
+      : [];
+
+  function openEditor(nextTab: PolicyEditorTab, agentId?: string) {
+    setEditTab(nextTab);
+    setEditAgentId(agentId);
+    setEditing(true);
+    setTab('active');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  function closeEditor() {
+    setEditing(false);
+    if (window.location.hash.includes('?')) {
+      window.location.hash = '#/policy';
+    }
+  }
 
   return (
     <>
       <PageHeader
         title="Policy"
         subtitle={
-          <div className="row">
+          <div className="row" style={{ gap: 8 }}>
             <code>{data.version}</code>
+            {catalog && (
+              <StatusPill
+                tone={catalog.directActivationAllowed ? 'info' : 'connected'}
+                label={
+                  catalog.directActivationAllowed
+                    ? catalog.directActivationForced
+                      ? 'Direct activation enabled'
+                      : 'Solo-admin (direct activation)'
+                    : `Four-eyes (${catalog.activeAdminCount} admins)`
+                }
+              />
+            )}
             {data.description && <span className="muted">{data.description}</span>}
           </div>
         }
         actions={
-          isAdmin && !proposing && (
-            <button type="button" className="button primary" onClick={() => setProposing(true)}>
-              <PlusIcon size={14} /> Propose change
+          isAdmin &&
+          (editing ? (
+            <button type="button" className="button" onClick={closeEditor}>
+              Close editor
             </button>
-          )
+          ) : (
+            <button type="button" className="button primary" onClick={() => openEditor('capabilities')}>
+              <PlusIcon size={14} /> Edit policy
+            </button>
+          ))
         }
       />
 
-      {proposing && isAdmin && (
-        <section className="card card-pad stack" style={{ marginBottom: 22 }}>
-          <div>
-            <h2>Propose a policy change</h2>
-            <p className="muted small">
-              A policy change is a critical (T3) action: it waits in the inbox until another person approves it, then applies immediately.
-            </p>
+      {!editing && ungrantedRoles.length > 0 && (
+        <div className="callout warn" style={{ marginBottom: 18 }}>
+          <div className="row-between" style={{ gap: 12 }}>
+            <div>
+              <strong>Missing capabilities:</strong> Managed {ungrantedRoles.length === 1 ? 'role' : 'roles'}{' '}
+              {ungrantedRoles.map((roleId, index) => (
+                <span key={roleId}>
+                  {index > 0 && ', '}
+                  <a href={`#/agents/${encodeURIComponent(roleId)}`}>
+                    <code>{roleId}</code>
+                  </a>
+                </span>
+              ))}{' '}
+              {ungrantedRoles.length === 1 ? 'has' : 'have'} no capabilities in the active policy and will be denied all actions.
+            </div>
+            {isAdmin && (
+              <div className="row" style={{ gap: 6 }}>
+                {ungrantedRoles.map((roleId) => (
+                  <button
+                    key={roleId}
+                    type="button"
+                    className="button small"
+                    onClick={() => openEditor('capabilities', roleId)}
+                  >
+                    Edit {roleId} →
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
-          <ProposeChangeForm onCancel={() => setProposing(false)} propose={api.proposePolicyChange} />
+        </div>
+      )}
+
+      {editing && isAdmin && (
+        <section className="card card-pad stack" style={{ marginBottom: 22 }}>
+          <PolicyEditor
+            initialTab={editTab}
+            initialAgentId={editAgentId}
+            allowDirectActivate
+            onActivated={(activated) => {
+              toast.success(`Policy version ${activated.seq} (${activated.version}) activated.`);
+              closeEditor();
+              bump();
+            }}
+            onProposed={(action) => {
+              toast.success('Policy change proposed for T3 approval.');
+              closeEditor();
+              window.location.hash = `#/cases/${action.caseId}`;
+            }}
+            onCancel={closeEditor}
+          />
         </section>
       )}
 
@@ -84,62 +182,97 @@ export function PolicyView() {
             </ul>
           </section>
 
-          <section className="section">
-            <h2>Rules</h2>
-            <p className="muted small">
-              Checked top to bottom; the first rule that applies wins. A rule can apply to one agent or to some targets only. Anything no rule covers
-              falls back to the last row.
-            </p>
-            <div className="table-wrap">
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th>Action type</th>
-                    <th>For</th>
-                    <th>Tier</th>
-                    <th>Decision</th>
-                    <th>Reason</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {data.rules.map((rule, i) => (
-                    <tr key={i}>
-                      <td>
-                        <code>{rule.match}</code>
-                      </td>
-                      <td className={rule.agent || rule.target ? undefined : 'muted'}>{ruleScope(rule)}</td>
-                      <td>
-                        <TierBadge tier={rule.tier} />
-                      </td>
-                      <td className={rule.decision ? 'override' : 'muted'}>{rule.decision ?? data.tiers[rule.tier]}</td>
-                      <td>{rule.reason}</td>
-                    </tr>
-                  ))}
-                  <tr className="fallback-row">
-                    <td>
-                      <em>anything else</em>
-                    </td>
-                    <td className="muted">anyone</td>
-                    <td>
-                      <TierBadge tier={data.fallback.tier} />
-                    </td>
-                    <td className="muted">{data.tiers[data.fallback.tier]}</td>
-                    <td>{data.fallback.reason}</td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-          </section>
-
-          <AgentsSection policy={data} />
+          <RulesSection policy={data} />
+          <AgentsSection policy={data} isAdmin={isAdmin && !editing} onEditAgent={(agentId) => openEditor('capabilities', agentId)} />
           <BudgetsSection policy={data} />
           <BreakersSection policy={data} />
           <TrustRampSection policy={data} />
         </>
       ) : (
-        <HistorySection versions={versions.data} error={versions.error} />
+        <HistorySection
+          versions={versions.data}
+          error={versions.error}
+          isAdmin={isAdmin}
+          catalog={catalog}
+          onRestored={(result) => {
+            if (result.mode === 'activated') {
+              toast.success(`Restored policy (now active as version ${result.version.seq}).`);
+              bump();
+            } else {
+              toast.success('Rollback proposed as T3 policy change.');
+              window.location.hash = `#/cases/${result.action.caseId}`;
+            }
+          }}
+        />
       )}
     </>
+  );
+}
+
+function RulesSection({ policy }: { policy: Policy }) {
+  const shadowed = shadowedRules(policy);
+  const shadowedMap = new Map(shadowed.map((entry) => [entry.index, entry]));
+  return (
+    <section className="section">
+      <h2>Rules</h2>
+      <p className="muted small">
+        Checked top to bottom; the first rule that applies wins. A rule can apply to one agent or to some targets only. Anything no rule covers falls
+        back to the last row.
+      </p>
+      {shadowed.length > 0 && (
+        <div className="callout warn">
+          <strong>{shadowed.length} shadowed {shadowed.length === 1 ? 'rule' : 'rules'}:</strong> earlier rules match everything{' '}
+          {shadowed.length === 1 ? 'it covers' : 'they cover'}.
+        </div>
+      )}
+      <div className="table-wrap">
+        <table className="table">
+          <thead>
+            <tr>
+              <th>Action type</th>
+              <th>For</th>
+              <th>Tier</th>
+              <th>Decision</th>
+              <th>Reason</th>
+            </tr>
+          </thead>
+          <tbody>
+            {policy.rules.map((rule, i) => {
+              const shadow = shadowedMap.get(i);
+              return (
+                <tr key={i}>
+                  <td>
+                    <code>{rule.match}</code>
+                    {shadow && (
+                      <div style={{ marginTop: 4 }}>
+                        <span className="badge pill-warning">shadowed by {shadow.by}</span>
+                      </div>
+                    )}
+                  </td>
+                  <td className={rule.agent || rule.target ? undefined : 'muted'}>{ruleScope(rule)}</td>
+                  <td>
+                    <TierBadge tier={rule.tier} />
+                  </td>
+                  <td className={rule.decision ? 'override' : 'muted'}>{rule.decision ?? policy.tiers[rule.tier]}</td>
+                  <td>{rule.reason}</td>
+                </tr>
+              );
+            })}
+            <tr className="fallback-row">
+              <td>
+                <em>anything else</em>
+              </td>
+              <td className="muted">anyone</td>
+              <td>
+                <TierBadge tier={policy.fallback.tier} />
+              </td>
+              <td className="muted">{policy.tiers[policy.fallback.tier]}</td>
+              <td>{policy.fallback.reason}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
   );
 }
 
@@ -156,7 +289,15 @@ function capabilityLabel(capability: Capability): string {
 }
 
 /** Who may propose what. Without an agents section, every agent may propose everything. */
-function AgentsSection({ policy }: { policy: Policy }) {
+function AgentsSection({
+  policy,
+  isAdmin,
+  onEditAgent,
+}: {
+  policy: Policy;
+  isAdmin: boolean;
+  onEditAgent: (agentId: string) => void;
+}) {
   return (
     <section className="section">
       <h2>Capabilities</h2>
@@ -171,6 +312,7 @@ function AgentsSection({ policy }: { policy: Policy }) {
                 <tr>
                   <th>Agent</th>
                   <th>May propose</th>
+                  {isAdmin && <th />}
                 </tr>
               </thead>
               <tbody>
@@ -182,14 +324,27 @@ function AgentsSection({ policy }: { policy: Policy }) {
                       </a>
                     </td>
                     <td className="wide">
-                      <div className="chips">
-                        {grant.may.map((capability) => (
-                          <code key={capabilityLabel(capability)} className="chip">
-                            {capabilityLabel(capability)}
-                          </code>
-                        ))}
-                      </div>
+                      {grant.may.length === 0 ? (
+                        <span className="muted small">None</span>
+                      ) : (
+                        <div className="chips">
+                          {grant.may.map((capability) => (
+                            <code key={capabilityLabel(capability)} className="chip">
+                              {capabilityLabel(capability)}
+                            </code>
+                          ))}
+                        </div>
+                      )}
                     </td>
+                    {isAdmin && (
+                      <td className="nowrap">
+                        {agentId !== 'trimtab' && (
+                          <button type="button" className="button small ghost" onClick={() => onEditAgent(agentId)}>
+                            Edit
+                          </button>
+                        )}
+                      </td>
+                    )}
                   </tr>
                 ))}
               </tbody>
@@ -335,10 +490,130 @@ function TrustRampSection({ policy }: { policy: Policy }) {
   );
 }
 
-function HistorySection({ versions, error }: { versions: PolicyVersion[] | undefined; error: Error | undefined }) {
+function RestoreVersionModal({
+  targetSeq,
+  activeSeq,
+  directAllowed,
+  onRestored,
+  onClose,
+}: {
+  targetSeq: number;
+  activeSeq: number;
+  directAllowed: boolean;
+  onRestored: (result: Awaited<ReturnType<typeof api.rollbackPolicyVersion>>) => void;
+  onClose: () => void;
+}) {
+  const sources = useResource(`policy-rollback-${activeSeq}-${targetSeq}`, () =>
+    Promise.all([api.policyVersion(activeSeq), api.policyVersion(targetSeq)]),
+  );
+  const [reason, setReason] = useState(`Rollback to version ${targetSeq}`);
+  const [busy, setBusy] = useState<'direct' | 'propose' | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const pair = sources.data;
+  const sameContent = pair ? pair[0].source === pair[1].source : false;
+
+  async function submitRollback(mode: 'direct' | 'propose') {
+    setBusy(mode);
+    setError(null);
+    try {
+      const result = await api.rollbackPolicyVersion(targetSeq, { reason: reason.trim() || undefined, mode });
+      onRestored(result);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+      setBusy(null);
+    }
+  }
+
+  function handleFormSubmit(event: FormEvent) {
+    event.preventDefault();
+    void submitRollback(directAllowed ? 'direct' : 'propose');
+  }
+
+  return (
+    <Modal
+      open
+      wide
+      title={`Restore policy version ${targetSeq}?`}
+      subtitle={
+        directAllowed
+          ? 'Solo-admin / direct mode: restores this historical YAML as a new active policy version immediately.'
+          : 'Four-eyes mode: creates a T3 policy.change action for another person to approve.'
+      }
+      onClose={busy !== null ? () => undefined : onClose}
+      footer={
+        <>
+          <button type="button" className="button" onClick={onClose} disabled={busy !== null}>
+            Cancel
+          </button>
+          {directAllowed && (
+            <button
+              type="button"
+              className="button"
+              disabled={busy !== null || !pair || sameContent || !reason.trim()}
+              onClick={() => void submitRollback('propose')}
+            >
+              {busy === 'propose' ? 'Proposing…' : 'Propose rollback (T3)'}
+            </button>
+          )}
+          <button
+            type="submit"
+            form="restore-policy-form"
+            className="button primary"
+            disabled={busy !== null || !pair || sameContent || !reason.trim()}
+          >
+            {busy !== null ? 'Working…' : directAllowed ? 'Restore directly' : 'Propose rollback (T3)'}
+          </button>
+        </>
+      }
+    >
+      <form id="restore-policy-form" className="stack" onSubmit={handleFormSubmit}>
+        {sources.error && <ErrorNote error={sources.error} />}
+        {!pair && !sources.error && <p className="muted">Loading version diff…</p>}
+        {pair && sameContent && (
+          <p className="hint">Version {targetSeq} is identical to the currently active version {activeSeq}; there is nothing to restore.</p>
+        )}
+        {pair && !sameContent && (
+          <>
+            <label className="field">
+              <span>Reason</span>
+              <input value={reason} onChange={(e) => setReason(e.target.value)} required maxLength={2000} disabled={busy !== null} />
+            </label>
+            <PolicyDiff
+              before={pair[0].source}
+              after={pair[1].source}
+              label={`Restoring version ${targetSeq} (${pair[1].version}) over active version ${activeSeq}`}
+            />
+          </>
+        )}
+        {error && (
+          <p className="error-note" role="alert">
+            {error}
+          </p>
+        )}
+      </form>
+    </Modal>
+  );
+}
+
+function HistorySection({
+  versions,
+  error,
+  isAdmin,
+  catalog,
+  onRestored,
+}: {
+  versions: PolicyVersion[] | undefined;
+  error: Error | undefined;
+  isAdmin: boolean;
+  catalog: PolicyCatalogView | null;
+  onRestored: (result: Awaited<ReturnType<typeof api.rollbackPolicyVersion>>) => void;
+}) {
   const [shown, setShown] = useState<number | null>(null);
+  const [restoreSeq, setRestoreSeq] = useState<number | null>(null);
   if (error) return <ErrorNote error={error} />;
   if (!versions) return <p className="muted">Loading history…</p>;
+  const activeVersion = versions[0];
   const previousOf = (seq: number): PolicyVersion | undefined => versions[versions.findIndex((version) => version.seq === seq) + 1];
 
   return (
@@ -362,16 +637,23 @@ function HistorySection({ versions, error }: { versions: PolicyVersion[] | undef
                 <td className="nowrap">
                   {version.seq} <code className="policy-version">{version.version}</code>
                   {i === 0 && <span className="badge active-badge">active</span>}
-                  {previousOf(version.seq) && (
-                    <div className="version-changes">
-                      <button
-                        type="button"
-                        className="button small"
-                        aria-expanded={shown === version.seq}
-                        onClick={() => setShown(shown === version.seq ? null : version.seq)}
-                      >
-                        {shown === version.seq ? 'Hide changes' : 'Show changes'}
-                      </button>
+                  {(previousOf(version.seq) || (isAdmin && i > 0)) && (
+                    <div className="version-changes row" style={{ gap: 6 }}>
+                      {previousOf(version.seq) && (
+                        <button
+                          type="button"
+                          className="button small"
+                          aria-expanded={shown === version.seq}
+                          onClick={() => setShown(shown === version.seq ? null : version.seq)}
+                        >
+                          {shown === version.seq ? 'Hide changes' : 'Show changes'}
+                        </button>
+                      )}
+                      {isAdmin && i > 0 && (
+                        <button type="button" className="button small" onClick={() => setRestoreSeq(version.seq)}>
+                          Restore this version
+                        </button>
+                      )}
                     </div>
                   )}
                 </td>
@@ -386,6 +668,18 @@ function HistorySection({ versions, error }: { versions: PolicyVersion[] | undef
         </table>
       </div>
       {shown !== null && previousOf(shown) && <VersionChanges seq={shown} previous={previousOf(shown)?.seq ?? shown} />}
+      {restoreSeq !== null && activeVersion && (
+        <RestoreVersionModal
+          targetSeq={restoreSeq}
+          activeSeq={activeVersion.seq}
+          directAllowed={Boolean(catalog?.directActivationAllowed)}
+          onRestored={(result) => {
+            setRestoreSeq(null);
+            onRestored(result);
+          }}
+          onClose={() => setRestoreSeq(null)}
+        />
+      )}
     </section>
   );
 }

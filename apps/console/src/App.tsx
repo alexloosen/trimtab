@@ -14,6 +14,7 @@ import { AgentView } from './views/AgentView.tsx';
 import { AuditView } from './views/AuditView.tsx';
 import { CasesView } from './views/CasesView.tsx';
 import { CaseView } from './views/CaseView.tsx';
+import { CockpitView } from './views/CockpitView.tsx';
 import { InboxView } from './views/InboxView.tsx';
 import { IncidentsView } from './views/IncidentsView.tsx';
 import { IncidentView } from './views/IncidentView.tsx';
@@ -26,6 +27,8 @@ import { UsersView } from './views/UsersView.tsx';
 
 function Page({ route, user }: { route: Route; user: User }) {
   switch (route.name) {
+    case 'cockpit':
+      return <CockpitView />;
     case 'inbox':
       return <InboxView />;
     case 'cases':
@@ -49,7 +52,7 @@ function Page({ route, user }: { route: Route; user: User }) {
     case 'audit':
       return <AuditView />;
     case 'policy':
-      return <PolicyView />;
+      return <PolicyView initialEditTab={route.edit} initialAgentId={route.agentId} />;
     case 'reports':
       return <ReportsView />;
     case 'settings':

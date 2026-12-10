@@ -164,7 +164,8 @@ export function Shell({ route, version, queuedCount, incidentCount, children }: 
           <nav className="nav" aria-label="Primary">
             <div className="nav-group">
               <span className="nav-group-label">Operations</span>
-              <NavLink href="#/" label="Inbox" icon={<InboxIcon />} active={route.name === 'inbox'} count={queuedCount} onNavigate={closeMenu} />
+              <NavLink href="#/" label="Cockpit" icon={<MonitorIcon />} active={route.name === 'cockpit'} onNavigate={closeMenu} />
+              <NavLink href="#/inbox" label="Inbox" icon={<InboxIcon />} active={route.name === 'inbox'} count={queuedCount} onNavigate={closeMenu} />
               <NavLink href="#/cases" label="Cases" icon={<CasesIcon />} active={route.name === 'cases' || route.name === 'case'} onNavigate={closeMenu} />
               <NavLink
                 href="#/incidents"

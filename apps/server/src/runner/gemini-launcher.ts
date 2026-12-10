@@ -152,6 +152,7 @@ export class GeminiLauncher implements AgentLauncher {
         // The prompt comes on stdin; --prompt only adds that it should begin (see geminiArguments).
         input: promptWithRole(spec),
         signal: spec.signal,
+        onOutput: spec.onOutput,
       });
       if (!outcome.started) return failedLaunch(outcome.error);
       const parsed = parseGeminiOutput(outcome.stdout);

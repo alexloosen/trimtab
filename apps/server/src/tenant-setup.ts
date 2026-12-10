@@ -1,6 +1,6 @@
 import { GithubApi, GitWorkspace, type ConnectorCatalog, type N8nConnector, type N8nSettings } from '@trimtab/connectors';
 import type { Pipeline } from '@trimtab/pipeline';
-import { loadPipeline, pipelineFrom, type Config } from './config.ts';
+import { apiKeyOf, loadPipeline, pipelineFrom, runtimeCommandOf, type Config } from './config.ts';
 import { connectorsFrom } from './connectors.ts';
 import type { ImapSettings } from './mail/imap-watcher.ts';
 import { SmtpMailer, type Mailer } from './mail/mailer.ts';
@@ -21,7 +21,13 @@ export interface TenantSetup {
   runner: Omit<RunnerOptions, 'onError'>;
   pipeline: Pipeline | null;
   mail?: { imap: ImapSettings; pollMs: number; opensCases: boolean };
-  github?: { api: GithubApi; pollMs: number };
+  github?: {
+    api: GithubApi;
+    pollMs: number;
+    repos?: readonly string[];
+    syncIssues?: boolean;
+    issueLabels?: readonly string[];
+  };
   /** Sends callbacks to the workflows that wait for their actions (ADR 0024); null without n8n. */
   callbacks: N8nConnector | null;
   /** What is on and off besides the connectors, for the console's setup page. */
@@ -88,8 +94,10 @@ function areasOf(
     area(
       'GitHub',
       github !== null,
-      github ? `${github.repos.join(', ')}; pull requests checked every ${github.pollSeconds} s` : 'No token: pushes and pull requests are simulated',
-      ['TRIMTAB_GITHUB_TOKEN', 'TRIMTAB_GITHUB_REPOS', 'TRIMTAB_WORKSPACE_DIR'],
+      github
+        ? `${github.repos.join(', ')}; pull requests${github.syncIssues ? ` and issues${github.issueLabels.length > 0 ? ` (${github.issueLabels.join(', ')})` : ''}` : ''} checked every ${github.pollSeconds} s`
+        : 'No token: pushes and pull requests are simulated',
+      ['TRIMTAB_GITHUB_TOKEN', 'TRIMTAB_GITHUB_REPOS', 'TRIMTAB_GITHUB_ISSUES', 'TRIMTAB_GITHUB_ISSUE_LABELS', 'TRIMTAB_WORKSPACE_DIR'],
     ),
     area(
       'n8n',
@@ -153,11 +161,21 @@ export async function setUpTenant(
     pipeline,
     pipelineFrom: documents.pipeline ? 'the console' : (config.pipelineFile ?? ''),
   });
+  const modelSources = Object.fromEntries(
+    AGENT_RUNTIMES.map((runtime) => [
+      runtime,
+      {
+        ...runtimeCommandOf(runtime, env),
+        apiKey: runner?.runtimes[runtime]?.apiKey ?? apiKeyOf(runtime, env),
+      },
+    ]),
+  );
   return {
     catalog: connectors.catalog,
     mailer,
     runner: {
       launchers,
+      modelSources,
       roles,
       workspace: config.github ? new GitWorkspace(config.github) : null,
       repos: config.github?.repos ?? [],
@@ -169,7 +187,13 @@ export async function setUpTenant(
     pipeline,
     mail: config.imap ? { imap: config.imap, pollMs: config.mailPollSeconds * 1000, opensCases: config.mailOpensCases } : undefined,
     github: config.github
-      ? { api: new GithubApi({ token: config.github.token, baseUrl: config.github.apiUrl }), pollMs: config.github.pollSeconds * 1000 }
+      ? {
+          api: new GithubApi({ token: config.github.token, baseUrl: config.github.apiUrl }),
+          pollMs: config.github.pollSeconds * 1000,
+          repos: config.github.repos,
+          syncIssues: config.github.syncIssues,
+          issueLabels: config.github.issueLabels,
+        }
       : undefined,
     callbacks: connectors.n8n,
     areas,

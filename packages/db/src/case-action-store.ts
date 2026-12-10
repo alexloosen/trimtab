@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   assertTransition,
   caseReference,
@@ -50,6 +50,13 @@ export interface OpenCaseInput {
   source?: string | null;
   externalRef?: string | null;
   url?: string | null;
+  /** Optional initial task brief or issue body stored as the case's opening message. */
+  description?: string | null;
+  /** Display name or external login for the opening brief author. */
+  authorName?: string | null;
+  /** Deterministic message ID for idempotent ingress (e.g. a GitHub issue). */
+  briefMessageId?: string | null;
+  briefSentAt?: Date | null;
   openedBy: Actor;
 }
 
@@ -66,12 +73,39 @@ export async function insertCase(client: PoolClient, input: OpenCaseInput): Prom
     [randomUUID(), input.title, input.source ?? null, input.externalRef ?? null, input.url ?? null],
   );
   const created = toCase(inserted.rows[0]!);
+  const description = input.description?.trim() ?? '';
+  const descriptionSha256 = description ? createHash('sha256').update(description, 'utf8').digest('hex') : null;
+  if (description) {
+    await client.query(
+      `INSERT INTO messages (id, case_id, direction, message_id, in_reply_to, "references", from_address, from_name,
+                             to_addresses, subject, text_body, sent_at)
+       VALUES ($1, $2, 'in', $3, NULL, '{}', $4, $5, '{}', $6, $7, $8)
+       ON CONFLICT (message_id) DO NOTHING`,
+      [
+        randomUUID(),
+        created.id,
+        input.briefMessageId ?? `case:${created.id}:brief`,
+        input.authorName ?? input.openedBy.id,
+        input.authorName ?? null,
+        created.title,
+        description,
+        input.briefSentAt ?? new Date(created.createdAt),
+      ],
+    );
+  }
   await appendAudit(client, {
     actor: input.openedBy,
     eventType: 'case.opened',
     subject: { type: 'case', id: created.id },
     caseId: created.id,
-    payload: { title: created.title, source: created.source, number: created.number, externalRef: created.externalRef, url: created.url },
+    payload: {
+      title: created.title,
+      source: created.source,
+      number: created.number,
+      externalRef: created.externalRef,
+      url: created.url,
+      ...(descriptionSha256 ? { descriptionSha256 } : {}),
+    },
   });
   return created;
 }
@@ -103,6 +137,143 @@ export async function getCase(pool: Pool | PoolClient, id: string): Promise<Case
   const row = result.rows[0];
   if (!row) throw new NotFoundError('Case', id);
   return toCase(row);
+}
+
+export interface RestartCaseResult {
+  case: Case;
+  rejectedQueuedCount: number;
+  skippedTriggersCount: number;
+}
+
+/**
+ * Resets a case's operational workflow state for a clean restart: clears any case pipeline pause,
+ * skips pending pipeline triggers, optionally rejects queued actions (invalidating emailed codes),
+ * and records `case.restarted` in the audit log.
+ */
+export async function restartCase(
+  pool: Pool,
+  id: string,
+  by: Actor,
+  options: { clearQueued?: boolean } = {},
+): Promise<RestartCaseResult> {
+  const clearQueued = options.clearQueued !== false;
+  return withTransaction(pool, async (client) => {
+    const found = await getCase(client, id);
+
+    await client.query(
+      'UPDATE cases SET pipeline_paused_at = NULL, pipeline_paused_by_type = NULL, pipeline_paused_by_id = NULL WHERE id = $1',
+      [id],
+    );
+
+    const skipped = await client.query<{ id: string }>(
+      `UPDATE pipeline_triggers
+          SET status = 'skipped', reason = 'Case restarted by admin', updated_at = now()
+        WHERE case_id = $1 AND status = 'pending'
+        RETURNING id`,
+      [id],
+    );
+
+    let rejectedQueuedCount = 0;
+    if (clearQueued) {
+      const queued = await client.query<ActionRow>(
+        `UPDATE actions
+            SET status = 'rejected',
+                decided_by_type = $2,
+                decided_by_id = $3,
+                decided_at = now(),
+                decision_comment = 'Case restarted by admin',
+                updated_at = now()
+          WHERE case_id = $1 AND status = 'queued'
+          RETURNING *`,
+        [id, by.type, by.id],
+      );
+      if (queued.rows.length > 0) {
+        const ids = queued.rows.map((row) => row.id);
+        await client.query('DELETE FROM approval_requests WHERE action_id = ANY($1::uuid[])', [ids]);
+        for (const row of queued.rows) {
+          await appendAudit(client, {
+            actor: by,
+            eventType: 'action.rejected',
+            subject: { type: 'action', id: row.id },
+            caseId: id,
+            policyVersion: row.policy_version,
+            payload: { type: row.type, agentId: row.agent_id, comment: 'Case restarted by admin', channel: 'console' },
+          });
+        }
+        rejectedQueuedCount = queued.rows.length;
+      }
+    }
+
+    await appendAudit(client, {
+      actor: by,
+      eventType: 'case.restarted',
+      subject: { type: 'case', id },
+      caseId: id,
+      payload: {
+        number: found.number,
+        title: found.title,
+        rejectedQueuedCount,
+        skippedTriggersCount: skipped.rows.length,
+      },
+    });
+
+    return { case: found, rejectedQueuedCount, skippedTriggersCount: skipped.rows.length };
+  });
+}
+
+export interface DeleteCaseResult {
+  id: string;
+  number: number;
+  title: string;
+  deletedActions: number;
+  deletedRuns: number;
+  deletedMessages: number;
+}
+
+/**
+ * Deletes a case and its operational rows (actions, runs, messages, pull requests, triggers, outbox)
+ * while preserving the append-only audit log and recording a `case.deleted` entry in the same transaction.
+ * Refuses cases that activated a policy version.
+ */
+export async function deleteCase(pool: Pool, id: string, by: Actor): Promise<DeleteCaseResult> {
+  return withTransaction(pool, async (client) => {
+    const found = await getCase(client, id);
+    const policyLink = await client.query(
+      `SELECT 1 FROM policy_versions pv JOIN actions a ON a.id = pv.action_id WHERE a.case_id = $1 LIMIT 1`,
+      [id],
+    );
+    if (policyLink.rowCount) {
+      throw new ConflictError('This case activated a policy version and cannot be deleted');
+    }
+
+    await client.query('DELETE FROM outbox WHERE case_id = $1', [id]);
+    await client.query('DELETE FROM approval_requests WHERE action_id IN (SELECT id FROM actions WHERE case_id = $1)', [id]);
+    await client.query('DELETE FROM pull_request_events WHERE pull_request_id IN (SELECT id FROM pull_requests WHERE case_id = $1)', [id]);
+    await client.query('DELETE FROM pull_requests WHERE case_id = $1', [id]);
+    await client.query('DELETE FROM pipeline_triggers WHERE case_id = $1', [id]);
+    const deletedActions = (await client.query('DELETE FROM actions WHERE case_id = $1', [id])).rowCount ?? 0;
+    const deletedRuns = (await client.query('DELETE FROM agent_runs WHERE case_id = $1', [id])).rowCount ?? 0;
+    const deletedMessages = (await client.query('DELETE FROM messages WHERE case_id = $1', [id])).rowCount ?? 0;
+    await client.query('DELETE FROM cases WHERE id = $1', [id]);
+
+    await appendAudit(client, {
+      actor: by,
+      eventType: 'case.deleted',
+      subject: { type: 'case', id },
+      caseId: id,
+      payload: {
+        number: found.number,
+        title: found.title,
+        source: found.source,
+        externalRef: found.externalRef,
+        deletedActions,
+        deletedRuns,
+        deletedMessages,
+      },
+    });
+
+    return { id, number: found.number, title: found.title, deletedActions, deletedRuns, deletedMessages };
+  });
 }
 
 interface CaseSummaryRow extends CaseRow {

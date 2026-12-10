@@ -1,7 +1,16 @@
 import { basename } from 'node:path';
-import { ConflictError, ValidationError, type Actor, type PolicyVersion, type PolicyVersionWithSource } from '@trimtab/core';
-import { activatePolicy, activePolicyVersion, getPolicyVersion, listPolicyVersions, type Pool } from '@trimtab/db';
-import { assertGuardsItsOwnChange, parsePolicy, PolicyError, type Policy } from '@trimtab/policy';
+import {
+  ConflictError,
+  PermissionError,
+  ValidationError,
+  type Actor,
+  type PolicyValidationResult,
+  type PolicyValidationWarning,
+  type PolicyVersion,
+  type PolicyVersionWithSource,
+} from '@trimtab/core';
+import { activatePolicy, activePolicyVersion, countActiveAdmins, getPolicyVersion, listPolicyVersions, type Pool } from '@trimtab/db';
+import { assertGuardsItsOwnChange, parsePolicy, PolicyError, shadowedRules, type Policy } from '@trimtab/policy';
 
 /** How a policy file compares with the active policy when the server or the CLI starts. */
 export type PolicyFileStatus =
@@ -12,15 +21,93 @@ export type PolicyFileStatus =
   /** The file differs from the active policy, which stays active (ADR 0018). */
   | { kind: 'differs'; version: PolicyVersion; fileVersion: string };
 
+export interface PolicyGovernanceStatus {
+  activeAdminCount: number;
+  directActivationAllowed: boolean;
+  directActivationForced: boolean;
+}
+
 /**
  * The policy's versions (ADR 0018): which one is active, the history, and activating a new one.
  * Rating actions reads the active version through a PolicySource.
  */
 export class PolicyService {
   readonly #pool: Pool;
+  readonly #directActivate: boolean;
 
-  constructor(pool: Pool) {
+  constructor(pool: Pool, options: { directActivate?: boolean } = {}) {
     this.#pool = pool;
+    this.#directActivate = options.directActivate === true;
+  }
+
+  /** Whether solo-admin mode or explicit config allows direct policy activation without four-eyes T3 approval. */
+  async governanceStatus(): Promise<PolicyGovernanceStatus> {
+    const activeAdminCount = await countActiveAdmins(this.#pool);
+    const directActivationForced = this.#directActivate;
+    return {
+      activeAdminCount,
+      directActivationForced,
+      directActivationAllowed: directActivationForced || activeAdminCount <= 1,
+    };
+  }
+
+  /** Validates a candidate YAML policy without mutating state, flagging shadowed rules and ungranted managed roles. */
+  validate(source: string, managedRoleIds: readonly string[]): PolicyValidationResult {
+    try {
+      const policy = checkedPolicy(source);
+      const warnings: PolicyValidationWarning[] = [];
+      if (policy.agents !== null) {
+        for (const roleId of managedRoleIds) {
+          const grant = policy.agents[roleId];
+          if (!grant || grant.may.length === 0) {
+            warnings.push({
+              kind: 'ungranted_role',
+              agentId: roleId,
+              message: `Managed role "${roleId}" has no capabilities in this policy and will be denied all actions.`,
+            });
+          }
+        }
+      }
+      return {
+        valid: true,
+        error: null,
+        version: policy.version,
+        shadowedRules: shadowedRules(policy),
+        warnings,
+      };
+    } catch (error) {
+      if (error instanceof ValidationError) {
+        return {
+          valid: false,
+          error: error.message,
+          version: null,
+          shadowedRules: [],
+          warnings: [],
+        };
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Direct admin activation for solo-admin tenants or environments with TRIMTAB_POLICY_DIRECT_ACTIVATE=on.
+   * Refuses with PermissionError when multiple active admins require four-eyes T3 approval.
+   */
+  async activateDirect(input: { source: string; reason: string; by: Actor; replaces: number | null }): Promise<PolicyVersionWithSource> {
+    const { activeAdminCount, directActivationAllowed } = await this.governanceStatus();
+    if (!directActivationAllowed) {
+      throw new PermissionError(
+        `Direct policy activation is disabled with ${activeAdminCount} active admins (four-eyes required). Propose a T3 policy change via POST /api/policy/changes instead.`,
+      );
+    }
+    const reason = input.reason.trim();
+    if (!reason) throw new ValidationError('Say why the policy changes');
+    const proposed = checkedPolicy(input.source);
+    const current = await this.active();
+    if (current && current.seq === input.replaces && proposed.version === current.version) {
+      throw new ValidationError('The submitted policy is already the active one; it changes nothing');
+    }
+    return this.activate({ source: input.source, reason, by: input.by, replaces: input.replaces });
   }
 
   /** Every version ever activated, the active one first. */

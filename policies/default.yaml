@@ -59,10 +59,19 @@ rules:
   - match: pr.comment
     tier: T1
     reason: Internal and reversible.
+  - match: issue.comment
+    tier: T1
+    reason: Reversible; the comment can be deleted.
+  - match: issue.close
+    tier: T1
+    reason: Reversible; the issue can be reopened.
 
   - match: mail.send
     tier: T2
     reason: Reaches the customer and cannot be taken back.
+  - match: plan.propose
+    tier: T2
+    reason: Implementation plans wait for a human to review or steer before coding starts.
   - match: pr.merge
     tier: T2
     reason: Changes the main branch; reverting needs a new commit.
@@ -99,16 +108,19 @@ agents:
       - mail.send        # reporting back to the customer at the end of a case
       - ticket.create
       - ticket.close
+      - issue.comment
+      - issue.close
       - crm.contact.update
   clarifier:
-    may: [mail.read, mail.draft, mail.send, ticket.comment]
+    may: [mail.read, mail.draft, mail.send, ticket.comment, issue.comment]
   planner:
-    may: [ticket.create, ticket.comment]
+    may: [ticket.create, ticket.comment, issue.comment, plan.propose]
   implementer:
     may:
       - git.push: { branch: "agent/*" }
       - pr.open: { head: "agent/*" }
       - pr.comment
+      - issue.comment
   reviewer:
     may: [pr.comment]
   release:

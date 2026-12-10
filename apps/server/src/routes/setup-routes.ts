@@ -102,6 +102,8 @@ const GITHUB_CONFIG_BODY = {
     pollSeconds: { type: ['integer', 'null'], minimum: 1, maximum: 86400 },
     apiUrl: { type: 'string', maxLength: 500 },
     gitUrl: { type: 'string', maxLength: 500 },
+    syncIssues: { type: 'boolean' },
+    issueLabels: { type: 'array', maxItems: 50, items: { type: 'string', maxLength: 100 } },
   },
 } as const;
 

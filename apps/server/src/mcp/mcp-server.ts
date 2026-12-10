@@ -80,6 +80,7 @@ const STATUS_TOOLS: Tool[] = [
           description: 'What the case stands for elsewhere, e.g. "clickup:86c1abcd". If a case has it already, that case is returned instead of a new one.',
         },
         url: { type: 'string', pattern: '^https?://', maxLength: 2000, description: 'Where people find it, e.g. the ticket page.' },
+        description: { type: 'string', maxLength: 20000, description: 'Optional initial task brief stored as the first message on the case.' },
       },
     },
   },
@@ -138,6 +139,8 @@ function summarize(action: Action): JsonObject {
     status: action.status,
     riskTier: action.riskTier,
     riskReason: action.riskReason,
+    target: action.target,
+    payload: action.payload,
     decidedBy: action.decision ? `${action.decision.by.type}:${action.decision.by.id}` : null,
     decisionComment: action.decision?.comment ?? null,
     // A person's amendment: what the agent proposed and what is now carried out instead.
@@ -152,6 +155,35 @@ function summarize(action: Action): JsonObject {
     result: action.execution?.result ?? null,
     error: action.execution?.error ?? null,
   };
+}
+
+/** Human- and agent-readable summary block for one action in `case_actions`. */
+function formatActionLine(a: Action): string {
+  const parts = [`- ${a.type} by ${a.agentId}: ${a.status}${a.riskTier ? ` (${a.riskTier})` : ''} [${a.id}]`];
+  if (a.decision?.comment) {
+    parts.push(`  Decision comment (${a.decision.by.id}): ${a.decision.comment}`);
+  }
+  if (a.type === 'plan.propose') {
+    if (typeof a.payload.summary === 'string') parts.push(`  Summary: ${a.payload.summary}`);
+    if (typeof a.payload.plan === 'string') parts.push(`  Plan:\n${a.payload.plan}`);
+    if (Array.isArray(a.payload.acceptanceCriteria) && a.payload.acceptanceCriteria.length > 0) {
+      parts.push(
+        `  Acceptance criteria:\n${a.payload.acceptanceCriteria.map((item, i) => `  ${i + 1}. ${String(item)}`).join('\n')}`,
+      );
+    }
+  } else if (a.type === 'ticket.create' || a.type === 'pr.open') {
+    if (typeof a.payload.title === 'string') parts.push(`  Title: ${a.payload.title}`);
+    if (typeof a.payload.body === 'string' && a.payload.body.trim()) parts.push(`  Body: ${a.payload.body}`);
+  } else if (a.type === 'ticket.comment' || a.type === 'issue.comment' || a.type === 'pr.comment') {
+    if (typeof a.payload.body === 'string' && a.payload.body.trim()) parts.push(`  Body: ${a.payload.body}`);
+  }
+  if (typeof a.execution?.result?.summary === 'string') {
+    parts.push(`  Result: ${a.execution.result.summary}`);
+  }
+  if (a.execution?.error) {
+    parts.push(`  Error: ${a.execution.error}`);
+  }
+  return parts.join('\n');
 }
 
 /** " A person (approver) changed it before deciding: …" when the action was amended. */
@@ -271,6 +303,7 @@ export function createMcpServer(services: Services, policy: Policy, agent: Agent
             source: optionalString(args, 'source'),
             externalRef: optionalString(args, 'externalRef'),
             url: optionalUrl(args, 'url'),
+            description: optionalString(args, 'description', 20000),
             openedBy: { type: 'agent', id: agent.id },
           });
           const text = created ? `Case ${opened.id} opened: ${opened.title}` : `Case ${opened.id} already stands for this: ${opened.title}`;
@@ -309,7 +342,7 @@ export function createMcpServer(services: Services, policy: Policy, agent: Agent
         }
         case 'case_actions': {
           const actions = await services.cases.actionsOf(scopedCase(args));
-          const lines = actions.map((a) => `- ${a.type} by ${a.agentId}: ${a.status}${a.riskTier ? ` (${a.riskTier})` : ''} [${a.id}]`);
+          const lines = actions.map(formatActionLine);
           return {
             content: [{ type: 'text', text: lines.length > 0 ? lines.join('\n') : 'No actions yet.' }],
             structuredContent: { actions: actions.map(summarize) },

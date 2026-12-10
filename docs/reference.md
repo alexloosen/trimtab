@@ -256,19 +256,25 @@ All routes are under `/api`. Agents authenticate with `Authorization: Bearer <to
 | `GET` | `/auth/tenants` | anyone | The tenants this browser is logged in to |
 | `POST` | `/auth/password` | logged in | Change one's own password (`currentPassword`, `newPassword`) |
 | `POST` | `/auth/contact` | logged in | Set one's own `email` (or `null`) and `notifyByEmail` |
+| `GET` | `/cockpit` | auditor | Operational overview: waiting decisions, active & recent runs, 24h spend vs. budget, paused agents, and 30-day delivery metrics |
 | `GET` | `/cases` · `/cases/:id` · `/cases/:id/actions` | auditor | Cases, with action counts, and their actions |
 | `GET` | `/cases/:id/messages` · `/cases/:id/pull-requests` | auditor | A case's conversation; its pull requests with comments, reviews and merge |
+| `POST` | `/cases/:id/notes` | approver | Record a human steering note on the case (`text`, optional `startRole` and `repo` to start a run immediately) |
+| `POST` | `/cases/:id/restart` | admin | Cancel active runs, unpause the case pipeline, optionally reject queued actions and start a fresh run (`agentId`, `task`, `repo`, `clearQueued`) |
+| `DELETE` | `/cases/:id` | admin | Delete a case and its operational rows while preserving the append-only audit log (`case.deleted`); refuses cases that activated a policy version |
+| `GET` · `POST` | `/pull-requests/:id/inspect` · `/review` | auditor · approver | Inspect a tracked pull request's live GitHub diff, commits, and CI checks; post a review (`verdict`: `comment` / `approve` / `changes_requested`, `body`) directly from Trimtab |
 | `GET` · `POST` | `/cases/:id/runs` | auditor · approver | A case's agent runs; start one (`agentId`, `task`, optional `repo`) |
-| `GET` | `/runs/:id` · `/runner` | auditor | One run; whether runs are on, the runtimes the server has, each role with what it works with, and every agent's runtime and model (`worksWith`) |
+| `GET` | `/runs/:id` · `/runs/:id/output` · `/runs/:id/stream` · `/runner` · `/runner/models` | auditor | One run, its buffered live output or SSE stream, runner runtime/role status, and live discovered models per provider (`?refresh=true` bypasses cache) |
 | `GET` | `/setup` | auditor | Each connector with what it reaches and its action types, and each area of the configuration with its state ([ADR 0029](decisions/0029-setup-page-and-models-to-choose-from.md)) |
 | `POST` | `/connectors/:id/check` | admin | Test a connector's connection without carrying anything out |
 | `GET` · `PUT` | `/settings` (`changes`: `[{ key, value }]`, `null` to remove) | admin | Configuration set in the console, without secrets' values; changes are checked and apply on restart ([ADR 0031](decisions/0031-configuration-in-the-console.md)) |
 | `POST` | `/server/restart` | admin | Restart the server to apply changes; 202, then the server goes down for a few seconds; 409 if it was not started by `npm start` or a service ([ADR 0033](decisions/0033-one-process-that-restarts-itself.md)) |
+| `PUT` | `/agents/assignment` (`runtime`, `model`, `pricing`, optional `scope`: `managed` \| `all`) | admin | Assign one baseline runtime and model to all managed roles or all non-system agents at once |
 | `PUT` | `/agents/:id/assignment` (`runtime`, `model`, `pricing`) | admin | Which runtime and model the agent works with |
 | `POST` | `/runs/:id/cancel` | approver | Stop a queued or running run |
 | `GET` | `/pipeline` · `/cases/:id/pipeline` | auditor | The pipeline; a case's stage, pause state and fired rules |
 | `POST` | `/cases/:id/pipeline/pause` · `/resume` | approver | Stop or restart the pipeline for one case |
-| `POST` | `/cases` | agent or approver | Open a case (`title`, optional `source`, `externalRef`, `url`). With an `externalRef` (e.g. `clickup:<task id>`) that a case has already, that case comes back with `200` instead: one ticket, one case ([ADR 0026](decisions/0026-cases-for-things-in-other-systems.md)) |
+| `POST` | `/cases` | agent or approver | Open a case (`title`, optional `source`, `externalRef`, `url`, `description`). If `description` is set, it is stored as the case's opening brief message. With an `externalRef` (e.g. `clickup:<task id>` or `owner/repo#42`) that a case has already, that case comes back with `200` instead: one ticket, one case ([ADR 0026](decisions/0026-cases-for-things-in-other-systems.md)) |
 | `POST` | `/actions` | agent | Propose an action as the agent of the token (`caseId`, `type`, `target`, `payload`, `reason`, optional `compensation`, and `callbackUrl` for an n8n workflow waiting for the outcome); the policy decides at once |
 | `GET` | `/actions?status=&caseId=` · `/actions/:id` | auditor | Actions, oldest first |
 | `POST` | `/actions/:id/approve` · `/actions/:id/reject` | approver | Decide a queued action (optional `comment`) |

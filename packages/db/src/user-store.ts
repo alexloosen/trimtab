@@ -322,3 +322,9 @@ export async function findUserByEmail(pool: Pool, email: string): Promise<User |
   const row = result.rows[0];
   return row ? toUser(row) : null;
 }
+
+/** Active admin count for solo-admin vs. multi-admin four-eyes governance checks. */
+export async function countActiveAdmins(pool: Pool): Promise<number> {
+  const result = await pool.query<{ count: string }>("SELECT count(*) AS count FROM users WHERE role = 'admin' AND status = 'active'");
+  return Number(result.rows[0]?.count ?? 0);
+}

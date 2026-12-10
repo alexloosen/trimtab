@@ -232,3 +232,33 @@ test('non-default tenant launchers never inherit host LLM credentials when allow
   );
   assert.equal(gemini.access, null);
 });
+
+test('GitHub issue sync and label filters save and live-reload through /api/config/github', async () => {
+  const updatedRes = await asAdmin({
+    method: 'PUT',
+    url: '/api/config/github',
+    payload: {
+      enabled: true,
+      token: 'ghp_test_token',
+      repos: ['acme/web-app'],
+      syncIssues: true,
+      issueLabels: ['trimtab', 'bug'],
+    },
+  });
+  assert.equal(updatedRes.statusCode, 200, updatedRes.body);
+  const updated = updatedRes.json<TenantConfigOverview>();
+  assert.equal(updated.github.enabled, true);
+  assert.equal(updated.github.syncIssues, true);
+  assert.deepEqual(updated.github.issueLabels, ['trimtab', 'bug']);
+  assert.equal(updated.system.pendingRestart, false);
+
+  const disabledIssuesRes = await asAdmin({
+    method: 'PUT',
+    url: '/api/config/github',
+    payload: { syncIssues: false, issueLabels: [] },
+  });
+  assert.equal(disabledIssuesRes.statusCode, 200, disabledIssuesRes.body);
+  const disabledIssues = disabledIssuesRes.json<TenantConfigOverview>();
+  assert.equal(disabledIssues.github.syncIssues, false);
+  assert.deepEqual(disabledIssues.github.issueLabels, []);
+});

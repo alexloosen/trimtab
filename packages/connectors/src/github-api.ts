@@ -6,15 +6,63 @@ export interface GithubPull {
   number: number;
   html_url: string;
   state: 'open' | 'closed';
+  title?: string;
+  body?: string | null;
   merged: boolean;
   merged_at: string | null;
   closed_at: string | null;
   merged_by: { login: string } | null;
   draft?: boolean;
+  mergeable?: boolean | null;
+  additions?: number;
+  deletions?: number;
+  changed_files?: number;
   /** How many commits it has; only in the answer for a single pull request. */
   commits?: number;
   head: { ref: string; sha: string };
   base: { ref: string };
+}
+
+export interface GithubPullFile {
+  filename: string;
+  status: string;
+  additions: number;
+  deletions: number;
+  changes: number;
+  patch?: string;
+  previous_filename?: string;
+}
+
+export interface GithubPullCommit {
+  sha: string;
+  html_url?: string;
+  commit: {
+    message: string;
+    author?: { name?: string; date?: string } | null;
+  };
+  author?: { login?: string } | null;
+}
+
+export interface GithubCheckRun {
+  id: number;
+  name: string;
+  status: string;
+  conclusion: string | null;
+  html_url: string | null;
+  output?: { title?: string | null; summary?: string | null } | null;
+}
+
+export interface GithubCommitStatus {
+  id: number;
+  context: string;
+  state: string;
+  description: string | null;
+  target_url: string | null;
+}
+
+export interface GithubCombinedStatus {
+  state: string;
+  statuses: GithubCommitStatus[];
 }
 
 export interface GithubComment {
@@ -38,6 +86,21 @@ export interface GithubReview {
   body: string | null;
   user: { login: string } | null;
   submitted_at: string | null;
+}
+
+export interface GithubIssue {
+  id: number;
+  number: number;
+  html_url: string;
+  state: 'open' | 'closed';
+  title: string;
+  body: string | null;
+  user: { login: string } | null;
+  labels: { name?: string }[];
+  created_at: string;
+  updated_at: string;
+  /** Present when GitHub's issues endpoint returns a pull request; excluded when syncing issues. */
+  pull_request?: unknown;
 }
 
 export class GithubApiError extends Error {
@@ -154,6 +217,47 @@ export class GithubApi {
 
   listReviews(repo: string, number: number): Promise<GithubReview[]> {
     return this.#pages(`/repos/${repo}/pulls/${number}/reviews`);
+  }
+
+  listPullFiles(repo: string, number: number): Promise<GithubPullFile[]> {
+    return this.#pages(`/repos/${repo}/pulls/${number}/files`);
+  }
+
+  listPullCommits(repo: string, number: number): Promise<GithubPullCommit[]> {
+    return this.#pages(`/repos/${repo}/pulls/${number}/commits`);
+  }
+
+  async listCheckRuns(repo: string, ref: string): Promise<GithubCheckRun[]> {
+    const result = await this.#request<{ check_runs?: GithubCheckRun[] }>('GET', `/repos/${repo}/commits/${encodeURIComponent(ref)}/check-runs?per_page=100`);
+    return result.check_runs ?? [];
+  }
+
+  getCombinedStatus(repo: string, ref: string): Promise<GithubCombinedStatus> {
+    return this.#request('GET', `/repos/${repo}/commits/${encodeURIComponent(ref)}/status`);
+  }
+
+  createReview(repo: string, number: number, review: { event: 'COMMENT' | 'APPROVE' | 'REQUEST_CHANGES'; body: string }): Promise<GithubReview> {
+    return this.#request('POST', `/repos/${repo}/pulls/${number}/reviews`, review);
+  }
+
+  /** Open issues in the repository (excluding pull requests), optionally filtered by labels. */
+  async listOpenIssues(repo: string, labels: readonly string[] = []): Promise<GithubIssue[]> {
+    const params = new URLSearchParams({ state: 'open' });
+    if (labels.length > 0) params.set('labels', labels.join(','));
+    const items = await this.#pages<GithubIssue>(`/repos/${repo}/issues`, params.toString());
+    return items.filter((item) => item.pull_request === undefined);
+  }
+
+  getIssue(repo: string, number: number): Promise<GithubIssue> {
+    return this.#request('GET', `/repos/${repo}/issues/${number}`);
+  }
+
+  closeIssue(repo: string, number: number): Promise<GithubIssue> {
+    return this.#request('PATCH', `/repos/${repo}/issues/${number}`, { state: 'closed' });
+  }
+
+  reopenIssue(repo: string, number: number): Promise<GithubIssue> {
+    return this.#request('PATCH', `/repos/${repo}/issues/${number}`, { state: 'open' });
   }
 
   async #pages<T>(path: string, query = ''): Promise<T[]> {
