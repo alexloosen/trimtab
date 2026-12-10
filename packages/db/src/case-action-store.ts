@@ -14,6 +14,7 @@ import {
   type CaseStatus,
   type CaseSummary,
   type DecisionChannel,
+  type GuardrailFinding,
   type JsonObject,
   type RiskTier,
 } from '@trimtab/core';
@@ -384,6 +385,10 @@ export interface ActionEvaluation {
   /** What made the decision stricter than the rule's: a missing capability, an exceeded budget, a halt, a breaker, or a guardrail. */
   limitedBy: 'capability' | 'budget' | 'halt' | 'breaker' | 'guardrail' | null;
   policyVersion: string;
+  /** Redacted secret/PII guardrail findings recorded on action.evaluated (never contains raw secrets). */
+  guardrailFindings?: GuardrailFinding[];
+  /** Redacted copy of target/payload used when a secret guardrail denies an action so raw secrets never persist. */
+  redactedInput?: { target: JsonObject; payload: JsonObject };
 }
 
 /**
@@ -495,7 +500,7 @@ export async function proposeAction(
       wouldHaveTripped: string | null;
     } | null = null;
 
-    if (shadow && !halted && repeated.evaluation.decision !== 'allow') {
+    if (shadow && !halted && repeated.evaluation.decision !== 'allow' && repeated.evaluation.limitedBy !== 'guardrail') {
       shadowInfo = {
         wouldHaveDecided: repeated.evaluation.decision,
         wouldHaveTier: repeated.evaluation.tier,
@@ -519,6 +524,8 @@ export async function proposeAction(
     const status = STATUS_FOR_DECISION[evaluation.decision];
     assertTransition('proposed', status);
     const decidedByEngine = evaluation.decision !== 'queue';
+    const storedTarget = evaluation.redactedInput?.target ?? input.target;
+    const storedPayload = evaluation.redactedInput?.payload ?? input.payload;
     const inserted = await client.query<ActionRow>(
       `INSERT INTO actions
          (id, case_id, agent_id, type, target, payload, reason, compensation,
@@ -531,8 +538,8 @@ export async function proposeAction(
         input.caseId,
         input.agentId,
         input.type,
-        JSON.stringify(input.target),
-        JSON.stringify(input.payload),
+        JSON.stringify(storedTarget),
+        JSON.stringify(storedPayload),
         input.reason,
         input.compensation == null ? null : JSON.stringify(input.compensation),
         evaluation.tier,
@@ -575,6 +582,16 @@ export async function proposeAction(
         reason: evaluation.reason,
         rule: evaluation.rule,
         limitedBy: evaluation.limitedBy,
+        ...(evaluation.guardrailFindings && evaluation.guardrailFindings.length > 0
+          ? {
+              guardrailFindings: evaluation.guardrailFindings.map((finding) => ({
+                kind: finding.kind,
+                rule: finding.rule,
+                fieldPath: finding.fieldPath,
+                redacted: finding.redacted,
+              })),
+            }
+          : {}),
         ...(shadowInfo
           ? {
               shadowed: true,

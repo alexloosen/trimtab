@@ -1,4 +1,12 @@
-import { RISK_TIERS, type RiskTier } from '@trimtab/core/domain';
+import {
+  GUARDRAIL_ACTIONS,
+  GUARDRAIL_KINDS,
+  RISK_TIERS,
+  type CustomGuardrailPattern,
+  type GuardrailAction,
+  type GuardrailKind,
+  type RiskTier,
+} from '@trimtab/core/domain';
 import { parse } from 'yaml';
 import { TYPE_PATTERN } from './patterns.ts';
 import {
@@ -7,6 +15,7 @@ import {
   BUDGET_PERIODS,
   COST_PERIODS,
   DECISIONS,
+  DEFAULT_POLICY_GUARDRAILS,
   PolicyError,
   type AgentGrant,
   type Breaker,
@@ -21,6 +30,7 @@ import {
   type EvidenceCondition,
   type PathCondition,
   type PolicyDraft,
+  type PolicyGuardrails,
   type PolicyRule,
   type TrustRamp,
 } from './types.ts';
@@ -235,6 +245,54 @@ function parseBreaker(raw: unknown, path: string): Breaker {
   }
 }
 
+function requireGuardrailAction(value: unknown, path: string): GuardrailAction {
+  if (typeof value !== 'string' || !(GUARDRAIL_ACTIONS as readonly string[]).includes(value)) {
+    throw new PolicyError(`${path} must be one of ${GUARDRAIL_ACTIONS.join(', ')}`);
+  }
+  return value as GuardrailAction;
+}
+
+function parseGuardrails(raw: unknown): PolicyGuardrails | undefined {
+  if (raw === undefined) return undefined;
+  const record = requireRecord(raw, 'policy.guardrails');
+  rejectUnknownKeys(record, ['secrets', 'pii', 'match', 'customPatterns'], 'policy.guardrails');
+  const secrets = record.secrets === undefined ? DEFAULT_POLICY_GUARDRAILS.secrets : requireGuardrailAction(record.secrets, 'policy.guardrails.secrets');
+  const pii = record.pii === undefined ? DEFAULT_POLICY_GUARDRAILS.pii : requireGuardrailAction(record.pii, 'policy.guardrails.pii');
+  const match: string[] = [];
+  if (record.match !== undefined) {
+    if (!Array.isArray(record.match)) throw new PolicyError('policy.guardrails.match must be a list');
+    for (let i = 0; i < record.match.length; i++) {
+      const pattern = requireString(record.match[i], `policy.guardrails.match[${i}]`);
+      if (!TYPE_PATTERN.test(pattern)) throw new PolicyError(`policy.guardrails.match[${i}]: "${pattern}" is not a valid action pattern`);
+      match.push(pattern);
+    }
+  }
+  const customPatterns: CustomGuardrailPattern[] = [];
+  if (record.customPatterns !== undefined) {
+    if (!Array.isArray(record.customPatterns)) throw new PolicyError('policy.guardrails.customPatterns must be a list');
+    for (let i = 0; i < record.customPatterns.length; i++) {
+      const itemPath = `policy.guardrails.customPatterns[${i}]`;
+      const item = requireRecord(record.customPatterns[i], itemPath);
+      rejectUnknownKeys(item, ['name', 'kind', 'pattern'], itemPath);
+      const name = requireString(item.name, `${itemPath}.name`);
+      if (!ID_PATTERN.test(name)) throw new PolicyError(`${itemPath}.name must be lower case letters, digits, ".", "_" or "-"`);
+      const kind = item.kind;
+      if (typeof kind !== 'string' || !(GUARDRAIL_KINDS as readonly string[]).includes(kind)) {
+        throw new PolicyError(`${itemPath}.kind must be one of ${GUARDRAIL_KINDS.join(', ')}`);
+      }
+      const pattern = requireString(item.pattern, `${itemPath}.pattern`);
+      if (pattern.length > 200) throw new PolicyError(`${itemPath}.pattern is too long (max 200 chars)`);
+      try {
+        new RegExp(pattern);
+      } catch (error) {
+        throw new PolicyError(`${itemPath}.pattern is not a valid regular expression: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      customPatterns.push({ name, kind: kind as GuardrailKind, pattern });
+    }
+  }
+  return { secrets, pii, match, customPatterns };
+}
+
 /** Parses and validates policy YAML without Node-only hashing; browser-safe. Throws PolicyError on invalid input. */
 export function parsePolicyDraft(source: string): PolicyDraft {
   let doc: unknown;
@@ -244,7 +302,7 @@ export function parsePolicyDraft(source: string): PolicyDraft {
     throw new PolicyError(`Invalid YAML: ${error instanceof Error ? error.message : String(error)}`);
   }
   if (!isRecord(doc)) throw new PolicyError('A policy must be a YAML mapping');
-  rejectUnknownKeys(doc, ['id', 'description', 'tiers', 'fallback', 'rules', 'agents', 'budgets', 'breakers', 'trustRamp'], 'policy');
+  rejectUnknownKeys(doc, ['id', 'description', 'tiers', 'fallback', 'rules', 'agents', 'budgets', 'breakers', 'trustRamp', 'guardrails'], 'policy');
 
   const id = requireString(doc.id, 'policy.id');
   if (!ID_PATTERN.test(id)) throw new PolicyError('policy.id must be lower case letters, digits, ".", "_" or "-"');
@@ -293,5 +351,6 @@ export function parsePolicyDraft(source: string): PolicyDraft {
     costBudgets: budgetRecords.filter(({ record }) => record.usd !== undefined).map(({ record, path }) => parseCostBudget(record, path)),
     breakers,
     trustRamp: rawRamp.map((ramp: unknown, i) => parseTrustRamp(ramp, `policy.trustRamp[${i}]`)),
+    ...(doc.guardrails !== undefined ? { guardrails: parseGuardrails(doc.guardrails) } : {}),
   };
 }

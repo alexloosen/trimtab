@@ -1,7 +1,7 @@
 import type { PolicyCatalogView, PolicyVersion, ShadowReport } from '@trimtab/core';
 import { RISK_TIERS } from '@trimtab/core/domain';
 import type { Breaker, Capability, Policy, PolicyRule } from '@trimtab/policy';
-import { shadowedRules } from '@trimtab/policy/codec';
+import { DEFAULT_POLICY_GUARDRAILS, shadowedRules } from '@trimtab/policy/codec';
 import { useState, type FormEvent } from 'react';
 import { api } from '../api.ts';
 import { PolicyDiff } from '../components/PolicyDiff.tsx';
@@ -192,6 +192,7 @@ export function PolicyView({
           <BudgetsSection policy={data} />
           <BreakersSection policy={data} />
           <TrustRampSection policy={data} />
+          <GuardrailsSection policy={data} />
         </>
       ) : (
         <HistorySection
@@ -722,6 +723,82 @@ function VersionChanges({ seq, previous }: { seq: number; previous: number }) {
   if (!sources.data) return <p className="muted">Loading…</p>;
   const [before, after] = sources.data;
   return <PolicyDiff before={before.source} after={after.source} label={`Version ${after.seq} compared with version ${before.seq}`} />;
+}
+
+function GuardrailsSection({ policy }: { policy: Policy }) {
+  const cfg = policy.guardrails ?? DEFAULT_POLICY_GUARDRAILS;
+  const actionTone = (action: 'deny' | 'escalate' | 'off') =>
+    action === 'deny' ? 'error' : action === 'escalate' ? 'warning' : 'off';
+  const actionLabel = (action: 'deny' | 'escalate' | 'off') =>
+    action === 'deny' ? 'deny & redact' : action === 'escalate' ? 'escalate to T3' : 'off';
+
+  return (
+    <section className="section">
+      <h2>Payload guardrails</h2>
+      <p className="muted small">
+        Deterministic secret &amp; PII scanners run on outbound actions before anything leaves Trimtab. Raw secrets are redacted before denied
+        proposals are stored.
+      </p>
+      <div className="card card-pad stack-sm">
+        <dl className="facts">
+          <div>
+            <dt>Secrets (API keys, tokens, private keys, JWTs)</dt>
+            <dd>
+              <StatusPill tone={actionTone(cfg.secrets)} label={actionLabel(cfg.secrets)} />
+            </dd>
+          </div>
+          <div>
+            <dt>PII (Luhn credit cards, IBANs, SSNs)</dt>
+            <dd>
+              <StatusPill tone={actionTone(cfg.pii)} label={actionLabel(cfg.pii)} />
+            </dd>
+          </div>
+          <div>
+            <dt>Scanned action types</dt>
+            <dd>
+              {cfg.match.length > 0 ? (
+                <div className="chips">
+                  {cfg.match.map((pattern) => (
+                    <code key={pattern} className="chip">
+                      {pattern}
+                    </code>
+                  ))}
+                </div>
+              ) : (
+                <span className="muted">Default outbound types (mail, PRs, issues) + all n8n webhooks</span>
+              )}
+            </dd>
+          </div>
+        </dl>
+        {cfg.customPatterns.length > 0 && (
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>Custom rule</th>
+                  <th>Kind</th>
+                  <th>Pattern</th>
+                </tr>
+              </thead>
+              <tbody>
+                {cfg.customPatterns.map((rule) => (
+                  <tr key={rule.name}>
+                    <td>
+                      <code>{rule.name}</code>
+                    </td>
+                    <td>{rule.kind}</td>
+                    <td>
+                      <code>{rule.pattern}</code>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    </section>
+  );
 }
 
 function ShadowModeSection({ report }: { report: ShadowReport }) {

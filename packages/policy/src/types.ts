@@ -1,4 +1,4 @@
-import type { RiskTier } from '@trimtab/core';
+import type { CustomGuardrailPattern, GuardrailAction, RiskTier } from '@trimtab/core';
 
 /** Ordered from least to most restrictive; combining checks always keeps the stricter one. */
 export const DECISIONS = ['allow', 'queue', 'deny'] as const;
@@ -116,6 +116,25 @@ export interface TrustRamp {
   reason: string;
 }
 
+/** Deterministic payload guardrails for scanning outbound actions for leaked secrets & PII (Phase 9.4). */
+export interface PolicyGuardrails {
+  /** Action when a secret (API key, token, private key, JWT) is detected. Default: `deny`. */
+  secrets: GuardrailAction;
+  /** Action when PII (credit card, SSN, IBAN, or custom PII pattern) is detected. Default: `escalate` (to T3). */
+  pii: GuardrailAction;
+  /** Action type patterns to scan; empty uses Trimtab's default outbound types plus all n8n webhooks. */
+  match: string[];
+  /** Optional tenant-specific regex patterns. */
+  customPatterns: CustomGuardrailPattern[];
+}
+
+export const DEFAULT_POLICY_GUARDRAILS: PolicyGuardrails = {
+  secrets: 'deny',
+  pii: 'escalate',
+  match: [],
+  customPatterns: [],
+};
+
 export interface Policy {
   id: string;
   /** `<id>@<first 12 hex chars of the source's SHA-256>`; changes whenever the file changes. */
@@ -137,6 +156,8 @@ export interface Policy {
   costBudgets: CostBudget[];
   breakers: Breaker[];
   trustRamp: TrustRamp[];
+  /** Deterministic secret & PII payload guardrails (Phase 9.4); omitted uses DEFAULT_POLICY_GUARDRAILS. */
+  guardrails?: PolicyGuardrails;
 }
 
 export type PolicyDraft = Omit<Policy, 'version'>;

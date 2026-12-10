@@ -9,6 +9,7 @@ import {
   type Capability,
   type CostBudget,
   type PolicyDraft,
+  type PolicyGuardrails,
   type PolicyRule,
   type TrustRamp,
 } from './types.ts';
@@ -119,6 +120,16 @@ function formatTrustRamp(ramp: TrustRamp): Record<string, unknown> {
   };
 }
 
+function formatGuardrails(guardrails: PolicyGuardrails | undefined): Record<string, unknown> | null {
+  if (!guardrails) return null;
+  return {
+    secrets: guardrails.secrets,
+    pii: guardrails.pii,
+    ...(guardrails.match.length > 0 ? { match: guardrails.match } : {}),
+    ...(guardrails.customPatterns.length > 0 ? { customPatterns: guardrails.customPatterns } : {}),
+  };
+}
+
 function normalizeGrant(grant: AgentGrant): unknown {
   return grant.may.map((cap) => ({ match: cap.match, target: formatTarget(cap.target) }));
 }
@@ -179,6 +190,8 @@ export function serializePolicy(draft: PolicyDraft): string {
   if (allBudgets.length > 0) doc.budgets = allBudgets;
   if (draft.breakers.length > 0) doc.breakers = draft.breakers.map(formatBreaker);
   if (draft.trustRamp.length > 0) doc.trustRamp = draft.trustRamp.map(formatTrustRamp);
+  const guardrails = formatGuardrails(draft.guardrails);
+  if (guardrails) doc.guardrails = guardrails;
   return stringify(doc, { lineWidth: 0 });
 }
 
@@ -325,6 +338,14 @@ export function applyPolicyDraft(baseSource: string, draft: PolicyDraft): string
 
   if (!sameValue(base.trustRamp.map(formatTrustRamp), draft.trustRamp.map(formatTrustRamp))) {
     if (!setOrAppendSection('trustRamp', draft.trustRamp.length === 0 ? null : draft.trustRamp.map(formatTrustRamp))) {
+      return serializePolicy(draft);
+    }
+  }
+
+  const prevGuardrails = formatGuardrails(base.guardrails);
+  const nextGuardrails = formatGuardrails(draft.guardrails);
+  if (!sameValue(prevGuardrails, nextGuardrails)) {
+    if (!setOrAppendSection('guardrails', nextGuardrails)) {
       return serializePolicy(draft);
     }
   }

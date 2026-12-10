@@ -1,6 +1,10 @@
 import {
   canonicalize,
+  DEFAULT_GUARDRAIL_OUTBOUND_TYPES,
   PermissionError,
+  redactSecretsInPayload,
+  scanPayloadForGuardrails,
+  stricterTier,
   undoneTypeOf,
   ValidationError,
   type Action,
@@ -16,11 +20,12 @@ import {
   getAction,
   listActions,
   proposeAction,
+  type ActionEvaluation,
   type ActionQuery,
   type Pool,
   type ProposeActionInput,
 } from '@trimtab/db';
-import { evaluate, matchesActionType, type ProposalEvidence } from '@trimtab/policy';
+import { DEFAULT_POLICY_GUARDRAILS, evaluate, matchesActionType, type Policy, type ProposalEvidence } from '@trimtab/policy';
 import type { PolicySource } from './policy-source.ts';
 
 export type ProposeActionCommand = ProposeActionInput;
@@ -126,7 +131,8 @@ export class ActionService {
     const { action, tripped } = await proposeAction(this.#pool, command, async (client) => {
       const policy = await this.#policy.forDecision(client);
       return {
-        rate: (usage) => evaluate(policy, proposal, usage),
+        rate: (usage) =>
+          this.#applyGuardrails(policy, command.type, command.target, command.payload, evaluate(policy, proposal, usage)),
         repeatBreakers: policy.breakers.flatMap((breaker) =>
           breaker.when === 'repeat' && matchesActionType(breaker.match, command.type) ? [breaker] : [],
         ),
@@ -167,12 +173,13 @@ export class ActionService {
       comment,
       rate: async (client, before) => {
         const policy = await this.#policy.forDecision(client);
-        const evaluation = evaluate(policy, {
+        const baseEvaluation = evaluate(policy, {
           type: before.type,
           agentId: before.agentId,
           target,
           reversible: this.reversible(before.type),
         });
+        const evaluation = this.#applyGuardrails(policy, before.type, target, payload, baseEvaluation);
         if (evaluation.decision === 'deny') {
           throw new PermissionError(`The policy would refuse the amended action: ${evaluation.reason}`);
         }
@@ -201,5 +208,77 @@ export class ActionService {
   /** Oldest first. */
   list(query: ActionQuery = {}): Promise<Action[]> {
     return listActions(this.#pool, query);
+  }
+
+  #shouldScanGuardrails(policy: Policy, type: string): boolean {
+    if (type === 'policy.change' || type === 'policy.change.undo') return false;
+    const cfg = policy.guardrails ?? DEFAULT_POLICY_GUARDRAILS;
+    if (cfg.secrets === 'off' && cfg.pii === 'off') return false;
+    if (cfg.match.length > 0) return cfg.match.some((pattern) => matchesActionType(pattern, type));
+    if (DEFAULT_GUARDRAIL_OUTBOUND_TYPES.includes(type)) return true;
+    try {
+      return this.#catalog.connectorFor(type).id === 'n8n';
+    } catch {
+      return false;
+    }
+  }
+
+  #applyGuardrails(
+    policy: Policy,
+    type: string,
+    target: JsonObject,
+    payload: JsonObject,
+    evaluation: ActionEvaluation,
+  ): ActionEvaluation {
+    if (!this.#shouldScanGuardrails(policy, type)) return evaluation;
+    const cfg = policy.guardrails ?? DEFAULT_POLICY_GUARDRAILS;
+    const findings = scanPayloadForGuardrails(
+      { target, payload },
+      {
+        scanSecrets: cfg.secrets !== 'off',
+        scanPii: cfg.pii !== 'off',
+        customPatterns: cfg.customPatterns,
+        skipPiiPaths: type === 'mail.send' || type === 'mail.draft' ? ['target.to'] : [],
+      },
+    );
+    if (findings.length === 0) return evaluation;
+
+    let strongest: 'deny' | 'escalate' | null = null;
+    for (const finding of findings) {
+      const action = finding.kind === 'secret' ? cfg.secrets : cfg.pii;
+      if (action === 'deny') {
+        strongest = 'deny';
+        break;
+      }
+      if (action === 'escalate') strongest = 'escalate';
+    }
+    if (!strongest) return evaluation;
+
+    const summary = findings
+      .slice(0, 3)
+      .map((f) => `${f.rule} in ${f.fieldPath} (${f.redacted})`)
+      .join(', ');
+    const hasSecret = findings.some((f) => f.kind === 'secret');
+
+    if (strongest === 'deny') {
+      return {
+        ...evaluation,
+        tier: stricterTier(evaluation.tier, 'T3'),
+        decision: 'deny',
+        limitedBy: 'guardrail',
+        reason: `Blocked by payload guardrail: ${summary}`,
+        guardrailFindings: findings,
+        ...(hasSecret ? { redactedInput: redactSecretsInPayload({ target, payload }, cfg.customPatterns) } : {}),
+      };
+    }
+
+    return {
+      ...evaluation,
+      tier: 'T3',
+      decision: evaluation.decision === 'deny' ? 'deny' : 'queue',
+      limitedBy: 'guardrail',
+      reason: `Escalated to T3 by payload guardrail: ${summary}`,
+      guardrailFindings: findings,
+    };
   }
 }

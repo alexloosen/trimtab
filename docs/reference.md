@@ -140,6 +140,8 @@ Once a streak is long enough, Trimtab proposes a policy change that adds a rule 
 
 **Shadow Mode & policy replay simulator.** Set `TRIMTAB_SHADOW_MODE=on` (and optionally `TRIMTAB_SHADOW_MATCH=mail.*,ticket.*`) to onboard existing agent workflows in observe-only mode: matching actions run while `action.evaluated` records `shadowed: true` with what Trimtab would have queued, denied, or tripped (`policy.change` and `halt` are never shadowed), summarized at `GET /api/policy/shadow-report` and on the **Policy** page. Before proposing or activating a policy change, admins can dry-run any draft YAML against up to 500 recent historical actions via `POST /api/policy/simulate` or directly inside the **Policy Editor**.
 
+**Payload guardrails.** The Action Gateway deterministically scans outbound actions (`mail.send`, `mail.draft`, `pr.open`, `pr.comment`, `pr.review`, `issue.comment`, and all `n8n` webhooks, or custom patterns in `guardrails.match`) on both `propose` and `amend` for leaked secrets (AWS/GitHub/OpenAI/Anthropic/Google/Slack/Trimtab tokens, JWTs, PEM private keys, Bearer headers) and checksum-validated PII (Luhn credit cards, IBANs, SSNs, plus `guardrails.customPatterns`). By default secrets are denied (`limitedBy: 'guardrail'`) and redacted before anything is written to Postgres or the audit log, and PII escalates to `T3`. Configure `guardrails:` in policy YAML to adjust `secrets` / `pii` (`deny`, `escalate`, or `off`).
+
 For setup and recovery, `npm run trimtab -- policy activate --reason "…"` activates the file at once, recorded as `system:cli`. The server's log and `policy status` say when the file and the active policy differ.
 
 ## Agents
