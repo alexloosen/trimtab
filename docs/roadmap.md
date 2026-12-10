@@ -387,9 +387,10 @@ Work packages, in this order (each ends with green CI and updated docs):
 2. ✅ **Verification artifacts & visual preview evidence.**
    - Store structured verification artifacts per run/case (test pass/fail summaries, lint/typecheck output, diff stats, optional UI screenshots or preview URLs) and display them directly in the Decision Workspace and on `pr.merge` cards.
    - As built: migration 028 adds `verification_artifacts` (`checks`, `diff`, `preview`, `screenshot` with `status`, `head_sha`, `touched_paths`, structured `checks`, `diff_stats`, `preview_url`, and validated PNG/JPEG/WebP screenshots) audited as `verification.recorded` with a SHA-256 digest; `VerificationService`, `GET`/`POST /api/cases/:id/verifications`, and the run-scoped MCP tool `report_verification` let coding/review agents attach structured proof. Console renders `VerificationEvidence` directly inside `pr.merge` `ActionCard`s (Inbox Decision Workspace & Case Overview) and on Case Overview.
-3. **Evidence- & path-aware policy rules.**
+3. ✅ **Evidence- & path-aware policy rules.**
    - Extend `packages/policy` so rules can match on touched file paths (e.g. `docs/**` vs. `packages/db/migrations/**`) and require verification facts (e.g. `checksPassed: true`, `reviewerApproved: true`).
    - Enables progressive autonomy grounded in proof: low-risk verified changes can auto-merge while schema, auth, or policy changes stay `T3`.
+   - As built: `packages/policy` adds `matchesPath` glob matching, `paths` (`any`, `only`, `none`) and `evidence` (`checksPassed`, `reviewerApproved`) rule conditions across `types.ts`, `parse-draft.ts`, `serialize.ts`, `evaluate.ts`, and `guard.ts` (all browser-safe in `@trimtab/policy/codec` and failing closed when evidence is absent). `ActionService.propose` resolves live verification facts (`VerificationService.latestFactsForCase`) and PR review state/files (`PullRequestService.reviewFactsFor`) before evaluation, recording the exact path/evidence rule label in the audit log; `PolicyView` displays path and evidence scopes in the Rules table.
 4. **Shared project context packs.**
    - Versioned project guidelines (such as `AGENTS.md`, architecture conventions, coding rules) managed per tenant/repository and injected automatically into managed agent runs, with the context version recorded in the audit log.
 

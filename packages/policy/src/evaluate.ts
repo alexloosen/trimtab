@@ -1,5 +1,16 @@
-import { matchesActionType, matchesValue } from './patterns.ts';
-import { DECISIONS, type Decision, type Evaluation, type PolicyLike, type PolicyRule, type Proposal, type Usage } from './types.ts';
+import { matchesActionType, matchesPath, matchesValue } from './patterns.ts';
+import {
+  DECISIONS,
+  type Decision,
+  type Evaluation,
+  type EvidenceCondition,
+  type PathCondition,
+  type PolicyLike,
+  type PolicyRule,
+  type Proposal,
+  type ProposalEvidence,
+  type Usage,
+} from './types.ts';
 
 function stricter(a: Decision, b: Decision): Decision {
   return DECISIONS.indexOf(a) >= DECISIONS.indexOf(b) ? a : b;
@@ -16,21 +27,46 @@ function targetFits(constraints: Record<string, string>, target: Record<string, 
   return Object.entries(constraints).every(([field, pattern]) => matchesValue(pattern, (target ?? {})[field]));
 }
 
+/** Whether touched file paths satisfy `any` / `only` / `none` glob constraints (fails closed when paths are absent). */
+function pathsFit(condition: PathCondition, evidence: ProposalEvidence | undefined): boolean {
+  const touched = evidence?.touchedPaths ?? [];
+  if (touched.length === 0) return false;
+  if (condition.any && !touched.some((file) => condition.any!.some((glob) => matchesPath(glob, file)))) return false;
+  if (condition.only && !touched.every((file) => condition.only!.some((glob) => matchesPath(glob, file)))) return false;
+  if (condition.none && touched.some((file) => condition.none!.some((glob) => matchesPath(glob, file)))) return false;
+  return true;
+}
+
+/** Whether verification facts match every required boolean fact (missing facts never satisfy `true` or `false`). */
+function evidenceFits(condition: EvidenceCondition, evidence: ProposalEvidence | undefined): boolean {
+  if (condition.checksPassed !== undefined && evidence?.checksPassed !== condition.checksPassed) return false;
+  if (condition.reviewerApproved !== undefined && evidence?.reviewerApproved !== condition.reviewerApproved) return false;
+  return true;
+}
+
 /**
- * Whether a rule applies: its type pattern, and its agent and target if it names them. A rule for
- * one agent never applies to a proposal rated without an agent.
+ * Whether a rule applies: its type pattern, and its agent, target, paths and evidence if it names them.
+ * A rule for one agent never applies to a proposal rated without an agent.
  */
 export function ruleApplies(rule: PolicyRule, proposal: Proposal): boolean {
   if (!matchesActionType(rule.match, proposal.type)) return false;
   if (rule.agent !== undefined && rule.agent !== proposal.agentId) return false;
-  return rule.target === undefined || targetFits(rule.target, proposal.target);
+  if (rule.target !== undefined && !targetFits(rule.target, proposal.target)) return false;
+  if (rule.paths !== undefined && !pathsFit(rule.paths, proposal.evidence)) return false;
+  if (rule.evidence !== undefined && !evidenceFits(rule.evidence, proposal.evidence)) return false;
+  return true;
 }
 
-/** How a rule is named in evaluations and the audit log: its pattern, then its agent and target, if any. */
+/** How a rule is named in evaluations and the audit log: its pattern, then its scopes, if any. */
 export function ruleLabel(rule: PolicyRule): string {
   const scope = [
     ...(rule.agent ? [`agent ${rule.agent}`] : []),
     ...Object.entries(rule.target ?? {}).map(([field, pattern]) => `${field} ${pattern}`),
+    ...(rule.paths?.any ? [`paths.any ${rule.paths.any.join('|')}`] : []),
+    ...(rule.paths?.only ? [`paths.only ${rule.paths.only.join('|')}`] : []),
+    ...(rule.paths?.none ? [`paths.none ${rule.paths.none.join('|')}`] : []),
+    ...(rule.evidence?.checksPassed !== undefined ? [`checksPassed=${String(rule.evidence.checksPassed)}`] : []),
+    ...(rule.evidence?.reviewerApproved !== undefined ? [`reviewerApproved=${String(rule.evidence.reviewerApproved)}`] : []),
   ];
   return scope.length > 0 ? `${rule.match} (${scope.join(', ')})` : rule.match;
 }

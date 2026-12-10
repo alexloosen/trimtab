@@ -181,6 +181,35 @@ export class PullRequestService {
     return (await this.reviewGateFor(pull)).blocked;
   }
 
+  /**
+   * Resolves pull request facts (`headSha`, `reviewerApproved`, and best-effort live touched paths)
+   * for evidence- and path-aware policy evaluation (Phase 8.3).
+   */
+  async reviewFactsFor(
+    repo: string,
+    number: number,
+  ): Promise<{ headSha: string | null; reviewerApproved: boolean | undefined; touchedPaths: string[] }> {
+    const pull = await findPullRequestByNumber(this.#pool, repo, number);
+    if (!pull) return { headSha: null, reviewerApproved: undefined, touchedPaths: [] };
+    const staleHead = pull.headSha !== null && pull.reviewedHeadSha !== pull.headSha;
+    const reviewerApproved =
+      pull.reviewStatus === 'approved' && !staleHead
+        ? true
+        : pull.reviewStatus === 'changes_requested' && !staleHead
+          ? false
+          : undefined;
+    let touchedPaths: string[] = [];
+    if (this.#githubApi) {
+      try {
+        const files = await this.#githubApi.listPullFiles(pull.repo, pull.number);
+        touchedPaths = files.map((file) => file.filename);
+      } catch {
+        // Fall back to verification artifacts when GitHub is unreachable or simulated.
+      }
+    }
+    return { headSha: pull.headSha, reviewerApproved, touchedPaths };
+  }
+
   /** Updates a tracked open PR's latest `head_sha` when GitHub reports a newer commit. */
   syncHead(pullId: string, headSha: string): Promise<boolean> {
     return syncPullRequestHead(this.#pool, pullId, headSha, GITHUB_INGRESS);

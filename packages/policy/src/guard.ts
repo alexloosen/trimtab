@@ -52,5 +52,7 @@ function covers(earlier: PolicyRule, later: PolicyRule): boolean {
   const types = earlier.match === later.match || earlier.match === '**' || (!later.match.includes('*') && matchesActionType(earlier.match, later.match));
   if (!types) return false;
   if (earlier.agent !== undefined && earlier.agent !== later.agent) return false;
+  if (earlier.paths !== undefined && JSON.stringify(earlier.paths) !== JSON.stringify(later.paths)) return false;
+  if (earlier.evidence !== undefined && JSON.stringify(earlier.evidence) !== JSON.stringify(later.evidence)) return false;
   return Object.entries(earlier.target ?? {}).every(([field, pattern]) => later.target?.[field] === pattern);
 }

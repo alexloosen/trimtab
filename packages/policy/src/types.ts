@@ -4,6 +4,22 @@ import type { RiskTier } from '@trimtab/core';
 export const DECISIONS = ['allow', 'queue', 'deny'] as const;
 export type Decision = (typeof DECISIONS)[number];
 
+/** File path glob constraints for path-aware policy rules (Phase 8.3). */
+export interface PathCondition {
+  /** Matches when at least one touched file matches any of these globs (e.g. `packages/db/migrations/**`). */
+  any?: string[];
+  /** Matches when touched files are present and every touched file matches at least one of these globs (e.g. `docs/**`). */
+  only?: string[];
+  /** Matches when touched files are present and none matches any of these globs. */
+  none?: string[];
+}
+
+/** Verification fact constraints for evidence-gated policy rules (Phase 8.3). */
+export interface EvidenceCondition {
+  checksPassed?: boolean;
+  reviewerApproved?: boolean;
+}
+
 export interface PolicyRule {
   /** Action type pattern: `*` matches one dotted segment, `**` any number of segments. */
   match: string;
@@ -11,6 +27,10 @@ export interface PolicyRule {
   agent?: string;
   /** Target field → pattern its value must match (`*` matches any characters), as in capabilities. */
   target?: Record<string, string>;
+  /** Optional touched file path constraints. */
+  paths?: PathCondition;
+  /** Optional verification / review evidence requirements. */
+  evidence?: EvidenceCondition;
   tier: RiskTier;
   reason: string;
   /** Overrides the decision the tier would give. Use it to forbid an action type outright. */
@@ -138,6 +158,13 @@ export interface Evaluation {
   policyVersion: string;
 }
 
+/** Verified facts attached to a proposal at evaluation time (Phase 8.3). */
+export interface ProposalEvidence {
+  touchedPaths?: string[];
+  checksPassed?: boolean;
+  reviewerApproved?: boolean;
+}
+
 export interface Proposal {
   type: string;
   /** Without an agent, capabilities and budgets aren't checked (e.g. to describe a type in general). */
@@ -148,6 +175,8 @@ export interface Proposal {
    * of T1, which promises reversibility; unknown (undefined) changes nothing.
    */
   reversible?: boolean;
+  /** Optional verification & touched-path facts for evidence- and path-aware rules. */
+  evidence?: ProposalEvidence;
 }
 
 export class PolicyError extends Error {

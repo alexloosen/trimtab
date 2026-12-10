@@ -108,3 +108,135 @@ test('agents can attach verification artifacts via the report_verification MCP t
     await client.close();
   }
 });
+
+test('evidence- and path-aware policy rules evaluate pr.merge using recorded verification artifacts and PR review status', async () => {
+  const { parsePolicy } = await import('@trimtab/policy');
+  const { createServices } = await import('../src/services/index.ts');
+  const { fixedPolicy } = await import('./helpers.ts');
+  const { trackPullRequest, recordAutomatedPullRequestReview } = await import('@trimtab/db');
+
+  await api.registerAgent('release');
+  await api.registerAgent('implementer');
+  const opened = await api.openCase();
+
+  const evidencePolicy = parsePolicy(`
+id: evidence-e2e
+tiers: { T0: allow, T1: allow, T2: queue, T3: queue }
+fallback: { tier: T3, reason: Fallback. }
+rules:
+  - match: policy.change
+    tier: T3
+    reason: Guard.
+  - match: policy.change.undo
+    tier: T3
+    reason: Guard.
+  - match: pr.open
+    tier: T1
+    reason: Draft PR.
+  - match: pr.merge
+    paths: { any: ["packages/db/migrations/**"] }
+    tier: T3
+    reason: Migrations always need T3 human sign-off.
+  - match: pr.merge
+    paths: { only: ["docs/**"] }
+    evidence: { checksPassed: true, reviewerApproved: true }
+    tier: T2
+    decision: allow
+    reason: Verified docs-only change auto-merges.
+  - match: pr.merge
+    tier: T2
+    reason: Standard merge waits for a person.
+agents:
+  implementer: { may: [pr.open] }
+  release: { may: [pr.merge] }
+`);
+
+  const services = createServices(context.pool, fixedPolicy(evidencePolicy));
+  const headSha = 'd'.repeat(40);
+  const openAction = await services.actions.propose({
+    caseId: opened.id,
+    agentId: 'implementer',
+    type: 'pr.open',
+    target: { repo: 'acme/app', base: 'main', head: 'agent/docs' },
+    payload: { title: 'Update docs' },
+    reason: 'Opened PR.',
+  });
+  await trackPullRequest(
+    context.pool,
+    opened.id,
+    openAction.id,
+    { repo: 'acme/app', number: 7, url: 'https://github.com/acme/app/pull/7', head: 'agent/docs', base: 'main', headSha },
+    { type: 'system', id: 'executor' },
+  );
+
+  // 1. Before verification & review: pr.merge queues as T2.
+  const first = await services.actions.propose({
+    caseId: opened.id,
+    agentId: 'release',
+    type: 'pr.merge',
+    target: { repo: 'acme/app', pr: 7 },
+    payload: {},
+    reason: 'Merge attempt 1.',
+  });
+  assert.equal(first.status, 'queued');
+  assert.equal(first.riskTier, 'T2');
+
+  // 2. Record passing docs-only checks + automated review approval → auto-approved!
+  await services.verifications.record({
+    caseId: opened.id,
+    kind: 'checks',
+    status: 'passed',
+    summary: 'Docs lint passed',
+    headSha,
+    touchedPaths: ['docs/guide.md'],
+    by: { type: 'agent', id: 'implementer' },
+  });
+  await recordAutomatedPullRequestReview(
+    context.pool,
+    {
+      repo: 'acme/app',
+      number: 7,
+      verdict: 'approved',
+      headSha,
+      summary: 'Docs look clean.',
+      body: 'Approved',
+      url: null,
+      externalId: 'comment:701',
+      actionId: openAction.id,
+      agentId: 'reviewer',
+    },
+    { type: 'system', id: 'executor' },
+  );
+
+  const second = await services.actions.propose({
+    caseId: opened.id,
+    agentId: 'release',
+    type: 'pr.merge',
+    target: { repo: 'acme/app', pr: 7 },
+    payload: {},
+    reason: 'Merge attempt 2.',
+  });
+  assert.equal(second.status, 'approved');
+  assert.match(second.riskReason ?? '', /Verified docs-only change auto-merges/);
+
+  // 3. Touching a DB migration escalates to T3 queue even with checks passed and review approved.
+  await services.verifications.record({
+    caseId: opened.id,
+    kind: 'checks',
+    status: 'passed',
+    summary: 'Migration tests passed',
+    headSha,
+    touchedPaths: ['docs/guide.md', 'packages/db/migrations/099_new.sql'],
+    by: { type: 'agent', id: 'implementer' },
+  });
+  const third = await services.actions.propose({
+    caseId: opened.id,
+    agentId: 'release',
+    type: 'pr.merge',
+    target: { repo: 'acme/app', pr: 7 },
+    payload: {},
+    reason: 'Merge attempt 3.',
+  });
+  assert.equal(third.status, 'queued');
+  assert.equal(third.riskTier, 'T3');
+});

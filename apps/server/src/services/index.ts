@@ -203,6 +203,25 @@ export function createServices(pool: Pool, policy: PolicySource, options: Partia
         await pullRequests.assertReviewCompleteForApproval(action.target.repo, action.target.pr);
       }
     },
+    resolveEvidence: async (command) => {
+      if (command.type !== 'pr.merge' && command.type !== 'pr.open' && command.type !== 'git.push') return undefined;
+      let headSha: string | null = typeof command.payload.commit === 'string' ? command.payload.commit : null;
+      let reviewerApproved: boolean | undefined;
+      let prPaths: string[] = [];
+      if (command.type === 'pr.merge' && typeof command.target.repo === 'string' && typeof command.target.pr === 'number') {
+        const prFacts = await pullRequests.reviewFactsFor(command.target.repo, command.target.pr);
+        headSha = prFacts.headSha ?? headSha;
+        reviewerApproved = prFacts.reviewerApproved;
+        prPaths = prFacts.touchedPaths;
+      }
+      const verified = await verifications.latestFactsForCase(command.caseId, headSha);
+      const touchedPaths = prPaths.length > 0 ? prPaths : verified.touchedPaths;
+      return {
+        ...(touchedPaths.length > 0 ? { touchedPaths } : {}),
+        ...(verified.checksPassed !== undefined ? { checksPassed: verified.checksPassed } : {}),
+        ...(reviewerApproved !== undefined ? { reviewerApproved } : {}),
+      };
+    },
     repeatTripped: (breaker, action) => breakers.repeatTripped(breaker, action),
     decided: (action) => trustRamp.decided(action),
     acceptsCallback: (url) => callbacks.accepts(url),

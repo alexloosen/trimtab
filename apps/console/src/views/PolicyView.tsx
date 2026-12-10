@@ -249,7 +249,7 @@ function RulesSection({ policy }: { policy: Policy }) {
                       </div>
                     )}
                   </td>
-                  <td className={rule.agent || rule.target ? undefined : 'muted'}>{ruleScope(rule)}</td>
+                  <td className={rule.agent || rule.target || rule.paths || rule.evidence ? undefined : 'muted'}>{ruleScope(rule)}</td>
                   <td>
                     <TierBadge tier={rule.tier} />
                   </td>
@@ -276,10 +276,19 @@ function RulesSection({ policy }: { policy: Policy }) {
   );
 }
 
-/** Whom a rule applies to: an agent, a target, both, or anyone. */
+/** Whom a rule applies to: an agent, target constraints, touched paths, verification evidence, or anyone. */
 function ruleScope(rule: PolicyRule): string {
   const target = Object.entries(rule.target ?? {}).map(([field, pattern]) => `${field} ${pattern}`);
-  const parts = [...(rule.agent ? [rule.agent] : []), ...target];
+  const paths = [
+    ...(rule.paths?.any ? [`paths.any: ${rule.paths.any.join(', ')}`] : []),
+    ...(rule.paths?.only ? [`paths.only: ${rule.paths.only.join(', ')}`] : []),
+    ...(rule.paths?.none ? [`paths.none: ${rule.paths.none.join(', ')}`] : []),
+  ];
+  const evidence = [
+    ...(rule.evidence?.checksPassed !== undefined ? [`checksPassed=${String(rule.evidence.checksPassed)}`] : []),
+    ...(rule.evidence?.reviewerApproved !== undefined ? [`reviewerApproved=${String(rule.evidence.reviewerApproved)}`] : []),
+  ];
+  const parts = [...(rule.agent ? [rule.agent] : []), ...target, ...paths, ...evidence];
   return parts.length > 0 ? parts.join(', ') : 'anyone';
 }
 

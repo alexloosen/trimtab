@@ -23,6 +23,8 @@ function formatRule(rule: PolicyRule): Record<string, unknown> {
     match: rule.match,
     ...(rule.agent ? { agent: rule.agent } : {}),
     ...(rule.target && Object.keys(rule.target).length > 0 ? { target: formatTarget(rule.target) } : {}),
+    ...(rule.paths ? { paths: rule.paths } : {}),
+    ...(rule.evidence ? { evidence: rule.evidence } : {}),
     tier: rule.tier,
     ...(rule.decision ? { decision: rule.decision } : {}),
     reason: rule.reason,

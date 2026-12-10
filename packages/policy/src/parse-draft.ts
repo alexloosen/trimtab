@@ -18,6 +18,8 @@ import {
   type CostBudget,
   type CostPeriod,
   type Decision,
+  type EvidenceCondition,
+  type PathCondition,
   type PolicyDraft,
   type PolicyRule,
   type TrustRamp,
@@ -72,9 +74,45 @@ function parseTargetConstraints(raw: unknown, path: string): Record<string, stri
   return target;
 }
 
+function parsePathGlobs(raw: unknown, path: string): string[] {
+  if (!Array.isArray(raw) || raw.length === 0) throw new PolicyError(`${path} must be a non-empty list of path globs`);
+  return raw.map((item, i) => requireString(item, `${path}[${i}]`).trim());
+}
+
+function parsePathCondition(raw: unknown, path: string): PathCondition {
+  const record = requireRecord(raw, path);
+  rejectUnknownKeys(record, ['any', 'only', 'none'], path);
+  const cond: PathCondition = {};
+  if (record.any !== undefined) cond.any = parsePathGlobs(record.any, `${path}.any`);
+  if (record.only !== undefined) cond.only = parsePathGlobs(record.only, `${path}.only`);
+  if (record.none !== undefined) cond.none = parsePathGlobs(record.none, `${path}.none`);
+  if (!cond.any && !cond.only && !cond.none) {
+    throw new PolicyError(`${path} must name at least one of any, only, or none`);
+  }
+  return cond;
+}
+
+function parseEvidenceCondition(raw: unknown, path: string): EvidenceCondition {
+  const record = requireRecord(raw, path);
+  rejectUnknownKeys(record, ['checksPassed', 'reviewerApproved'], path);
+  const cond: EvidenceCondition = {};
+  if (record.checksPassed !== undefined) {
+    if (typeof record.checksPassed !== 'boolean') throw new PolicyError(`${path}.checksPassed must be true or false`);
+    cond.checksPassed = record.checksPassed;
+  }
+  if (record.reviewerApproved !== undefined) {
+    if (typeof record.reviewerApproved !== 'boolean') throw new PolicyError(`${path}.reviewerApproved must be true or false`);
+    cond.reviewerApproved = record.reviewerApproved;
+  }
+  if (cond.checksPassed === undefined && cond.reviewerApproved === undefined) {
+    throw new PolicyError(`${path} must name at least one of checksPassed or reviewerApproved`);
+  }
+  return cond;
+}
+
 function parseRule(raw: unknown, path: string): PolicyRule {
   const record = requireRecord(raw, path);
-  rejectUnknownKeys(record, ['match', 'agent', 'target', 'tier', 'reason', 'decision'], path);
+  rejectUnknownKeys(record, ['match', 'agent', 'target', 'paths', 'evidence', 'tier', 'reason', 'decision'], path);
   const rule: PolicyRule = {
     match: requireTypePattern(record.match, `${path}.match`),
     tier: requireTier(record.tier, `${path}.tier`),
@@ -90,6 +128,8 @@ function parseRule(raw: unknown, path: string): PolicyRule {
     if (Object.keys(target).length === 0) throw new PolicyError(`${path}.target must name at least one field`);
     rule.target = target;
   }
+  if (record.paths !== undefined) rule.paths = parsePathCondition(record.paths, `${path}.paths`);
+  if (record.evidence !== undefined) rule.evidence = parseEvidenceCondition(record.evidence, `${path}.evidence`);
   if (record.decision !== undefined) rule.decision = requireDecision(record.decision, `${path}.decision`);
   return rule;
 }
