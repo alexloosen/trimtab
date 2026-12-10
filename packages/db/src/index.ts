@@ -25,3 +25,4 @@ export * from './cockpit-store.ts';
 export * from './verification-store.ts';
 export * from './context-pack-store.ts';
 export * from './role-improvement-store.ts';
+export * from './shadow-store.ts';

@@ -2,6 +2,7 @@ import type {
   Action,
   Agent,
   PolicyCatalogView,
+  PolicySimulationResult,
   PolicyValidationResult,
   PolicyVersionWithSource,
   RiskTier,
@@ -305,6 +306,10 @@ export function PolicyEditor({
   const [newAgentId, setNewAgentId] = useState('');
   const [newAgentError, setNewAgentError] = useState<string | null>(null);
   const [serverValidation, setServerValidation] = useState<PolicyValidationResult | null>(null);
+  const [simLimit, setSimLimit] = useState(100);
+  const [simulating, setSimulating] = useState(false);
+  const [simulation, setSimulation] = useState<PolicySimulationResult | null>(null);
+  const [simError, setSimError] = useState<string | null>(null);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [busy, setBusy] = useState<'propose' | 'activate' | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -1575,6 +1580,109 @@ export function PolicyEditor({
       {isValid && shadowedList.length > 0 && (
         <div className="callout warn">
           <strong>{shadowedList.length} shadowed {shadowedList.length === 1 ? 'rule' : 'rules'}</strong> detected in the Rules tab.
+        </div>
+      )}
+
+      {isValid && (
+        <div className="card card-pad stack-sm">
+          <div className="row-between" style={{ gap: 12, flexWrap: 'wrap' }}>
+            <div>
+              <strong>Dry-run replay simulator</strong>
+              <p className="muted small">
+                Test this draft policy against recent historical actions without changing anything in Trimtab.
+              </p>
+            </div>
+            <div className="row" style={{ gap: 8 }}>
+              <select
+                aria-label="Number of historical actions to simulate"
+                value={simLimit}
+                disabled={simulating}
+                onChange={(e) => setSimLimit(Number(e.target.value))}
+              >
+                <option value={50}>Last 50 actions</option>
+                <option value={100}>Last 100 actions</option>
+                <option value={250}>Last 250 actions</option>
+                <option value={500}>Last 500 actions</option>
+              </select>
+              <button
+                type="button"
+                className="button small"
+                disabled={simulating || busy !== null}
+                onClick={() => {
+                  setSimulating(true);
+                  setSimError(null);
+                  void api
+                    .simulatePolicy(text, simLimit)
+                    .then((res) => setSimulation(res))
+                    .catch((err) => setSimError(err instanceof Error ? err.message : String(err)))
+                    .finally(() => setSimulating(false));
+                }}
+              >
+                {simulating ? 'Simulating…' : 'Simulate impact'}
+              </button>
+            </div>
+          </div>
+
+          {simError && (
+            <p className="error-note" role="alert">
+              {simError}
+            </p>
+          )}
+
+          {simulation && (
+            <div className="stack-sm" style={{ paddingTop: 6, borderTop: '1px solid var(--border)' }}>
+              <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+                <span className="badge">Replayed: {simulation.replayedCount}</span>
+                <span className="badge">Unchanged: {simulation.unchangedCount}</span>
+                <StatusPill tone={simulation.stricterCount > 0 ? 'warning' : 'info'} label={`Stricter: ${simulation.stricterCount}`} />
+                <StatusPill tone={simulation.looserCount > 0 ? 'connected' : 'info'} label={`Looser: ${simulation.looserCount}`} />
+                {simulation.newlyDenied > 0 && <StatusPill tone="error" label={`Newly denied: ${simulation.newlyDenied}`} />}
+                {simulation.newlyQueued > 0 && <StatusPill tone="warning" label={`Newly queued: ${simulation.newlyQueued}`} />}
+                {simulation.newlyAllowed > 0 && <StatusPill tone="connected" label={`Newly allowed: ${simulation.newlyAllowed}`} />}
+              </div>
+
+              {simulation.changed.length === 0 ? (
+                <p className="muted small">No historical decisions would change under this draft policy.</p>
+              ) : (
+                <div className="table-wrap">
+                  <table className="table">
+                    <thead>
+                      <tr>
+                        <th>Action</th>
+                        <th>Agent</th>
+                        <th>Current</th>
+                        <th>Draft</th>
+                        <th>Impact</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {simulation.changed.slice(0, 25).map((item) => (
+                        <tr key={item.actionId}>
+                          <td>
+                            <a href={`#/cases/${item.caseId}`}>
+                              <code>{item.type}</code>
+                            </a>
+                          </td>
+                          <td>
+                            <code>{item.agentId}</code>
+                          </td>
+                          <td className="nowrap">
+                            <TierBadge tier={item.current.tier} /> {item.current.decision}
+                          </td>
+                          <td className="nowrap">
+                            <TierBadge tier={item.candidate.tier} /> {item.candidate.decision}
+                          </td>
+                          <td>
+                            <StatusPill tone={item.change === 'stricter' ? 'warning' : 'connected'} label={item.change} />
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
 

@@ -53,6 +53,8 @@ export interface ActionEvents {
   decided?: (action: Action) => Promise<void>;
   /** Whether a proposal may ask to be called back at this URL (ADR 0024); none may without it. */
   acceptsCallback?: (url: string) => boolean;
+  /** Observe-only Shadow Mode settings (Phase 9.3). Never shadows policy.change or halt. */
+  shadowMode?: { enabled: boolean; match: readonly string[] };
 }
 
 export interface DecideActionCommand {
@@ -114,6 +116,13 @@ export class ActionService {
     }
     const evidence = this.#events.resolveEvidence ? await this.#events.resolveEvidence(command) : undefined;
     const proposal = { ...command, reversible: this.reversible(command.type), ...(evidence ? { evidence } : {}) };
+    const shadowMode = this.#events.shadowMode;
+    const isGovernanceSelfChange = command.type === 'policy.change' || command.type === 'policy.change.undo';
+    const shadow =
+      Boolean(shadowMode?.enabled) &&
+      !isGovernanceSelfChange &&
+      (shadowMode!.match.length === 0 || shadowMode!.match.some((pattern) => matchesActionType(pattern, command.type)));
+
     const { action, tripped } = await proposeAction(this.#pool, command, async (client) => {
       const policy = await this.#policy.forDecision(client);
       return {
@@ -121,6 +130,7 @@ export class ActionService {
         repeatBreakers: policy.breakers.flatMap((breaker) =>
           breaker.when === 'repeat' && matchesActionType(breaker.match, command.type) ? [breaker] : [],
         ),
+        shadow,
       };
     });
     if (action.status === 'approved') this.#events.approved?.(action);

@@ -2,15 +2,30 @@ import { basename } from 'node:path';
 import {
   ConflictError,
   PermissionError,
+  RISK_TIERS,
   ValidationError,
   type Actor,
+  type PolicySimulationItem,
+  type PolicySimulationResult,
   type PolicyValidationResult,
   type PolicyValidationWarning,
   type PolicyVersion,
   type PolicyVersionWithSource,
+  type RiskTier,
+  type ShadowReport,
+  type SimulationChangeKind,
 } from '@trimtab/core';
-import { activatePolicy, activePolicyVersion, countActiveAdmins, getPolicyVersion, listPolicyVersions, type Pool } from '@trimtab/db';
-import { assertGuardsItsOwnChange, parsePolicy, PolicyError, shadowedRules, type Policy } from '@trimtab/policy';
+import {
+  activatePolicy,
+  activePolicyVersion,
+  countActiveAdmins,
+  getPolicyVersion,
+  listPolicyVersions,
+  listRecentActionsForSimulation,
+  readShadowReport,
+  type Pool,
+} from '@trimtab/db';
+import { assertGuardsItsOwnChange, evaluate, parsePolicy, PolicyError, shadowedRules, type Policy } from '@trimtab/policy';
 
 /** How a policy file compares with the active policy when the server or the CLI starts. */
 export type PolicyFileStatus =
@@ -27,6 +42,21 @@ export interface PolicyGovernanceStatus {
   directActivationForced: boolean;
 }
 
+const DECISION_RANK: Record<'allow' | 'queue' | 'deny', number> = { allow: 0, queue: 1, deny: 2 };
+
+function classifySimulationChange(
+  current: { tier: RiskTier; decision: 'allow' | 'queue' | 'deny' },
+  candidate: { tier: RiskTier; decision: 'allow' | 'queue' | 'deny' },
+): SimulationChangeKind {
+  const decisionDiff = DECISION_RANK[candidate.decision] - DECISION_RANK[current.decision];
+  if (decisionDiff > 0) return 'stricter';
+  if (decisionDiff < 0) return 'looser';
+  const tierDiff = RISK_TIERS.indexOf(candidate.tier) - RISK_TIERS.indexOf(current.tier);
+  if (tierDiff > 0) return 'stricter';
+  if (tierDiff < 0) return 'looser';
+  return 'unchanged';
+}
+
 /**
  * The policy's versions (ADR 0018): which one is active, the history, and activating a new one.
  * Rating actions reads the active version through a PolicySource.
@@ -34,10 +64,92 @@ export interface PolicyGovernanceStatus {
 export class PolicyService {
   readonly #pool: Pool;
   readonly #directActivate: boolean;
+  readonly #shadowMode: { enabled: boolean; match: string[] };
 
-  constructor(pool: Pool, options: { directActivate?: boolean } = {}) {
+  constructor(pool: Pool, options: { directActivate?: boolean; shadowMode?: { enabled: boolean; match: string[] } } = {}) {
     this.#pool = pool;
     this.#directActivate = options.directActivate === true;
+    this.#shadowMode = options.shadowMode ?? { enabled: false, match: [] };
+  }
+
+  /** Computes the Shadow Mode onboarding impact report from audited shadowed evaluations (Phase 9.3). */
+  shadowReport(limit = 50): Promise<ShadowReport> {
+    return readShadowReport(this.#pool, {
+      enabled: this.#shadowMode.enabled,
+      match: [...this.#shadowMode.match],
+      limit,
+    });
+  }
+
+  /**
+   * Read-only replay simulator (Phase 9.3): evaluates the last N historical actions against both
+   * the active policy and a validated candidate YAML policy without mutating any state.
+   */
+  async simulate(input: {
+    source: string;
+    activePolicy: Policy;
+    reversible: (type: string) => boolean | undefined;
+    limit?: number;
+  }): Promise<PolicySimulationResult> {
+    const candidate = checkedPolicy(input.source);
+    const actions = await listRecentActionsForSimulation(this.#pool, input.limit ?? 100);
+    let unchangedCount = 0;
+    let stricterCount = 0;
+    let looserCount = 0;
+    let newlyAllowed = 0;
+    let newlyQueued = 0;
+    let newlyDenied = 0;
+    const changed: PolicySimulationItem[] = [];
+
+    for (const action of actions) {
+      const proposal = {
+        type: action.type,
+        agentId: action.agentId,
+        target: action.target,
+        reversible: input.reversible(action.type),
+      };
+      const cur = evaluate(input.activePolicy, proposal);
+      const next = evaluate(candidate, proposal);
+      const change = classifySimulationChange(cur, next);
+      if (change === 'unchanged') {
+        unchangedCount++;
+        continue;
+      }
+      if (change === 'stricter') stricterCount++;
+      else looserCount++;
+
+      if (cur.decision !== next.decision) {
+        if (next.decision === 'allow') newlyAllowed++;
+        else if (next.decision === 'queue') newlyQueued++;
+        else newlyDenied++;
+      }
+
+      if (changed.length < 100) {
+        changed.push({
+          actionId: action.id,
+          caseId: action.caseId,
+          agentId: action.agentId,
+          type: action.type,
+          createdAt: action.createdAt,
+          current: { tier: cur.tier, decision: cur.decision, rule: cur.rule, reason: cur.reason, limitedBy: cur.limitedBy },
+          candidate: { tier: next.tier, decision: next.decision, rule: next.rule, reason: next.reason, limitedBy: next.limitedBy },
+          change,
+        });
+      }
+    }
+
+    return {
+      activeVersion: input.activePolicy.version,
+      candidateVersion: candidate.version,
+      replayedCount: actions.length,
+      unchangedCount,
+      stricterCount,
+      looserCount,
+      newlyAllowed,
+      newlyQueued,
+      newlyDenied,
+      changed,
+    };
   }
 
   /** Whether solo-admin mode or explicit config allows direct policy activation without four-eyes T3 approval. */

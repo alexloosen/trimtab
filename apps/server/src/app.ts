@@ -93,6 +93,8 @@ export interface TenantOptions {
   config?: Config | null;
   /** Optional Slack & Teams approval webhooks/signing secrets (overrides config.chat in tests). */
   chat?: Partial<ChatApprovalOptions>;
+  /** Optional observe-only Shadow Mode settings (overrides config.shadowMode in tests). */
+  shadowMode?: { enabled: boolean; match: string[] };
   /** Releases connections held by this tenant's setup (e.g. SMTP transport) on reload or shutdown. */
   close?: () => void;
 }
@@ -250,6 +252,7 @@ export function buildApp(options: AppOptions): FastifyInstance {
         onError: logged(`Notification error${label}`),
       },
       ...(tenant.chat ? { chat: tenant.chat } : {}),
+      ...(tenant.shadowMode ? { shadowMode: tenant.shadowMode } : {}),
     } satisfies Partial<ServiceOptions>);
     const mailWatcher = tenant.mail
       ? new ImapMailWatcher(tenant.mail.imap, deliverMail(services, tenant.mail.opensCases), {

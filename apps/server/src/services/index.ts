@@ -151,6 +151,8 @@ export interface ServiceOptions {
   githubApi: GithubApi | null;
   /** Override for allowing direct admin policy activation even with multiple active admins. */
   policyDirectActivate: boolean;
+  /** Observe-only Shadow Mode settings (overrides config.shadowMode in tests). */
+  shadowMode: { enabled: boolean; match: string[] };
 }
 
 export const DEFAULT_NOTIFICATION_OPTIONS: ServiceOptions['notifications'] = {
@@ -165,7 +167,8 @@ export const DEFAULT_AUTH_OPTIONS: AuthOptions = { sessionHours: 12 };
 /** `policy` is where every service reads the policy: in production the one stored in the database (StoredPolicy). */
 export function createServices(pool: Pool, policy: PolicySource, options: Partial<ServiceOptions> = {}): Services {
   const directActivate = options.policyDirectActivate ?? options.config?.config?.policyDirectActivate ?? false;
-  const policyVersions = new PolicyService(pool, { directActivate });
+  const shadowMode = options.shadowMode ?? options.config?.config?.shadowMode ?? { enabled: false, match: [] };
+  const policyVersions = new PolicyService(pool, { directActivate, shadowMode });
   const audit = new AuditService(pool, options.anchors ?? new MemoryAnchorSink(), options.anchoring ?? DEFAULT_ANCHORING_OPTIONS);
   const callbacks = new CallbackService(pool, options.callbacks ?? DEFAULT_CALLBACK_OPTIONS);
   // Policy changes are carried out by Trimtab itself, whatever the other connectors are.
@@ -243,6 +246,7 @@ export function createServices(pool: Pool, policy: PolicySource, options: Partia
     repeatTripped: (breaker, action) => breakers.repeatTripped(breaker, action),
     decided: (action) => trustRamp.decided(action),
     acceptsCallback: (url) => callbacks.accepts(url),
+    shadowMode,
   });
   const approvals = new ApprovalMailService(pool, actions, mailer, notificationOptions);
   const configChat = options.config?.config?.chat;

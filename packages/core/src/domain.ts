@@ -748,3 +748,76 @@ export interface PolicyVersionWithSource extends PolicyVersion {
   /** The YAML as it was activated. */
   source: string;
 }
+
+/** Per-(agent, actionType) breakdown for the Shadow Mode onboarding impact report (Phase 9.3). */
+export interface ShadowReportBreakdown {
+  agentId: string;
+  actionType: string;
+  wouldQueue: number;
+  wouldDeny: number;
+  wouldTrip: number;
+}
+
+/** One historical action that Shadow Mode let through while recording what the policy would have done. */
+export interface ShadowReportEntry {
+  seq: number;
+  actionId: string;
+  caseId: string | null;
+  agentId: string;
+  actionType: string;
+  wouldHaveDecided: 'queue' | 'deny';
+  wouldHaveTier: RiskTier;
+  wouldHaveReason: string;
+  wouldHaveRule: string | null;
+  wouldHaveLimitedBy: string | null;
+  wouldHaveTripped: string | null;
+  at: string;
+}
+
+/** Onboarding impact report computed from shadowed `action.evaluated` audit entries (Phase 9.3). */
+export interface ShadowReport {
+  enabled: boolean;
+  match: string[];
+  totalEvaluated: number;
+  totalShadowed: number;
+  wouldQueue: number;
+  wouldDeny: number;
+  wouldTrip: number;
+  byAgentAndType: ShadowReportBreakdown[];
+  recent: ShadowReportEntry[];
+}
+
+export type SimulationChangeKind = 'unchanged' | 'stricter' | 'looser';
+
+export interface PolicySimulationOutcome {
+  tier: RiskTier;
+  decision: 'allow' | 'queue' | 'deny';
+  rule: string | null;
+  reason: string;
+  limitedBy: string | null;
+}
+
+export interface PolicySimulationItem {
+  actionId: string;
+  caseId: string;
+  agentId: string;
+  type: string;
+  createdAt: string;
+  current: PolicySimulationOutcome;
+  candidate: PolicySimulationOutcome;
+  change: SimulationChangeKind;
+}
+
+/** Result of replaying recent historical actions against a draft policy (Phase 9.3). */
+export interface PolicySimulationResult {
+  activeVersion: string;
+  candidateVersion: string;
+  replayedCount: number;
+  unchangedCount: number;
+  stricterCount: number;
+  looserCount: number;
+  newlyAllowed: number;
+  newlyQueued: number;
+  newlyDenied: number;
+  changed: PolicySimulationItem[];
+}

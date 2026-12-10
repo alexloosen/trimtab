@@ -33,6 +33,7 @@ import type {
   PipelineConfigUpdate,
   PolicyCatalogView,
   PolicyRollbackResult,
+  PolicySimulationResult,
   PolicyValidationResult,
   PolicyVersion,
   PolicyVersionWithSource,
@@ -49,6 +50,7 @@ import type {
   RuntimeAccess,
   RuntimeModelCatalog,
   RuntimesConfigUpdate,
+  ShadowReport,
   Switches,
   TenantConfigOverview,
   TrackRecordWithRamp,
@@ -260,6 +262,9 @@ export const api = {
   policy: () => request<Policy>('GET', '/policy'),
   policyCatalog: () => request<PolicyCatalogView>('GET', '/policy/catalog'),
   validatePolicy: (source: string) => request<PolicyValidationResult>('POST', '/policy/validate', { source }),
+  simulatePolicy: (source: string, limit = 100) =>
+    request<PolicySimulationResult>('POST', '/policy/simulate', { source, limit }),
+  shadowReport: (limit = 50) => request<ShadowReport>('GET', `/policy/shadow-report?limit=${limit}`),
   activatePolicy: (source: string, replaces: number | null, reason: string) =>
     request<PolicyVersionWithSource>('POST', '/policy/activate', { source, replaces, reason }),
   rollbackPolicyVersion: (seq: number, body: { reason?: string; mode?: 'direct' | 'propose' } = {}) =>

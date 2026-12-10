@@ -1,4 +1,4 @@
-import type { PolicyCatalogView, PolicyVersion } from '@trimtab/core';
+import type { PolicyCatalogView, PolicyVersion, ShadowReport } from '@trimtab/core';
 import { RISK_TIERS } from '@trimtab/core/domain';
 import type { Breaker, Capability, Policy, PolicyRule } from '@trimtab/policy';
 import { shadowedRules } from '@trimtab/policy/codec';
@@ -10,7 +10,7 @@ import { TierBadge } from '../components/badges.tsx';
 import { ErrorNote, PageHeader } from '../components/page.tsx';
 import { PlusIcon } from '../components/ui/Icons.tsx';
 import { Modal } from '../components/ui/Modal.tsx';
-import { StatusPill, Tabs } from '../components/ui/Primitives.tsx';
+import { StatusPill, Tabs, Disclosure } from '../components/ui/Primitives.tsx';
 import { useToast } from '../components/ui/Toast.tsx';
 import { ActorName, Time } from '../components/values.tsx';
 import { useRefresh } from '../lib/refresh.ts';
@@ -37,6 +37,7 @@ export function PolicyView({
   const policy = useResource(`policy:${version}`, api.policy);
   const versions = useResource(`policy-versions:${version}`, api.policyVersions);
   const catalogRes = useResource(`policy-catalog:${version}`, api.policyCatalog);
+  const shadowRes = useResource(`policy-shadow:${version}`, () => api.shadowReport(50));
 
   const [tab, setTab] = useState<PolicyTab>('active');
   const [editing, setEditing] = useState(Boolean(initialEditTab || initialAgentId));
@@ -103,6 +104,10 @@ export function PolicyView({
           ))
         }
       />
+
+      {shadowRes.data && (shadowRes.data.enabled || shadowRes.data.totalShadowed > 0) && (
+        <ShadowModeSection report={shadowRes.data} />
+      )}
 
       {!editing && ungrantedRoles.length > 0 && (
         <div className="callout warn" style={{ marginBottom: 18 }}>
@@ -717,4 +722,106 @@ function VersionChanges({ seq, previous }: { seq: number; previous: number }) {
   if (!sources.data) return <p className="muted">Loading…</p>;
   const [before, after] = sources.data;
   return <PolicyDiff before={before.source} after={after.source} label={`Version ${after.seq} compared with version ${before.seq}`} />;
+}
+
+function ShadowModeSection({ report }: { report: ShadowReport }) {
+  return (
+    <div className={report.enabled ? 'callout warn stack-sm' : 'callout info stack-sm'} style={{ marginBottom: 18 }}>
+      <div className="row-between" style={{ gap: 12, flexWrap: 'wrap' }}>
+        <div>
+          <strong>{report.enabled ? 'Shadow Mode is active (observe-only)' : 'Shadow Mode onboarding report'}</strong>
+          <p className="small" style={{ margin: '4px 0 0' }}>
+            {report.enabled
+              ? `Matching actions (${report.match.length > 0 ? report.match.join(', ') : 'all non-governance actions'}) are allowed through while recording what this policy would have queued, denied, or tripped. policy.change and global halt remain enforced.`
+              : 'Historical actions observed while Shadow Mode was enabled.'}
+          </p>
+        </div>
+        <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+          <span className="badge">Shadowed: {report.totalShadowed} / {report.totalEvaluated}</span>
+          <StatusPill tone="warning" label={`Would queue: ${report.wouldQueue}`} />
+          <StatusPill tone="error" label={`Would deny: ${report.wouldDeny}`} />
+          {report.wouldTrip > 0 && <StatusPill tone="error" label={`Would trip breaker: ${report.wouldTrip}`} />}
+        </div>
+      </div>
+
+      {report.byAgentAndType.length > 0 && (
+        <Disclosure title={`Shadow Mode impact breakdown (${report.byAgentAndType.length} agent/type pairs, ${report.recent.length} recent entries)`}>
+          <div className="stack-sm">
+            <div className="table-wrap">
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>Agent</th>
+                    <th>Action type</th>
+                    <th className="num">Would queue</th>
+                    <th className="num">Would deny</th>
+                    <th className="num">Would trip breaker</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {report.byAgentAndType.map((row) => (
+                    <tr key={`${row.agentId}:${row.actionType}`}>
+                      <td>
+                        <code>{row.agentId}</code>
+                      </td>
+                      <td>
+                        <code>{row.actionType}</code>
+                      </td>
+                      <td className="num">{row.wouldQueue}</td>
+                      <td className="num">{row.wouldDeny}</td>
+                      <td className="num">{row.wouldTrip}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            {report.recent.length > 0 && (
+              <div className="table-wrap">
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>Seq</th>
+                      <th>Action</th>
+                      <th>Agent</th>
+                      <th>Would have</th>
+                      <th>Reason</th>
+                      <th>When</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {report.recent.slice(0, 20).map((entry) => (
+                      <tr key={entry.seq}>
+                        <td className="mono">#{entry.seq}</td>
+                        <td>
+                          {entry.caseId ? (
+                            <a href={`#/cases/${entry.caseId}`}>
+                              <code>{entry.actionType}</code>
+                            </a>
+                          ) : (
+                            <code>{entry.actionType}</code>
+                          )}
+                        </td>
+                        <td>
+                          <code>{entry.agentId}</code>
+                        </td>
+                        <td className="nowrap">
+                          <TierBadge tier={entry.wouldHaveTier} /> {entry.wouldHaveDecided}
+                          {entry.wouldHaveTripped ? ` (breaker: ${entry.wouldHaveTripped})` : ''}
+                        </td>
+                        <td className="small">{entry.wouldHaveReason}</td>
+                        <td className="nowrap">
+                          <Time iso={entry.at} />
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </Disclosure>
+      )}
+    </div>
+  );
 }

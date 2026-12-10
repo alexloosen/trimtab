@@ -35,6 +35,24 @@ const POLICY_VALIDATE_BODY = {
   },
 } as const;
 
+const POLICY_SIMULATE_BODY = {
+  type: 'object',
+  required: ['source'],
+  additionalProperties: false,
+  properties: {
+    source: { type: 'string', minLength: 1, maxLength: 200_000 },
+    limit: { type: 'integer', minimum: 1, maximum: 500 },
+  },
+} as const;
+
+const SHADOW_REPORT_QUERY = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    limit: { type: 'integer', minimum: 1, maximum: 200 },
+  },
+} as const;
+
 interface PolicyActivateBody {
   source: string;
   replaces: number | null;
@@ -112,6 +130,29 @@ export const metaRoutes: FastifyPluginAsync = async (api) => {
     const managedRoleIds = services.runs.roles().map((role) => role.id);
     return services.policyVersions.validate(request.body.source, managedRoleIds);
   });
+
+  /** Dry-run replay simulator against recent historical actions (Phase 9.3, read-only). */
+  api.post<{ Body: { source: string; limit?: number } }>(
+    '/policy/simulate',
+    { ...admin, schema: { body: POLICY_SIMULATE_BODY } },
+    async (request) => {
+      const services = servicesOf(request);
+      const activePolicy = await services.policy.current();
+      return services.policyVersions.simulate({
+        source: request.body.source,
+        activePolicy,
+        reversible: (type) => services.actions.reversible(type),
+        limit: request.body.limit,
+      });
+    },
+  );
+
+  /** Shadow Mode onboarding impact report computed from audited shadowed evaluations (Phase 9.3). */
+  api.get<{ Querystring: { limit?: number } }>(
+    '/policy/shadow-report',
+    { ...read, schema: { querystring: SHADOW_REPORT_QUERY } },
+    async (request) => servicesOf(request).policyVersions.shadowReport(request.query.limit),
+  );
 
   /** Every version ever activated, the active one first; without their sources. */
   api.get('/policy/versions', read, async (request) => servicesOf(request).policyVersions.history());

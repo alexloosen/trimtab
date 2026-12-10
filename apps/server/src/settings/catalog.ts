@@ -81,6 +81,9 @@ export const SETTINGS: readonly SettingDescriptor[] = [
   { key: 'TRIMTAB_SLACK_SIGNING_SECRET', area: 'Chat approvals', label: 'Slack signing secret', kind: secret, help: 'Verifies HMAC signatures on interactive Slack Approve/Reject callbacks' },
   { key: 'TRIMTAB_TEAMS_WEBHOOK_URL', area: 'Chat approvals', label: 'Microsoft Teams webhook URL', kind: secret, help: 'Delivers Adaptive Card approval requests to Teams' },
   { key: 'TRIMTAB_TEAMS_SIGNING_SECRET', area: 'Chat approvals', label: 'Teams callback signing secret', kind: secret, help: 'Verifies HMAC signatures on interactive Teams Approve/Reject callbacks' },
+
+  { key: 'TRIMTAB_SHADOW_MODE', area: 'Governance', label: 'Shadow Mode (observe-only onboarding)', kind: onOff, help: 'on: evaluates and logs what Trimtab would queue/deny without blocking traffic (never bypasses policy.change or halt)' },
+  { key: 'TRIMTAB_SHADOW_MATCH', area: 'Governance', label: 'Shadow Mode action patterns', kind: text, help: 'Optional comma-separated action globs (e.g. mail.*,ticket.*); empty applies to all non-governance actions' },
 ];
 
 const BY_KEY = new Map(SETTINGS.map((setting) => [setting.key, setting]));

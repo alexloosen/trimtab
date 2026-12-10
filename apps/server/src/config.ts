@@ -96,6 +96,12 @@ export interface Config extends InstallationConfig {
     slack: { webhookUrl: string | null; signingSecret: string | null };
     teams: { webhookUrl: string | null; signingSecret: string | null };
   };
+  /** Observe-only Shadow Mode for onboarding existing workflows without blocking traffic (Phase 9.3). */
+  shadowMode: {
+    enabled: boolean;
+    /** Optional action-type glob patterns; empty means all non-governance action types. */
+    match: string[];
+  };
 }
 
 /** A setting that is "on" (the default) or "off". */
@@ -309,6 +315,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
         webhookUrl: env.TRIMTAB_TEAMS_WEBHOOK_URL?.trim() || null,
         signingSecret: env.TRIMTAB_TEAMS_SIGNING_SECRET?.trim() || null,
       },
+    },
+    shadowMode: {
+      enabled: onOff('TRIMTAB_SHADOW_MODE', env.TRIMTAB_SHADOW_MODE, 'off'),
+      match: (env.TRIMTAB_SHADOW_MATCH ?? '')
+        .split(',')
+        .map((pattern) => pattern.trim())
+        .filter(Boolean),
     },
   };
 }

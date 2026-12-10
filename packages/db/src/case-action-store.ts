@@ -381,8 +381,8 @@ export interface ActionEvaluation {
   decision: 'allow' | 'queue' | 'deny';
   reason: string;
   rule: string;
-  /** What made the decision stricter than the rule's: a missing capability, an exceeded budget, a halt or a breaker. */
-  limitedBy: 'capability' | 'budget' | 'halt' | 'breaker' | null;
+  /** What made the decision stricter than the rule's: a missing capability, an exceeded budget, a halt, a breaker, or a guardrail. */
+  limitedBy: 'capability' | 'budget' | 'halt' | 'breaker' | 'guardrail' | null;
   policyVersion: string;
 }
 
@@ -395,6 +395,11 @@ export interface ProposalRating {
   rate(usage: RecentUsage): ActionEvaluation;
   /** The policy's repeat breakers that apply to the proposal's type. */
   repeatBreakers: readonly RepeatBreaker[];
+  /**
+   * When true (Shadow Mode, Phase 9.3), actions that would be queued or denied still proceed
+   * (unless Trimtab is halted) while recording the would-be decision and breaker trip in the audit log.
+   */
+  shadow?: boolean;
 }
 
 const STATUS_FOR_DECISION: Record<ActionEvaluation['decision'], ActionStatus> = {
@@ -474,9 +479,42 @@ export async function proposeAction(
     if (input.runId) await assertRunMayPropose(client, input.runId, input.agentId, input.caseId);
     // One proposal per agent at a time, so budgets and breakers count every earlier one (ADR 0016).
     await client.query("SELECT pg_advisory_xact_lock(hashtext(current_schema() || ':agent:' || $1))", [input.agentId]);
-    const { rate, repeatBreakers } = await rating(client);
+    const { rate, repeatBreakers, shadow = false } = await rating(client);
     const rated = rate(await countRecentProposals(client, input.agentId));
-    const { evaluation, tripped } = await checkRepeats(client, input, repeatBreakers, await heldWhileHalted(client, rated));
+    const repeated = await checkRepeats(client, input, repeatBreakers, rated);
+    const halted = (await getSwitches(client)).halt;
+
+    let evaluation: ActionEvaluation;
+    let tripped: RepeatBreaker | null;
+    let shadowInfo: {
+      wouldHaveDecided: 'queue' | 'deny';
+      wouldHaveTier: RiskTier;
+      wouldHaveReason: string;
+      wouldHaveRule: string;
+      wouldHaveLimitedBy: ActionEvaluation['limitedBy'];
+      wouldHaveTripped: string | null;
+    } | null = null;
+
+    if (shadow && !halted && repeated.evaluation.decision !== 'allow') {
+      shadowInfo = {
+        wouldHaveDecided: repeated.evaluation.decision,
+        wouldHaveTier: repeated.evaluation.tier,
+        wouldHaveReason: repeated.evaluation.reason,
+        wouldHaveRule: repeated.evaluation.rule,
+        wouldHaveLimitedBy: repeated.evaluation.limitedBy,
+        wouldHaveTripped: repeated.tripped?.name ?? null,
+      };
+      evaluation = {
+        ...repeated.evaluation,
+        decision: 'allow',
+        limitedBy: null,
+        reason: `[Shadow mode] Would have ${repeated.evaluation.decision === 'deny' ? 'denied' : 'queued'} (${repeated.evaluation.tier}): ${repeated.evaluation.reason}`,
+      };
+      tripped = null;
+    } else {
+      evaluation = await heldWhileHalted(client, repeated.evaluation);
+      tripped = repeated.tripped;
+    }
 
     const status = STATUS_FOR_DECISION[evaluation.decision];
     assertTransition('proposed', status);
@@ -537,6 +575,21 @@ export async function proposeAction(
         reason: evaluation.reason,
         rule: evaluation.rule,
         limitedBy: evaluation.limitedBy,
+        ...(shadowInfo
+          ? {
+              shadowed: true,
+              wouldHave: {
+                decision: shadowInfo.wouldHaveDecided,
+                tier: shadowInfo.wouldHaveTier,
+                reason: shadowInfo.wouldHaveReason,
+                rule: shadowInfo.wouldHaveRule,
+                limitedBy: shadowInfo.wouldHaveLimitedBy,
+                tripped: shadowInfo.wouldHaveTripped,
+                agentId: action.agentId,
+                type: action.type,
+              },
+            }
+          : {}),
       },
     });
     return { action, tripped };
