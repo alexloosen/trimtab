@@ -31,6 +31,7 @@ import type {
   N8nTestRequest,
   OutboxEntry,
   PipelineConfigUpdate,
+  PlanReviewGate,
   PolicyCatalogView,
   PolicyRollbackResult,
   PolicySimulationResult,
@@ -401,6 +402,7 @@ export const api = {
   submitPullRequestReview: (id: string, review: { verdict: PullRequestReviewVerdict; body: string }) =>
     request<PullRequestEvent>('POST', `/pull-requests/${id}/review`, review),
   actions: (status?: ActionStatus) => request<Action[]>('GET', status ? `/actions?status=${status}` : '/actions'),
+  actionReviewGate: (id: string) => request<PlanReviewGate>('GET', `/actions/${id}/review-gate`),
   approve: (id: string, comment: string) => request<Action>('POST', `/actions/${id}/approve`, comment ? { comment } : {}),
   reject: (id: string, comment: string) => request<Action>('POST', `/actions/${id}/reject`, comment ? { comment } : {}),
   amend: (id: string, change: { target?: JsonObject; payload?: JsonObject; comment?: string }) =>

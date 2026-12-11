@@ -16,6 +16,62 @@ test('the default catalog covers the reference pipeline', () => {
 test('valid proposals pass', () => {
   catalog.validate({ type: 'mail.send', target: { to: 'customer@example.com' }, payload: { subject: 'Hi', body: 'Hello' } });
   catalog.validate({ type: 'pr.merge', target: { repo: 'app', pr: 17 }, payload: {} });
+  catalog.validate({
+    type: 'plan.propose',
+    target: { case: 'TT-1' },
+    payload: { summary: 'Minimal plan', plan: '1. Edit file.' },
+  });
+  catalog.validate({
+    type: 'plan.propose',
+    target: { case: 'TT-1' },
+    payload: {
+      summary: 'Structured plan',
+      plan: 'Update auth guard and add test.',
+      tasks: ['Update route guard', 'Add integration test'],
+      plannedPaths: ['apps/server/src/routes/auth.ts', 'apps/server/test/auth.test.ts'],
+      acceptanceCriteria: ['Unauthenticated requests return 401.'],
+      assumptions: ['Session cookies stay HttpOnly.'],
+      outOfScope: ['OAuth provider integration.'],
+      guidelineChecks: [
+        { guideline: 'Every route declares an auth guard', status: 'pass', note: 'Uses requireRole' },
+        { guideline: 'No schema changes needed', status: 'na' },
+      ],
+    },
+  });
+  catalog.validate({
+    type: 'plan.review',
+    target: { case: 'TT-1', planActionId: '11111111-1111-4111-8111-111111111111' },
+    payload: {
+      verdict: 'changes_requested',
+      summary: 'Missing migration test.',
+      findings: ['Add rollback test for migration 032.'],
+    },
+  });
+});
+
+test('plan.propose and plan.review reject invalid structured fields', () => {
+  assert.throws(
+    () =>
+      catalog.validate({
+        type: 'plan.propose',
+        target: { case: 'TT-1' },
+        payload: {
+          summary: 'Bad check',
+          plan: 'Details.',
+          guidelineChecks: [{ guideline: 'Layer rule', status: 'maybe' }],
+        },
+      }),
+    /guidelineChecks/,
+  );
+  assert.throws(
+    () =>
+      catalog.validate({
+        type: 'plan.review',
+        target: { case: 'TT-1', planActionId: 'not-a-uuid' },
+        payload: { verdict: 'approve', summary: 'Looks good.' },
+      }),
+    /planActionId/,
+  );
 });
 
 test('unknown types and malformed targets or payloads are rejected with every problem named', () => {

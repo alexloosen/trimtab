@@ -10,12 +10,16 @@ export const PIPELINE_EVENTS = {
   'case.opened': { source: 'string' },
   /** A mail arrived in the case; `first` if it opened the case. */
   'message.received': { first: 'boolean' },
+  /** An action was queued for human decision. */
+  'action.queued': { type: 'string', agent: 'string', tier: 'string' },
   /** An action was carried out. */
   'action.executed': { type: 'string', agent: 'string' },
   /** A person or the policy rejected an action. */
   'action.rejected': { type: 'string', agent: 'string' },
   /** Carrying out an action failed. */
   'action.failed': { type: 'string', agent: 'string' },
+  /** An automated review of an implementation plan finished: approve or changes_requested. */
+  'plan.reviewed': { agent: 'string', verdict: 'string' },
   /** An agent run ended: succeeded, failed, timed_out, cancelled or interrupted. */
   'run.finished': { agent: 'string', status: 'string' },
   /** A pull request of the case was opened. */

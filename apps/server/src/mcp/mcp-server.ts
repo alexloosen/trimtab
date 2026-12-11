@@ -236,10 +236,37 @@ function formatActionLine(a: Action): string {
   if (a.type === 'plan.propose') {
     if (typeof a.payload.summary === 'string') parts.push(`  Summary: ${a.payload.summary}`);
     if (typeof a.payload.plan === 'string') parts.push(`  Plan:\n${a.payload.plan}`);
+    if (Array.isArray(a.payload.plannedPaths) && a.payload.plannedPaths.length > 0) {
+      parts.push(`  Planned paths: ${a.payload.plannedPaths.map(String).join(', ')}`);
+    }
+    if (Array.isArray(a.payload.tasks) && a.payload.tasks.length > 0) {
+      parts.push(`  Tasks:\n${a.payload.tasks.map((item, i) => `  ${i + 1}. ${String(item)}`).join('\n')}`);
+    }
     if (Array.isArray(a.payload.acceptanceCriteria) && a.payload.acceptanceCriteria.length > 0) {
       parts.push(
         `  Acceptance criteria:\n${a.payload.acceptanceCriteria.map((item, i) => `  ${i + 1}. ${String(item)}`).join('\n')}`,
       );
+    }
+    if (Array.isArray(a.payload.assumptions) && a.payload.assumptions.length > 0) {
+      parts.push(`  Assumptions:\n${a.payload.assumptions.map((item) => `  - ${String(item)}`).join('\n')}`);
+    }
+    if (Array.isArray(a.payload.outOfScope) && a.payload.outOfScope.length > 0) {
+      parts.push(`  Out of scope:\n${a.payload.outOfScope.map((item) => `  - ${String(item)}`).join('\n')}`);
+    }
+    if (Array.isArray(a.payload.guidelineChecks) && a.payload.guidelineChecks.length > 0) {
+      const lines = a.payload.guidelineChecks
+        .filter((item): item is JsonObject => typeof item === 'object' && item !== null && !Array.isArray(item))
+        .map((item) => {
+          const note = typeof item.note === 'string' && item.note.trim() ? ` — ${item.note.trim()}` : '';
+          return `  - [${String(item.status ?? 'na')}] ${String(item.guideline ?? '')}${note}`;
+        });
+      if (lines.length > 0) parts.push(`  Guideline checks:\n${lines.join('\n')}`);
+    }
+  } else if (a.type === 'plan.review') {
+    if (typeof a.payload.verdict === 'string') parts.push(`  Verdict: ${a.payload.verdict}`);
+    if (typeof a.payload.summary === 'string') parts.push(`  Summary: ${a.payload.summary}`);
+    if (Array.isArray(a.payload.findings) && a.payload.findings.length > 0) {
+      parts.push(`  Findings:\n${a.payload.findings.map((item) => `  - ${String(item)}`).join('\n')}`);
     }
   } else if (a.type === 'ticket.create' || a.type === 'pr.open') {
     if (typeof a.payload.title === 'string') parts.push(`  Title: ${a.payload.title}`);

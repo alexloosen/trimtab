@@ -112,15 +112,46 @@ export const ACTION_TYPES: readonly ActionTypeSpec[] = [
   },
   {
     type: 'plan.propose',
-    description: 'Propose an implementation plan and acceptance criteria for human review before coding starts.',
+    description:
+      'Propose a structured implementation plan (summary, plan, tasks, plannedPaths, acceptanceCriteria, assumptions, outOfScope, guidelineChecks) for review before coding starts.',
     target: object({ case: text(200) }),
     payload: object(
       {
         summary: text(500),
         plan: text(20000),
         acceptanceCriteria: { type: 'array', items: text(500), maxItems: 30 },
+        tasks: { type: 'array', items: text(500), maxItems: 30 },
+        plannedPaths: { type: 'array', items: text(500), maxItems: 100 },
+        assumptions: { type: 'array', items: text(500), maxItems: 20 },
+        outOfScope: { type: 'array', items: text(500), maxItems: 20 },
+        guidelineChecks: {
+          type: 'array',
+          maxItems: 20,
+          items: object(
+            {
+              guideline: text(300),
+              status: { enum: ['pass', 'concern', 'na'] },
+              note: text(500),
+            },
+            ['guideline', 'status'],
+          ),
+        },
       },
       ['summary', 'plan'],
+    ),
+  },
+  {
+    type: 'plan.review',
+    description:
+      'Submit a structured automated review verdict on a proposed implementation plan ("approve" or "changes_requested") with a short summary and concise findings.',
+    target: object({ case: text(200), planActionId: UUID }),
+    payload: object(
+      {
+        verdict: { enum: ['approve', 'changes_requested'] },
+        summary: text(1000),
+        findings: { type: 'array', items: text(500), maxItems: 20 },
+      },
+      ['verdict', 'summary'],
     ),
   },
   {

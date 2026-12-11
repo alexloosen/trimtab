@@ -48,6 +48,15 @@ rules:
     run: planner
     task: The clarifier recorded the clarified requirement on the ticket. Write the specification with acceptance criteria.
 
+  - name: review-proposed-plan
+    stage: Plan review
+    on: action.queued
+    when: { type: plan.propose }
+    run: reviewer
+    task: >
+      The planner proposed an implementation plan. Review it against the customer requirement, the repository files,
+      and active project guidelines, then submit ONE structured verdict with plan_review.
+
   - name: revise-rejected-plan
     stage: Specifying
     on: action.rejected

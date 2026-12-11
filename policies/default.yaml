@@ -62,6 +62,9 @@ rules:
   - match: pr.review
     tier: T1
     reason: Structured automated code review on a pull request; reversible.
+  - match: plan.review
+    tier: T1
+    reason: Structured automated pre-code review of a proposed implementation plan; reversible.
   - match: issue.comment
     tier: T1
     reason: Reversible; the comment can be deleted.
@@ -72,6 +75,11 @@ rules:
   - match: mail.send
     tier: T2
     reason: Reaches the customer and cannot be taken back.
+  - match: plan.propose
+    paths:
+      any: ["**/migrations/**", "**/auth/**", "**/auth.*"]
+    tier: T3
+    reason: Implementation plans touching migrations or authentication require critical review before coding starts.
   - match: plan.propose
     tier: T2
     reason: Implementation plans wait for a human to review or steer before coding starts.
@@ -125,7 +133,7 @@ agents:
       - pr.comment
       - issue.comment
   reviewer:
-    may: [pr.review, pr.comment]
+    may: [plan.review, pr.review, pr.comment]
   release:
     may: [pr.merge, deploy.staging, deploy.production]
 

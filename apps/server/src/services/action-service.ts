@@ -50,8 +50,10 @@ export interface ActionEvents {
   shouldNotifyQueued?: (action: Action) => Promise<boolean>;
   /** Optional guard run before a human approves a queued action (e.g. mandatory automated PR review gate). */
   beforeApprove?: (action: Action) => Promise<void>;
-  /** Optional evidence resolver for evidence- and path-aware policy rules (Phase 8.3). */
-  resolveEvidence?: (command: ProposeActionCommand) => Promise<ProposalEvidence | undefined>;
+  /** Optional evidence resolver for evidence- and path-aware policy rules (Phase 8.3 & structured plans). */
+  resolveEvidence?: (
+    command: Pick<ProposeActionCommand, 'caseId' | 'type' | 'target' | 'payload' | 'agentId'>,
+  ) => Promise<ProposalEvidence | undefined>;
   /** A repeat breaker held this proposal (ADR 0015); awaited, so the agent hears back once it is stopped. */
   repeatTripped?: (breaker: string, action: Action) => Promise<void>;
   /** A person decided it (the trust ramp looks at the track record, ADR 0020); awaited, never throws. */
@@ -166,6 +168,15 @@ export class ActionService {
     }
     this.#catalog.validate({ type: action.type, target, payload });
     const comment = command.comment?.trim() || null;
+    const evidence = this.#events.resolveEvidence
+      ? await this.#events.resolveEvidence({
+          caseId: action.caseId,
+          type: action.type,
+          target,
+          payload,
+          agentId: action.agentId,
+        })
+      : undefined;
     return amendAction(this.#pool, id, {
       target,
       payload,
@@ -178,6 +189,7 @@ export class ActionService {
           agentId: before.agentId,
           target,
           reversible: this.reversible(before.type),
+          ...(evidence ? { evidence } : {}),
         });
         const evaluation = this.#applyGuardrails(policy, before.type, target, payload, baseEvaluation);
         if (evaluation.decision === 'deny') {

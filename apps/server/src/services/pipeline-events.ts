@@ -33,10 +33,17 @@ export async function pipelineEventOf(pool: Pool, entry: AuditEntry): Promise<Pi
     attributes,
   });
 
+  if (entry.eventType === 'action.evaluated' && payload.decision === 'queue' && entry.subject.type === 'action') {
+    const action = await getAction(pool, entry.subject.id);
+    return event('action.queued', { type: action.type, agent: action.agentId, tier: action.riskTier ?? text(payload.tier) });
+  }
   const actionEvent =
     ACTION_EVENTS[entry.eventType] ?? (entry.eventType === 'action.evaluated' && payload.decision === 'deny' ? 'action.rejected' : null);
   if (actionEvent && entry.subject.type === 'action') {
     const action = await getAction(pool, entry.subject.id);
+    if (actionEvent === 'action.executed' && action.type === 'plan.review') {
+      return event('plan.reviewed', { agent: action.agentId, verdict: text(action.payload.verdict) });
+    }
     return event(actionEvent, { type: action.type, agent: action.agentId });
   }
   const pullRequestEvent = PULL_REQUEST_EVENTS[entry.eventType];

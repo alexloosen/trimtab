@@ -1,0 +1,89 @@
+@echo off
+setlocal enabledelayedexpansion
+
+title Trimtab
+cd /d "%~dp0"
+
+rem Read PORT from .env if configured (default: 4100).
+set "TRIMTAB_PORT=4100"
+if exist ".env" (
+  for /f "usebackq eol=# tokens=1,* delims==" %%A in (".env") do (
+    if /i "%%A"=="PORT" (
+      set "TRIMTAB_PORT=%%~B"
+      set "TRIMTAB_PORT=!TRIMTAB_PORT: =!"
+    )
+  )
+)
+
+echo.
+echo ============================================================
+echo   Restarting Trimtab (http://127.0.0.1:%TRIMTAB_PORT%)
+echo ============================================================
+echo.
+
+rem 1. Make sure Postgres is running (if Docker is available).
+where docker >nul 2>nul
+if %errorlevel%==0 (
+  echo [1/4] Ensuring Postgres container is running...
+  docker compose up -d --wait postgres
+  if errorlevel 1 (
+    echo.
+    echo [WARN] Could not start Postgres via Docker Compose. Continuing anyway...
+    echo.
+  )
+) else (
+  echo [1/4] Docker not found on PATH; assuming Postgres is already running.
+)
+
+rem 2. Rebuild the web console so all UI changes are active.
+echo [2/4] Building console...
+call npm.cmd run build
+if errorlevel 1 (
+  echo.
+  echo [ERROR] Console build failed. Trimtab was not restarted.
+  pause
+  exit /b 1
+)
+
+rem 3. If installed as a Windows service named "trimtab", restart the service.
+sc query trimtab >nul 2>nul
+if %errorlevel%==0 (
+  echo [3/4] Stopping Trimtab Windows service...
+  net stop trimtab >nul 2>nul
+  echo [4/4] Starting Trimtab Windows service...
+  net start trimtab
+  if errorlevel 1 (
+    echo.
+    echo [ERROR] Could not start the trimtab service. Try running this file as Administrator.
+    pause
+    exit /b 1
+  )
+  echo.
+  echo Trimtab service restarted: http://127.0.0.1:%TRIMTAB_PORT%
+  pause
+  exit /b 0
+)
+
+rem 3b. Otherwise stop any running local Trimtab process (supervisor, server, or port listener).
+echo [3/4] Stopping any running Trimtab server on port %TRIMTAB_PORT%...
+powershell -NoProfile -ExecutionPolicy Bypass -Command ^
+  "$port = [int]'%TRIMTAB_PORT%';" ^
+  "$pids = New-Object System.Collections.Generic.HashSet[int];" ^
+  "Get-CimInstance Win32_Process -Filter \"Name='node.exe'\" | Where-Object { $_.CommandLine -match 'apps[/\\]server[/\\]src[/\\](main|server)\.ts' } | ForEach-Object { [void]$pids.Add([int]$_.ProcessId) };" ^
+  "Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue | ForEach-Object { [void]$pids.Add([int]$_.OwningProcess) };" ^
+  "foreach ($id in $pids) { if ($id -gt 0) { Write-Host \"  Stopping PID $id\"; Stop-Process -Id $id -Force -ErrorAction SilentlyContinue } }"
+
+timeout /t 1 /nobreak >nul
+
+rem 4. Start Trimtab (auto-migrates Postgres, serves API + built console).
+echo [4/4] Starting Trimtab...
+echo.
+echo Open http://127.0.0.1:%TRIMTAB_PORT% in your browser. Press Ctrl+C to stop.
+echo.
+call npm.cmd start
+if errorlevel 1 (
+  echo.
+  echo [ERROR] Trimtab exited with an error.
+  pause
+  exit /b 1
+)

@@ -56,6 +56,8 @@ export interface ExecutionHooks {
   pullRequestTracked?: (action: Action, pullRequest: OpenedPullRequest) => void;
   /** An automated `pr.review` action recorded a structured verdict on a tracked pull request. */
   pullRequestReviewed?: (action: Action, pullRequest: PullRequest) => void;
+  /** An automated `plan.review` action recorded a structured verdict on a queued implementation plan. */
+  planReviewed?: (action: Action) => void;
 }
 
 export class ExecutionService {
@@ -84,6 +86,7 @@ export class ExecutionService {
       const result = undoneTypeOf(action.type) === null ? await connector.execute(action, context) : await this.#compensate(connector, action, context);
       const completed = await completeAction(this.#pool, action.id, result);
       await this.#recordArtifacts(completed, result).catch(() => undefined);
+      if (completed.type === 'plan.review') this.#hooks.planReviewed?.(completed);
       return completed;
     } catch (error) {
       return failAction(this.#pool, action.id, error instanceof Error ? error.message : String(error));

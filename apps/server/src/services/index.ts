@@ -1,5 +1,5 @@
 import { defaultCatalog, type ConnectorCatalog, type GithubApi } from '@trimtab/connectors';
-import { DEFAULT_TENANT_ID } from '@trimtab/core';
+import { DEFAULT_TENANT_ID, normalizeRepoPaths, type PlanReviewGate, type RiskTier } from '@trimtab/core';
 import type { Pool } from '@trimtab/db';
 import { ActionService } from './action-service.ts';
 import { AgentRunService, DEFAULT_RUNNER_OPTIONS, type RunnerOptions } from './agent-run-service.ts';
@@ -18,6 +18,12 @@ import { DEFAULT_EXECUTION_OPTIONS, ExecutionService, type ExecutionOptions } fr
 import { FirstAdminService } from './first-admin-service.ts';
 import { MessageService } from './message-service.ts';
 import { DEFAULT_PIPELINE_OPTIONS, PipelineService, type PipelineOptions } from './pipeline-service.ts';
+import {
+  assertPlanReviewCompleteForApproval,
+  automatedPlanReviewEnabled,
+  computePlanReviewGate,
+  planReviewGateById,
+} from './plan-review-gate.ts';
 import { IncidentService } from './incident-service.ts';
 import { PolicyChangeService } from './policy-change-service.ts';
 import { PolicyConnector } from './policy-connector.ts';
@@ -53,6 +59,7 @@ export * from './first-admin-service.ts';
 export * from './message-service.ts';
 export * from './pipeline-service.ts';
 export * from './pipeline-events.ts';
+export * from './plan-review-gate.ts';
 export * from './incident-service.ts';
 export * from './policy-change-service.ts';
 export * from './policy-connector.ts';
@@ -117,6 +124,8 @@ export interface Services {
   contextPacks: ContextPackService;
   /** Role improvement proposals derived from recurring human amendments and rejections (Phase 9.1). */
   roleImprovements: RoleImprovementService;
+  /** Computed automated plan-review status for a `plan.propose` action. */
+  planReviewGate: (actionId: string) => Promise<PlanReviewGate>;
 }
 
 export interface ServiceOptions {
@@ -178,6 +187,10 @@ export function createServices(pool: Pool, policy: PolicySource, options: Partia
     Boolean(pipelineOptions.pipeline?.rules.some((rule) => rule.run === 'reviewer' && (rule.on === 'pr.opened' || rule.on === 'pr.updated')));
   const tenantId = options.tenantId ?? DEFAULT_TENANT_ID;
   const runs = new AgentRunService(pool, options.runner ?? DEFAULT_RUNNER_OPTIONS, async () => (await policy.current()).costBudgets, tenantId);
+  const planReviewPolicy = {
+    automatedPlanReviewEnabled: (tier: RiskTier | null) => automatedPlanReviewEnabled(pipelineOptions.pipeline, tier),
+    hasActiveReviewer: (caseId: string) => runs.hasActiveRun(caseId, 'reviewer'),
+  };
   const pullRequests = new PullRequestService(pool, options.githubApi ?? null, {
     automatedReviewEnabled,
     hasActiveReviewer: (caseId) => runs.hasActiveRun(caseId, 'reviewer'),
@@ -202,6 +215,20 @@ export function createServices(pool: Pool, policy: PolicySource, options: Partia
         })
         .catch(() => undefined);
     },
+    planReviewed: (reviewAction) => {
+      // Release held human notifications for the queued plan now that automated plan review finished.
+      const planActionId = typeof reviewAction.target.planActionId === 'string' ? reviewAction.target.planActionId : null;
+      if (!planActionId) return;
+      void actions
+        .get(planActionId)
+        .then((plan) => {
+          if (plan.type === 'plan.propose' && plan.status === 'queued') {
+            void approvals.notifyQueued(plan);
+            void chatApprovals.notifyQueued(plan);
+          }
+        })
+        .catch(() => undefined);
+    },
   });
   const { mailer, ...notificationOptions } = options.notifications ?? DEFAULT_NOTIFICATION_OPTIONS;
   // Actions and approvals depend on each other (notifications and replies), as do actions and
@@ -217,14 +244,27 @@ export function createServices(pool: Pool, policy: PolicySource, options: Partia
       if (action.type === 'pr.merge' && typeof action.target.repo === 'string' && typeof action.target.pr === 'number') {
         return !(await pullRequests.isReviewBlocking(action.target.repo, action.target.pr));
       }
+      if (action.type === 'plan.propose') {
+        return !(await computePlanReviewGate(pool, action, planReviewPolicy)).blocked;
+      }
       return true;
     },
     beforeApprove: async (action) => {
       if (action.type === 'pr.merge' && typeof action.target.repo === 'string' && typeof action.target.pr === 'number') {
         await pullRequests.assertReviewCompleteForApproval(action.target.repo, action.target.pr);
       }
+      if (action.type === 'plan.propose') {
+        await assertPlanReviewCompleteForApproval(pool, action, planReviewPolicy);
+      }
     },
     resolveEvidence: async (command) => {
+      if (command.type === 'plan.propose') {
+        const rawPaths = Array.isArray(command.payload.plannedPaths)
+          ? command.payload.plannedPaths.filter((item): item is string => typeof item === 'string')
+          : [];
+        const touchedPaths = normalizeRepoPaths(rawPaths);
+        return touchedPaths.length > 0 ? { touchedPaths } : undefined;
+      }
       if (command.type !== 'pr.merge' && command.type !== 'pr.open' && command.type !== 'git.push') return undefined;
       let headSha: string | null = typeof command.payload.commit === 'string' ? command.payload.commit : null;
       let reviewerApproved: boolean | undefined;
@@ -309,5 +349,6 @@ export function createServices(pool: Pool, policy: PolicySource, options: Partia
     verifications,
     contextPacks,
     roleImprovements,
+    planReviewGate: (actionId) => planReviewGateById(pool, actionId, planReviewPolicy),
   };
 }

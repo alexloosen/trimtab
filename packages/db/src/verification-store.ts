@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import {
+  normalizeRepoPaths,
   NotFoundError,
   type Actor,
   type ActorType,
@@ -74,7 +75,7 @@ export async function recordVerificationArtifact(pool: Pool, input: RecordVerifi
     const exists = await client.query<{ id: string }>('SELECT id FROM cases WHERE id = $1 FOR SHARE', [input.caseId]);
     if (!exists.rows[0]) throw new NotFoundError('Case', input.caseId);
 
-    const touchedPaths = (input.touchedPaths ?? []).map((p) => p.replace(/\\/g, '/').replace(/^\.\//, '').trim()).filter(Boolean);
+    const touchedPaths = normalizeRepoPaths(input.touchedPaths ?? []);
     const checks = input.checks ?? [];
     const screenshots = input.screenshots ?? [];
 

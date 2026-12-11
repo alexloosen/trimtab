@@ -169,7 +169,12 @@ test('case_actions exposes approved plans and decision comments so downstream ag
     payload: {
       summary: 'Grant immunity during dash movement frames.',
       plan: '1. Toggle isDashImmune in DashController.\n2. Guard TakeDamage.',
+      plannedPaths: ['src/DashController.ts', 'src/PlayerHealth.ts'],
+      tasks: ['Add isDashImmune flag', 'Guard TakeDamage'],
       acceptanceCriteria: ['Player ignores damage while dashing.', 'Immunity clears on cancel.'],
+      assumptions: ['Kill zones bypass standard damage.'],
+      outOfScope: ['Visual invulnerability shader.'],
+      guidelineChecks: [{ guideline: 'Keep combat logic pure', status: 'pass', note: 'No I/O in DashController' }],
     },
   });
   const actionId = (proposed.structuredContent as { id: string }).id;
@@ -184,8 +189,13 @@ test('case_actions exposes approved plans and decision comments so downstream ag
   const overview = await call(implementer, 'case_actions', { caseId });
   assert.match(overview.text, /plan\.propose by planner: approved \(T2\)/);
   assert.match(overview.text, /Grant immunity during dash movement frames\./);
+  assert.match(overview.text, /Planned paths: src\/DashController\.ts, src\/PlayerHealth\.ts/);
+  assert.match(overview.text, /1\. Add isDashImmune flag/);
   assert.match(overview.text, /Toggle isDashImmune in DashController\./);
   assert.match(overview.text, /1\. Player ignores damage while dashing\./);
+  assert.match(overview.text, /Assumptions:\n {2}- Kill zones bypass standard damage\./);
+  assert.match(overview.text, /Out of scope:\n {2}- Visual invulnerability shader\./);
+  assert.match(overview.text, /\[pass\] Keep combat logic pure — No I\/O in DashController/);
   assert.match(overview.text, /Looks good, keep kill zones lethal\./);
   const actions = (overview.structuredContent as { actions: { payload: { summary: string } }[] }).actions;
   assert.equal(actions[0]?.payload.summary, 'Grant immunity during dash movement frames.');

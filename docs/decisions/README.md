@@ -40,6 +40,7 @@ One short record per decision a newcomer would otherwise question. Records are n
 | [0034](0034-structured-configuration-and-live-reload.md) | Structured configuration API and per-tenant live reload | Accepted, extends 0023, 0029, 0031, 0033 |
 | [0035](0035-in-app-policy-editor-and-solo-admin-activation.md) | In-app policy editor and solo-admin activation | Accepted, extends 0018, 0019 |
 | [0036](0036-containerized-agent-sandbox.md) | Containerized agent sandbox | Accepted, extends 0010, 0028 |
+| [0037](0037-structured-plans-and-plan-review.md) | Structured implementation plans and automated plan-review gate | Accepted, extends 0011, 0012 |
 
 ## Template
 

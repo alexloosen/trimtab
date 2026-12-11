@@ -822,3 +822,44 @@ export interface PolicySimulationResult {
   newlyDenied: number;
   changed: PolicySimulationItem[];
 }
+
+export const PLAN_GUIDELINE_STATUSES = ['pass', 'concern', 'na'] as const;
+export type PlanGuidelineStatus = (typeof PLAN_GUIDELINE_STATUSES)[number];
+
+/** One structured check of an implementation plan against an active project guideline / context pack. */
+export interface PlanGuidelineCheck {
+  guideline: string;
+  status: PlanGuidelineStatus;
+  note?: string;
+}
+
+/** Computed automated plan-review status for a queued `plan.propose` action. */
+export interface PlanReviewGate {
+  /** Whether automated plan review is required before human approval (pipeline rule or active reviewer run). */
+  required: boolean;
+  /** Whether human approval and notifications are currently blocked waiting for automated plan review. */
+  blocked: boolean;
+  /** Whether a reviewer agent run is currently queued or running on the case. */
+  reviewerActive: boolean;
+  verdict: 'approve' | 'changes_requested' | null;
+  summary: string | null;
+  findings: string[];
+  reviewActionId: string | null;
+  reason: string | null;
+}
+
+/**
+ * Normalizes repository-relative file paths for path-aware policy evaluation and verification artifacts:
+ * converts backslashes to `/`, strips leading `./` and `/`, trims whitespace, drops empties, and deduplicates.
+ */
+export function normalizeRepoPaths(paths: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const raw of paths) {
+    const clean = raw.trim().replace(/\\/g, '/').replace(/^(\.\/)+/, '').replace(/^\/+/, '');
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    result.push(clean);
+  }
+  return result;
+}

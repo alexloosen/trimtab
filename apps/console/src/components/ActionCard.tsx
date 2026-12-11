@@ -1,4 +1,4 @@
-import type { Action, JsonObject, PullRequestWithEvents } from '@trimtab/core';
+import type { Action, JsonObject, PlanGuidelineCheck, PlanReviewGate, PullRequestWithEvents } from '@trimtab/core';
 import { fieldsOf } from '@trimtab/core/domain';
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../api.ts';
@@ -16,6 +16,67 @@ function text(value: unknown): string | null {
   return typeof value === 'string' && value !== '' ? value : null;
 }
 
+function stringList(value: unknown): string[] {
+  return Array.isArray(value)
+    ? value.filter((item): item is string => typeof item === 'string' && item.trim() !== '')
+    : [];
+}
+
+function guidelineChecksOf(value: unknown): PlanGuidelineCheck[] {
+  if (!Array.isArray(value)) return [];
+  const checks: PlanGuidelineCheck[] = [];
+  for (const item of value) {
+    if (typeof item !== 'object' || item === null || Array.isArray(item)) continue;
+    const rec = item as Record<string, unknown>;
+    const guideline = text(rec.guideline);
+    const status = rec.status;
+    if (!guideline || (status !== 'pass' && status !== 'concern' && status !== 'na')) continue;
+    const note = text(rec.note);
+    checks.push({ guideline, status, ...(note ? { note } : {}) });
+  }
+  return checks;
+}
+
+function PlanReviewBanner({ gate }: { gate: PlanReviewGate | null }) {
+  if (!gate) return null;
+  if (gate.blocked) {
+    return (
+      <div className="plan-review-box waiting">
+        <div className="plan-review-head">
+          <span className="plan-check-pill warn">{gate.reviewerActive ? 'Review running' : 'Review pending'}</span>
+          <strong>Automated plan review</strong>
+        </div>
+        <p className="small" style={{ margin: 0 }}>
+          {gate.reason ?? 'Waiting for automated plan review before human approval.'}
+        </p>
+      </div>
+    );
+  }
+  if (!gate.verdict) return null;
+  const approved = gate.verdict === 'approve';
+  return (
+    <div className={`plan-review-box ${approved ? 'approved' : 'changes'}`}>
+      <div className="plan-review-head">
+        <span className={`plan-check-pill ${approved ? 'pass' : 'concern'}`}>
+          {approved ? 'Plan review: Approved' : 'Plan review: Changes requested'}
+        </span>
+      </div>
+      {gate.summary && (
+        <p className="small" style={{ margin: 0 }}>
+          {gate.summary}
+        </p>
+      )}
+      {gate.findings.length > 0 && (
+        <ul className="plan-list small">
+          {gate.findings.map((finding, index) => (
+            <li key={index}>{finding}</li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
 /**
  * Mails are shown the way the customer would get them, policy changes as what they change;
  * everything else as the fields of target and payload.
@@ -23,10 +84,12 @@ function text(value: unknown): string | null {
 function ActionContent({
   action,
   matchedPull,
+  planGate,
   unifiedPr = false,
 }: {
   action: Action;
   matchedPull: PullRequestWithEvents | null;
+  planGate: PlanReviewGate | null;
   unifiedPr?: boolean;
 }) {
   if (action.type === 'policy.change' && typeof action.payload.source === 'string' && typeof action.payload.replaces === 'number') {
@@ -40,13 +103,57 @@ function ActionContent({
   if (action.type === 'plan.propose') {
     const summary = text(action.payload.summary);
     const plan = text(action.payload.plan);
-    const criteria = Array.isArray(action.payload.acceptanceCriteria)
-      ? action.payload.acceptanceCriteria.filter((item): item is string => typeof item === 'string' && item.trim() !== '')
-      : [];
+    const tasks = stringList(action.payload.tasks);
+    const plannedPaths = stringList(action.payload.plannedPaths);
+    const criteria = stringList(action.payload.acceptanceCriteria);
+    const assumptions = stringList(action.payload.assumptions);
+    const outOfScope = stringList(action.payload.outOfScope);
+    const checks = guidelineChecksOf(action.payload.guidelineChecks);
     return (
       <div className="plan-preview">
+        <PlanReviewBanner gate={planGate} />
         {summary && <p className="plan-summary">{summary}</p>}
+        {checks.length > 0 && (
+          <div className="plan-section">
+            <h4>Guideline checks</h4>
+            <ul className="plan-checks">
+              {checks.map((check, index) => (
+                <li key={index} className={`plan-check-item ${check.status}`}>
+                  <span className={`plan-check-pill ${check.status}`}>
+                    {check.status === 'pass' ? 'Pass' : check.status === 'concern' ? 'Concern' : 'N/A'}
+                  </span>
+                  <span>
+                    <strong>{check.guideline}</strong>
+                    {check.note && <span className="muted"> — {check.note}</span>}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+        {plannedPaths.length > 0 && (
+          <div className="plan-section">
+            <h4>Planned paths ({plannedPaths.length})</h4>
+            <div className="plan-paths">
+              {plannedPaths.map((filePath) => (
+                <code key={filePath} className="plan-path-chip">
+                  {filePath}
+                </code>
+              ))}
+            </div>
+          </div>
+        )}
         {plan && <p className="mail-body">{plan}</p>}
+        {tasks.length > 0 && (
+          <div className="plan-criteria">
+            <h4>Implementation tasks</h4>
+            <ol>
+              {tasks.map((item, index) => (
+                <li key={index}>{item}</li>
+              ))}
+            </ol>
+          </div>
+        )}
         {criteria.length > 0 && (
           <div className="plan-criteria">
             <h4>Acceptance criteria</h4>
@@ -55,6 +162,61 @@ function ActionContent({
                 <li key={index}>{item}</li>
               ))}
             </ol>
+          </div>
+        )}
+        {(assumptions.length > 0 || outOfScope.length > 0) && (
+          <div className="plan-meta-grid">
+            {assumptions.length > 0 && (
+              <div className="plan-section">
+                <h4>Assumptions</h4>
+                <ul className="plan-list">
+                  {assumptions.map((item, index) => (
+                    <li key={index}>{item}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            {outOfScope.length > 0 && (
+              <div className="plan-section">
+                <h4>Out of scope</h4>
+                <ul className="plan-list">
+                  {outOfScope.map((item, index) => (
+                    <li key={index}>{item}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  }
+  if (action.type === 'plan.review') {
+    const verdict = action.payload.verdict === 'approve' ? 'approve' : 'changes_requested';
+    const summary = text(action.payload.summary);
+    const findings = stringList(action.payload.findings);
+    const planActionId = text(action.target.planActionId);
+    return (
+      <div className="plan-preview">
+        <div className="plan-review-head">
+          <span className={`plan-check-pill ${verdict === 'approve' ? 'pass' : 'concern'}`}>
+            {verdict === 'approve' ? 'Approved' : 'Changes requested'}
+          </span>
+          {planActionId && (
+            <span className="muted small">
+              for plan <code>{planActionId.slice(0, 8)}</code>
+            </span>
+          )}
+        </div>
+        {summary && <p className="plan-summary">{summary}</p>}
+        {findings.length > 0 && (
+          <div className="plan-section">
+            <h4>Findings</h4>
+            <ul className="plan-list">
+              {findings.map((finding, index) => (
+                <li key={index}>{finding}</li>
+              ))}
+            </ul>
           </div>
         )}
       </div>
@@ -387,10 +549,19 @@ export function ActionCard({
   const matchedPull = isPrAction
     ? (candidatePulls.find((candidate) => candidate.repo === action.target.repo && candidate.number === action.target.pr) ?? null)
     : null;
+  const isPlanAction = action.type === 'plan.propose';
+  const planGateRes = useResource(
+    isPlanAction ? `plan-review-gate:${action.id}:${version}` : `plan-review-gate:skip:${action.id}`,
+    () => (isPlanAction ? api.actionReviewGate(action.id) : Promise.resolve(null)),
+    isPlanAction && action.status === 'queued' ? 5000 : undefined,
+  );
+  const planGate = isPlanAction ? (planGateRes.data ?? null) : null;
   const reviewBlockedReason =
     action.type === 'pr.merge' && matchedPull?.reviewGate?.blocked
       ? (matchedPull.reviewGate.reason ?? 'Waiting for automated review to finish before merging.')
-      : null;
+      : isPlanAction && planGate?.blocked
+        ? (planGate.reason ?? 'Waiting for automated plan review before approving.')
+        : null;
 
   return (
     <article className={`card action-card tier-edge-${(action.riskTier ?? 't3').toLowerCase()}`}>
@@ -428,7 +599,7 @@ export function ActionCard({
       {isEditing ? (
         <AmendForm action={action} onDone={() => setEditing(false)} />
       ) : (
-        <ActionContent action={action} matchedPull={matchedPull} unifiedPr={unifiedPr} />
+        <ActionContent action={action} matchedPull={matchedPull} planGate={planGate} unifiedPr={unifiedPr} />
       )}
       <AmendmentNote action={action} />
 

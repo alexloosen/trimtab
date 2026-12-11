@@ -288,7 +288,7 @@ All routes are under `/api`. Agents authenticate with `Authorization: Bearer <to
 | `POST` | `/cases/:id/pipeline/pause` · `/resume` | approver | Stop or restart the pipeline for one case |
 | `POST` | `/cases` | agent or approver | Open a case (`title`, optional `source`, `externalRef`, `url`, `description`). If `description` is set, it is stored as the case's opening brief message. With an `externalRef` (e.g. `clickup:<task id>` or `owner/repo#42`) that a case has already, that case comes back with `200` instead: one ticket, one case ([ADR 0026](decisions/0026-cases-for-things-in-other-systems.md)) |
 | `POST` | `/actions` | agent | Propose an action as the agent of the token (`caseId`, `type`, `target`, `payload`, `reason`, optional `compensation`, and `callbackUrl` for an n8n workflow waiting for the outcome); the policy decides at once |
-| `GET` | `/actions?status=&caseId=` · `/actions/:id` | auditor | Actions, oldest first |
+| `GET` | `/actions?status=&caseId=` · `/actions/:id` · `/actions/:id/review-gate` | auditor | Actions, oldest first; automated plan-review status & findings for `plan.propose` ([ADR 0037](decisions/0037-structured-plans-and-plan-review.md)) |
 | `POST` | `/actions/:id/approve` · `/actions/:id/reject` | approver | Decide a queued action (optional `comment`) |
 | `POST` | `/actions/:id/amend` | approver | Change a queued action's `target` and/or `payload` before deciding (optional `comment`); re-checked by catalog and policy, both versions audited |
 | `GET` | `/audit?afterSeq=&limit=&caseId=` · `/audit/verify` | auditor | Read the audit log page by page; verify the hash chain and its anchors |

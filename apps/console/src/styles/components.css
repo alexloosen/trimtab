@@ -1280,7 +1280,8 @@
   color: var(--text);
 }
 
-.plan-criteria h4 {
+.plan-criteria h4,
+.plan-section h4 {
   margin: 0 0 6px;
   font-size: 12px;
   text-transform: uppercase;
@@ -1288,11 +1289,123 @@
   color: var(--muted);
 }
 
-.plan-criteria ol {
+.plan-criteria ol,
+.plan-list {
   margin: 0;
   padding-left: 20px;
   display: flex;
   flex-direction: column;
   gap: 4px;
   font-size: 13.5px;
+}
+
+.plan-paths {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.plan-path-chip {
+  font-family: var(--mono);
+  font-size: 12px;
+  padding: 2px 7px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  word-break: break-all;
+}
+
+.plan-checks {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.plan-check-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.plan-check-pill {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.plan-check-pill.pass {
+  color: var(--ok);
+  background: var(--ok-soft);
+}
+
+.plan-check-pill.concern {
+  color: var(--danger);
+  background: var(--danger-soft);
+}
+
+.plan-check-pill.warn {
+  color: var(--warn);
+  background: var(--warn-soft);
+}
+
+.plan-check-pill.na {
+  color: var(--muted);
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+
+.plan-review-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.plan-review-box.waiting {
+  border-color: var(--warn);
+  background: var(--warn-soft);
+}
+
+.plan-review-box.approved {
+  border-color: var(--ok);
+  background: var(--ok-soft);
+}
+
+.plan-review-box.changes {
+  border-color: var(--danger);
+  background: var(--danger-soft);
+}
+
+.plan-review-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.plan-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+@media (max-width: 640px) {
+  .plan-meta-grid {
+    grid-template-columns: 1fr;
+  }
 }

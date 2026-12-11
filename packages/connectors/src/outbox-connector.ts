@@ -19,6 +19,7 @@ const SUMMARIES: Record<string, (action: Action) => string> = {
   'issue.comment': (a) => `Comment on ${str(a.target.repo)}#${str(a.target.issue)}`,
   'issue.close': (a) => `Closed ${str(a.target.repo)}#${str(a.target.issue)}`,
   'plan.propose': (a) => `Plan for ${str(a.target.case)}: ${str(a.payload.summary)}`,
+  'plan.review': (a) => `Plan review (${str(a.payload.verdict)}) for ${str(a.target.case)}: ${str(a.payload.summary)}`,
   'deploy.staging': (a) => `Deployed ${str(a.target.app)} ${str(a.payload.version)} to staging`,
   'deploy.production': (a) => `Deployed ${str(a.target.app)} ${str(a.payload.version)} to production`,
   'crm.contact.update': (a) => `Updated contact ${str(a.target.contact)}`,

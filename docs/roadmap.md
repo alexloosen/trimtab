@@ -420,3 +420,14 @@ Work packages, in this order (each ends with green CI and updated docs):
    - As built: `packages/core/src/guardrails.ts` provides browser-safe deterministic secret detectors (AWS, GitHub, OpenAI, Anthropic, Google, Slack, Trimtab tokens, JWTs, PEM private keys, Bearer headers) and checksum-validated PII detectors (Luhn credit cards, ISO 13616 IBANs, US SSNs, plus tenant-configurable custom regexes) with `redactSecretsInPayload` so raw leaked secrets never enter Postgres or `audit_entries`. `packages/policy` adds an optional `guardrails:` YAML block (`secrets: deny|escalate|off`, `pii: deny|escalate|off`, `match`, `customPatterns`, defaulting to `secrets: deny`, `pii: escalate` across built-in outbound actions and all n8n webhooks). `ActionService` enforces guardrails on both `propose` and `amend` (immune to Shadow Mode) and records redacted `guardrailFindings` (`limitedBy: 'guardrail'`) in `action.evaluated`; Console **Policy** displays the active guardrail settings.
 
 **Phase 9 done ✅ (2026-12-10).** All four work packages are implemented and verified with unit and Postgres integration tests: role improvement proposals from recurring human corrections (migration 030), interactive Slack & Microsoft Teams T2 approvals with verified user mapping and HMAC verification (migration 031), observe-only Shadow Mode with onboarding impact reports & read-only historical policy replay simulation, and deterministic secret & PII payload guardrails with automatic redaction on denied proposals.
+
+## Phase 10 – Spec-driven planning & pre-code review
+
+**Goal:** Catch specification gaps, ghost file paths, and project guideline violations *before* coding agents spend tokens — using Trimtab's native action gateway, path-aware policies, and review gates instead of external markdown-only CLI workflows.
+
+Work packages:
+
+1. ✅ **Structured implementation plans & automated plan-review gate** (2026-12-11, [ADR 0037](decisions/0037-structured-plans-and-plan-review.md)).
+   - Backward-compatible structured fields on `plan.propose` (`tasks`, `plannedPaths`, `assumptions`, `outOfScope`, `guidelineChecks`) with normalized `plannedPaths` fed into path-aware policy evaluation on both `propose` and `amend` (shipped `policies/default.yaml` escalates plans touching `**/migrations/**`, `**/auth/**`, or `**/auth.*` to `T3`).
+   - Built-in `plan.review` (`T1`, granted to `reviewer`), `action.queued` and `plan.reviewed` pipeline events, and an automated plan-review gate (`review-proposed-plan` in `pipelines/customer-request.yaml`) that holds human notifications and approval until `reviewer` finishes, then surfaces verdicts and findings directly in the plan card (`GET /api/actions/:id/review-gate`).
+   - Updated `planner`, `implementer`, and `reviewer` role instructions, formatted MCP `case_actions` output, rich plan cards in `ActionCard`, and a structured `plan.propose` editor in `AmendForm`.

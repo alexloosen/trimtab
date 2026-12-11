@@ -99,6 +99,10 @@ export const actionRoutes: FastifyPluginAsync = async (api) => {
     servicesOf(request).actions.get(request.params.id),
   );
 
+  api.get<{ Params: IdParams }>('/actions/:id/review-gate', { ...read, schema: { params: ID_PARAMS } }, async (request) =>
+    servicesOf(request).planReviewGate(request.params.id),
+  );
+
   const decisionOptions = {
     onRequest: requireRole('approver'),
     schema: DECISION_SCHEMA,

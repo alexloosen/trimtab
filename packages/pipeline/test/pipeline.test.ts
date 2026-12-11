@@ -112,3 +112,44 @@ rules:
     /may set either run\/task or propose, not both/,
   );
 });
+
+test('action.queued and plan.reviewed events match structured plan review rules', () => {
+  const shipped = parsePipeline(SHIPPED);
+  assert.deepEqual(
+    rulesFor(shipped, event('action.queued', { type: 'plan.propose', agent: 'planner', tier: 'T2' })).map((r) => r.name),
+    ['review-proposed-plan'],
+  );
+  assert.deepEqual(
+    rulesFor(shipped, event('action.queued', { type: 'mail.send', agent: 'clarifier', tier: 'T2' })).map((r) => r.name),
+    [],
+  );
+
+  const custom = parsePipeline(`
+id: plan-flow
+rules:
+  - name: review-t3-plan
+    stage: Plan review
+    on: action.queued
+    when: { type: plan.propose, tier: T3 }
+    run: reviewer
+    task: Review critical plan.
+  - name: revise-plan
+    stage: Specifying
+    on: plan.reviewed
+    when: { verdict: changes_requested }
+    run: planner
+    task: Address plan review findings.
+`);
+  assert.deepEqual(
+    rulesFor(custom, event('action.queued', { type: 'plan.propose', agent: 'planner', tier: 'T2' })).map((r) => r.name),
+    [],
+  );
+  assert.deepEqual(
+    rulesFor(custom, event('action.queued', { type: 'plan.propose', agent: 'planner', tier: 'T3' })).map((r) => r.name),
+    ['review-t3-plan'],
+  );
+  assert.deepEqual(
+    rulesFor(custom, event('plan.reviewed', { agent: 'reviewer', verdict: 'changes_requested' })).map((r) => r.name),
+    ['revise-plan'],
+  );
+});
