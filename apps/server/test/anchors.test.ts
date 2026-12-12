@@ -133,3 +133,45 @@ test('admins can anchor on demand over the API; the verify endpoint reports the 
   assert.equal(status.ok && status.latestAnchor?.seq, anchor.seq);
   assert.equal((await api.inject({ method: 'POST', url: '/api/audit/anchor' }, 'approver')).statusCode, 403);
 });
+
+test('ten viewers share a check and scheduled full verification catches older edits', async (t) => {
+  const reads = t.mock.method(anchors, 'readAll');
+  const results = await Promise.all(Array.from({ length: 10 }, () => services.audit.status()));
+  assert.equal(reads.mock.callCount(), 1);
+  assert.equal(results[0]?.state, 'current');
+  await api.openCase();
+  await services.audit.refresh();
+  const status = await services.audit.status();
+  assert.equal(status.fullAt, results[0]?.fullAt);
+  assert.equal(status.chain?.checked, (await api.auditEntries()).length);
+  await bypassTrigger("UPDATE audit_entries SET payload = '{\"changed\":true}' WHERE seq = 1");
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 3_601_000 });
+  assert.equal((await services.audit.status()).state, 'stale');
+  await services.audit.refresh();
+  assert.equal((await services.audit.status()).state, 'broken');
+});
+
+test('failed anchor reads leave an unavailable status and manual verification can recover', async (t) => {
+  t.mock.method(anchors, 'readAll', async () => { throw new Error('offline'); }, { times: 1 });
+  assert.equal((await services.audit.status()).state, 'unavailable');
+  assert.equal((await services.audit.verify()).ok, true);
+  assert.equal((await services.audit.status()).state, 'current');
+});
+
+test('new audit payloads omit recognized credentials before sealing', async () => {
+  const secret = 'tt_' + 'z'.repeat(43);
+  await api.inject({ method: 'POST', url: '/api/cases', payload: { title: 'Request ' + secret, source: 'mail' } }, 'admin');
+  const log = JSON.stringify(await api.auditEntries());
+  assert.equal(log.includes(secret), false);
+  assert.ok(log.includes('REDACTED'));
+  assert.ok((await services.audit.verify()).ok);
+});
+
+test('liveness and guarded readiness distinguish an unanchored installation', async () => {
+  assert.equal((await api.inject({ method: 'GET', url: '/api/health' }, 'anonymous')).statusCode, 200);
+  assert.equal((await api.inject({ method: 'GET', url: '/api/ready' }, 'anonymous')).statusCode, 401);
+  assert.equal((await services.readiness()).ready, false);
+  await services.audit.anchorNow();
+  await services.audit.verify();
+  assert.equal((await services.readiness()).ready, true);
+});

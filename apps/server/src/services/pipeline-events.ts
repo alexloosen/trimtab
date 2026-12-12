@@ -23,7 +23,7 @@ const ACTION_EVENTS: Record<string, PipelineEventName> = {
  * The pipeline event an audit entry stands for, if any (ADR 0012). Entries without a case, and
  * the pipeline's own entries, are none.
  */
-export async function pipelineEventOf(pool: Pool, entry: AuditEntry): Promise<PipelineEvent | null> {
+export async function pipelineEventOf(pool: Pool, entry: AuditEntry, allowSimulated = true): Promise<PipelineEvent | null> {
   const { caseId, payload } = entry;
   if (!caseId) return null;
   const event = (name: PipelineEventName, attributes: PipelineEvent['attributes']): PipelineEvent => ({
@@ -44,6 +44,8 @@ export async function pipelineEventOf(pool: Pool, entry: AuditEntry): Promise<Pi
     ACTION_EVENTS[entry.eventType] ?? (entry.eventType === 'action.evaluated' && payload.decision === 'deny' ? 'action.rejected' : null);
   if (actionEvent && entry.subject.type === 'action') {
     const action = await getAction(pool, entry.subject.id);
+    if (actionEvent === 'action.executed' && !allowSimulated && !['plan.propose', 'plan.review'].includes(action.type) &&
+        (payload.mode === 'simulated' || action.execution?.result?.simulated === true)) return null;
     if (actionEvent === 'action.executed' && action.type === 'plan.review') {
       if (typeof action.target.planActionId !== 'string' || typeof action.target.planRevision !== 'number') return null;
       const plan = await getAction(pool, action.target.planActionId);

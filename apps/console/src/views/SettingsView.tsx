@@ -5,6 +5,7 @@ import { ErrorNote, PageHeader } from '../components/page.tsx';
 import { CatalogIcon, CpuIcon, PipelineIcon, PlugIcon, ServerIcon, SettingsIcon } from '../components/ui/Icons.tsx';
 import { useRefresh } from '../lib/refresh.ts';
 import { useResource } from '../lib/resource.ts';
+import { ExecutionHolds } from '../components/ExecutionHolds.tsx';
 import type { SettingsSection } from '../lib/router.ts';
 import { can, useSession } from '../lib/session.ts';
 import { ActionsTab } from './settings/ActionsTab.tsx';
@@ -80,6 +81,7 @@ export function SettingsView({ section }: { section: SettingsSection }) {
         ))}
       </nav>
 
+      <ExecutionHolds />
       {loadError && <ErrorNote error={loadError} />}
       {loading && <p className="muted">Loading settings…</p>}
 

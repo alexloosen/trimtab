@@ -312,3 +312,22 @@ test('amending a queued action invalidates previously emailed approval codes so 
   const refused = await auditOf('approval.reply_refused');
   assert.equal(refused.length, 1);
 });
+
+test('a failed notice retries for that recipient without executing the queued action', async t => {
+  const failures: unknown[] = [];
+  services = createServices(context.pool, fixedPolicy(context.policy), {
+    notifications: { ...DEFAULT_NOTIFICATION_OPTIONS, mailer, onError: error => failures.push(error) },
+  });
+  t.mock.method(mailer, 'send', async () => { throw new Error('offline'); }, { times: 1 });
+  const queued = await proposeQueued();
+  assert.equal(failures.length, 1);
+  assert.equal(mailer.sent.length, 0);
+  assert.equal((await services.readiness()).metrics.failedNotices, 1);
+  await context.pool.query('UPDATE action_followups SET retry_at = now()');
+  await services.execution.retryFollowups();
+  await services.execution.retryFollowups();
+  assert.equal(mailer.sent.length, 1);
+  assert.equal((await services.readiness()).metrics.failedNotices, 0);
+  assert.equal((await services.actions.get(queued.id)).status, 'queued');
+  assert.equal((await api.auditEntries()).at(-1)?.eventType, 'followup.recovered');
+});

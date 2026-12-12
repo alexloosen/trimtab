@@ -81,6 +81,13 @@ export type ChainStatus =
     }
   | { ok: false; checked: number; seq: number; reason: string };
 
+export interface AuditStatus {
+  state: 'current' | 'stale' | 'unavailable' | 'broken';
+  checkedAt: string | null;
+  fullAt: string | null;
+  chain: ChainStatus | null;
+}
+
 export type ChainCheck =
   | { ok: true; checked: number; cursor: ChainCursor }
   | { ok: false; checked: number; seq: number; reason: string };

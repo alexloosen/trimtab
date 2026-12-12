@@ -110,6 +110,7 @@ export interface Services {
   approvals: ApprovalMailService;
   /** Interactive Slack & Microsoft Teams T2 approval cards and signed callbacks (Phase 9.2). */
   chatApprovals: ChatApprovalService;
+  readiness: () => Promise<{ ready: boolean; issues: string[]; metrics: Awaited<ReturnType<ExecutionService['metrics']>> }>;
   execution: ExecutionService;
   audit: AuditService;
   /** What the tenant is connected to and how it is set up, for people to see. */
@@ -183,7 +184,11 @@ export function createServices(pool: Pool, policy: PolicySource, options: Partia
   const callbacks = new CallbackService(pool, options.callbacks ?? DEFAULT_CALLBACK_OPTIONS);
   // Policy changes are carried out by Trimtab itself, whatever the other connectors are.
   const catalog = (options.catalog ?? defaultCatalog()).with(new PolicyConnector(policyVersions));
-  const pipelineOptions = options.pipeline ?? DEFAULT_PIPELINE_OPTIONS;
+  const requiredRealActions = options.config?.config?.requiredRealActions ?? [];
+  const pipelineOptions = {
+    ...(options.pipeline ?? DEFAULT_PIPELINE_OPTIONS),
+    allowSimulated: !requiredRealActions.length && !catalog.connectors().some(({ connector }) => connector.id !== 'policy' && connector.describe().real),
+  };
   const automatedReviewEnabled = () =>
     Boolean(pipelineOptions.pipeline?.rules.some((rule) => rule.run === 'reviewer' && (rule.on === 'pr.opened' || rule.on === 'pr.updated')));
   const tenantId = options.tenantId ?? DEFAULT_TENANT_ID;
@@ -198,6 +203,8 @@ export function createServices(pool: Pool, policy: PolicySource, options: Partia
     hasActiveReviewer: (caseId) => runs.hasActiveRun(caseId, 'reviewer'),
   });
   const execution = new ExecutionService(pool, catalog, options.execution ?? DEFAULT_EXECUTION_OPTIONS, {
+    retryNotice: (action, recipient) => approvals.retry(action, recipient),
+    requiredRealActions,
     beforeMerge: action => pullRequests.assertMergeAllowed(action),
     pullRequestTracked: (action, pullRequest) => {
       // Hold human PR notifications until automated review finishes when a reviewer pipeline rule is active.
@@ -347,6 +354,22 @@ export function createServices(pool: Pool, policy: PolicySource, options: Partia
     reports: new ReportService(pool, tenantId, policy, audit),
     approvals,
     chatApprovals,
+    readiness: async () => {
+      const [metrics, status] = await Promise.all([execution.metrics(), audit.status()]);
+      const issues: string[] = [];
+      if (metrics.queueSeconds > 300) issues.push('Approved action waiting longer than five minutes');
+      if (metrics.failedNotices || metrics.failedArtifacts) issues.push('Follow-up failures');
+      if (metrics.uncertain || metrics.staleRuns) issues.push('Stale jobs');
+      if (status.state !== 'current') issues.push('Audit verification ' + status.state);
+      const chain = status.chain;
+      if (chain?.ok && chain.lastSeq && (!chain.latestAnchor || (chain.lastSeq > chain.latestAnchor.seq &&
+          Date.now() - Date.parse(chain.latestAnchor.anchoredAt) > 2 * (options.anchoring ?? DEFAULT_ANCHORING_OPTIONS).intervalMs))) {
+        issues.push('Audit anchor missing or overdue');
+      }
+      if (execution.heldTypes().length) issues.push('Required connectors unavailable');
+      if (options.runner?.sandbox?.required && options.runner.sandbox.network === 'none') issues.push('Offline isolated runner cannot reach MCP');
+      return { ready: issues.length === 0, issues, metrics };
+    },
     execution,
     audit,
     setup,

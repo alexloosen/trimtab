@@ -102,6 +102,11 @@ export const metaRoutes: FastifyPluginAsync = async (api) => {
 
   api.get('/health', async () => ({ ok: true }));
 
+  api.get('/ready', read, async (request, reply) => {
+    const status = await servicesOf(request).readiness();
+    return reply.code(status.ready ? 200 : 503).send(status);
+  });
+
   api.get('/cockpit', read, async (request) => {
     const services = servicesOf(request);
     const budget = services.pipeline.pipeline?.maxUsdPerDay ?? null;

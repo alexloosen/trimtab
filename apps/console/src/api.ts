@@ -17,6 +17,7 @@ import type {
   ConnectionTestResult,
   ConnectorActionTypeView,
   ConnectorOverviewView,
+  ExecutionMode,
   ContextPack,
   GithubConfigUpdate,
   GithubTestRequest,
@@ -193,6 +194,7 @@ export interface SetupArea {
 }
 
 export interface CatalogEntry {
+  mode: ExecutionMode;
   type: string;
   description: string;
   readOnly: boolean;
@@ -379,6 +381,7 @@ export const api = {
   pauseCasePipeline: (caseId: string) => request<CasePipeline>('POST', `/cases/${caseId}/pipeline/pause`),
   resumeCasePipeline: (caseId: string) => request<CasePipeline>('POST', `/cases/${caseId}/pipeline/resume`),
   switches: () => request<Switches>('GET', '/switches'),
+  executionHolds: () => request<string[]>('GET', '/execution/holds'),
   catalog: () => request<CatalogEntry[]>('GET', '/catalog'),
   rollbackPlan: (caseId: string) => request<RollbackItem[]>('GET', `/cases/${caseId}/rollback`),
   rollback: (caseId: string, reason: string, options: { from?: string; payload?: JsonObject } = {}) =>

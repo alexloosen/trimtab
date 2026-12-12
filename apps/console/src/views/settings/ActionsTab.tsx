@@ -2,6 +2,9 @@ import type { ConnectorOverviewView, JsonObject } from '@trimtab/core';
 import { useState } from 'react';
 import { TierBadge } from '../../components/badges.tsx';
 import { SchemaFields } from '../../components/SchemaFields.tsx';
+import { api } from '../../api.ts';
+import { useResource } from '../../lib/resource.ts';
+import { ErrorNote } from '../../components/page.tsx';
 import { SearchIcon } from '../../components/ui/Icons.tsx';
 import { StatusPill, Tabs } from '../../components/ui/Primitives.tsx';
 import { Json } from '../../components/values.tsx';
@@ -13,7 +16,9 @@ const HANDLING: Record<'allow' | 'queue' | 'deny', string> = {
 };
 
 export function ActionsTab({ connectors }: { connectors: ConnectorOverviewView[] }) {
-  const [filter, setFilter] = useState<'all' | 'real' | 'simulated'>('all');
+  const catalog = useResource('execution-modes', api.catalog);
+  const modes = new Map(catalog.data?.map(item => [item.type, item.mode]));
+  const [filter, setFilter] = useState<'all' | 'real' | 'simulated' | 'internal' | 'unavailable'>('all');
   const [query, setQuery] = useState('');
 
   const rows = connectors.flatMap((connector) =>
@@ -25,8 +30,7 @@ export function ActionsTab({ connectors }: { connectors: ConnectorOverviewView[]
 
   const normalized = query.trim().toLowerCase();
   const filtered = rows.filter(({ connector, spec }) => {
-    if (filter === 'real' && !connector.real) return false;
-    if (filter === 'simulated' && connector.real) return false;
+    if (filter !== 'all' && filter !== modes.get(spec.type)) return false;
     if (!normalized) return true;
     return (
       spec.type.toLowerCase().includes(normalized) ||
@@ -35,11 +39,11 @@ export function ActionsTab({ connectors }: { connectors: ConnectorOverviewView[]
     );
   });
 
-  const realCount = rows.filter((r) => r.connector.real).length;
-  const simCount = rows.filter((r) => !r.connector.real).length;
+  const count = (mode: string) => rows.filter(row => modes.get(row.spec.type) === mode).length;
 
   return (
     <div className="stack">
+      {catalog.error && <ErrorNote error={catalog.error} />}
       <div className="toolbar">
         <div className="search-box">
           <SearchIcon size={15} />
@@ -54,8 +58,10 @@ export function ActionsTab({ connectors }: { connectors: ConnectorOverviewView[]
         <Tabs
           tabs={[
             { id: 'all', label: 'All', count: rows.length },
-            { id: 'real', label: 'Real', count: realCount },
-            { id: 'simulated', label: 'Simulated', count: simCount },
+            { id: 'real', label: 'Real', count: count('real') },
+            { id: 'simulated', label: 'Simulated', count: count('simulated') },
+            { id: 'internal', label: 'Internal', count: count('internal') },
+            { id: 'unavailable', label: 'Unavailable', count: count('unavailable') },
           ]}
           active={filter}
           onChange={setFilter}
@@ -81,7 +87,8 @@ export function ActionsTab({ connectors }: { connectors: ConnectorOverviewView[]
                   {spec.route && <p className="muted small">→ {spec.route}</p>}
                 </td>
                 <td className="nowrap">
-                  <StatusPill tone={connector.real ? 'connected' : 'simulated'} label={connector.name} />
+                  <StatusPill tone={modes.get(spec.type) === 'real' ? 'connected' : 'simulated'} label={modes.get(spec.type) ?? 'Unknown'} />
+                  {modes.get(spec.type) === 'real' && <p className="small">{connector.name}</p>}
                 </td>
                 <td className="wide">
                   <p>{spec.description}</p>

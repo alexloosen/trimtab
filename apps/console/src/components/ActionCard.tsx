@@ -356,6 +356,7 @@ function Reversibility({ type, suggestion }: { type: string; suggestion: JsonObj
   return (
     <div className={undo?.restores ? 'reversibility' : 'reversibility irreversible'}>
       <p style={{ margin: 0 }}>
+        <strong>Execution · {entry.mode === 'unavailable' ? 'Held until a real connector is available' : entry.mode}</strong>{' '}
         {!undo && 'Trimtab cannot undo this once it is carried out.'}
         {undo?.restores && `Trimtab can undo this once it is carried out: ${undo.how.charAt(0).toLowerCase()}${undo.how.slice(1)}.`}
         {undo && !undo.restores && `This can't be taken back once it is carried out, only answered: undoing ${undo.how.charAt(0).toLowerCase()}${undo.how.slice(1)}.`}

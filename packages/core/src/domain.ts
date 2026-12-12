@@ -632,6 +632,8 @@ export function stricterTier(a: RiskTier, b: RiskTier): RiskTier {
   return RISK_TIERS.indexOf(a) >= RISK_TIERS.indexOf(b) ? a : b;
 }
 
+export type ExecutionMode = 'real' | 'internal' | 'simulated' | 'unavailable';
+
 export interface ActionExecution {
   startedAt: string;
   finishedAt: string | null;

@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { beforeEach, test } from 'node:test';
 import type { Action, OutboxEntry } from '@trimtab/core';
 import { ConnectorCatalog, OutboxConnector, type ActionTypeSpec, type Connector } from '@trimtab/connectors';
-import { createServices } from '../src/services/index.ts';
+import { loadConfig } from '../src/config.ts';
+import { createServices, pipelineEventOf } from '../src/services/index.ts';
 import { apiClient, useTestApp, fixedPolicy } from './helpers.ts';
 
 const context = useTestApp();
@@ -105,7 +106,7 @@ test('an execution interrupted by a crash is retried, without recording the effe
   const outbox = (await api.inject({ method: 'GET', url: '/api/outbox' }, 'auditor')).json<OutboxEntry[]>();
   assert.equal(outbox.length, 1);
   const retry = (await api.auditEntries()).filter((e) => e.eventType === 'action.executing').at(-1);
-  assert.deepEqual(retry?.payload, { attempt: 2, retry: true });
+  assert.deepEqual(retry?.payload, { attempt: 2, retry: true, effectId: action.id });
 });
 
 test('an execution in progress is not picked up a second time', async () => {
@@ -151,4 +152,62 @@ test('the catalog is readable for everyone logged in', async () => {
   );
   assert.ok(types.every((type) => specs.some((s) => s.type === `${type}.undo`) === specs.find((s) => s.type === type)?.undoable));
   assert.equal((await api.inject({ method: 'GET', url: '/api/catalog' }, 'anonymous')).statusCode, 401);
+});
+
+test('a required connector disappearing holds approved work and simulated effects cannot advance a strict pipeline', async () => {
+  const config = loadConfig({ TRIMTAB_REQUIRED_REAL_ACTIONS: 'mail.send' });
+  const strict = createServices(context.pool, fixedPolicy(context.policy), {
+    config: { config, publicUrl: 'http://localhost:4100', anchorMinutes: 0 },
+  });
+  const opened = await api.openCase();
+  const action = await api.propose(token, opened.id);
+  await strict.actions.decide(action.id, { approve: true, by: { type: 'human', id: 'approver' }, revision: action.revision });
+  assert.equal(await strict.execution.drain(), 0);
+  assert.equal((await getAction(action.id)).status, 'approved');
+  assert.equal((await strict.execution.outbox()).length, 0);
+  assert.equal(strict.execution.modeFor('mail.send'), 'unavailable');
+  assert.equal(strict.execution.modeFor('plan.propose'), 'internal');
+  assert.equal(strict.execution.modeFor('ticket.create'), 'simulated');
+  await context.services.execution.drain();
+  const event = (await api.auditEntries()).find(entry => entry.subject.id === action.id && entry.eventType === 'action.executed');
+  assert.ok(event);
+  assert.equal(event.payload.mode, 'simulated');
+  assert.equal(await pipelineEventOf(context.pool, event, false), null);
+  assert.equal((await pipelineEventOf(context.pool, event, true))?.name, 'action.executed');
+});
+
+test('an uncertain real delivery cannot be resent by a replacement worker', async () => {
+  const opened = await api.openCase();
+  const action = await api.propose(token, opened.id);
+  await api.inject({ method: 'POST', url: '/api/actions/' + action.id + '/approve', payload: { revision: action.revision } }, 'approver');
+  let deliveries = 0;
+  const remote: Connector = {
+    id: 'real',
+    describe: () => ({ real: true, name: 'Test', details: [] }),
+    actionTypes: [{ type: 'mail.send', description: 'Delivery', target: { type: 'object' }, payload: { type: 'object' } }],
+    execute: async () => { deliveries++; return { summary: 'Accepted', accepted: true }; },
+  };
+  const services = createServices(context.pool, fixedPolicy(context.policy), { catalog: new ConnectorCatalog([remote]) });
+  await services.execution.runOnce();
+  await context.pool.query(`UPDATE actions SET status = 'executing', execution_started_at = now() - interval '1 hour',
+    execution_result = NULL, execution_finished_at = NULL WHERE id = $1`, [action.id]);
+  await services.execution.drain();
+  assert.equal(deliveries, 1);
+  const stopped = await getAction(action.id);
+  assert.match(stopped.execution?.error ?? '', /Reconcile/);
+  assert.equal(stopped.execution?.attempts, 1);
+  assert.equal((await api.auditEntries()).at(-1)?.eventType, 'action.failed');
+});
+
+test('a failed completion transaction leaves an accepted effect for reconciliation', async () => {
+  const action = await api.propose(token, (await api.openCase()).id);
+  await api.inject({ method: 'POST', url: '/api/actions/' + action.id + '/approve', payload: { revision: action.revision } }, 'approver');
+  await context.pool.query("ALTER TABLE actions ADD CONSTRAINT simulate_storage_outage CHECK (status <> 'executed')");
+  try {
+    await assert.rejects(context.services.execution.runOnce(), /simulate_storage_outage/);
+    assert.equal((await getAction(action.id)).status, 'executing');
+    assert.equal((await context.services.execution.outbox()).length, 1);
+  } finally {
+    await context.pool.query('ALTER TABLE actions DROP CONSTRAINT simulate_storage_outage');
+  }
 });

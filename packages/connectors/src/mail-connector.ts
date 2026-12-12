@@ -170,6 +170,14 @@ export class MailConnector implements Connector {
     return { ...sent, summary: `Retracted the mail to ${String(original.target.to)}: ${String(sent.summary)}` };
   }
 
+  async reconcile(action: Action, context: ExecutionContext): Promise<ConnectorResult | null> {
+    if (action.type !== 'mail.send') return null;
+    const messageId = `action-${action.id}@${this.#domain}`;
+    const sent = (await context.case.messages()).find(message => message.direction === 'out' && message.messageId === messageId);
+    if (!sent) return null;
+    return { summary: `Mail to ${String(action.target.to)}: ${sent.subject} (sent before a retry)`, messageId, sent: true };
+  }
+
   async execute(action: Action, context: ExecutionContext): Promise<ConnectorResult> {
     const to = String(action.target.to);
     const subjectGiven = String(action.payload.subject);
@@ -193,7 +201,7 @@ export class MailConnector implements Connector {
       return { summary: `Draft saved for ${to}: ${subject}`, messageId, draft: true };
     }
 
-    if (messages.some((m) => m.messageId === messageId)) {
+    if (messages.some((m) => m.direction === 'out' && m.messageId === messageId)) {
       return { summary: `Mail to ${to}: ${subject} (sent before a retry)`, messageId, sent: true };
     }
     await this.#transport.sendMail(mail);

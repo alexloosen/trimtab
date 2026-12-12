@@ -2,6 +2,7 @@ import type { OutboxEntry } from '@trimtab/core';
 import { api } from '../api.ts';
 import { Empty, ErrorNote, PageHeader } from '../components/page.tsx';
 import { Json, Time } from '../components/values.tsx';
+import { ExecutionHolds } from '../components/ExecutionHolds.tsx';
 import { useRefresh } from '../lib/refresh.ts';
 import { useResource } from '../lib/resource.ts';
 
@@ -51,15 +52,17 @@ export function OutboxView() {
       <PageHeader title="Outbox">
         <span className="muted">Effects of executed actions. Simulated: nothing here has left Trimtab. Newest first.</span>
       </PageHeader>
+      <ExecutionHolds />
       {outbox.error && <ErrorNote error={outbox.error} />}
       {outbox.data?.length === 0 && (
-        <Empty title="Nothing executed yet.">Approved actions appear here once the executor has carried them out.</Empty>
+        <Empty title="No simulated effects.">Real deliveries do not appear in this list.</Empty>
       )}
       <div className="stack">
         {outbox.data?.map((entry) => (
           <article key={entry.actionId} className="card outbox-entry">
             <header className="action-head">
               <code className="action-type">{entry.type}</code>
+              <span className="badge">Simulated</span>
               <span>{entry.summary}</span>
               <span className="spacer" />
               <span className="muted small">

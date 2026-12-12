@@ -1,4 +1,4 @@
-import { ConflictError, type AuditAnchor, type AuditEntry, type ChainStatus } from '@trimtab/core';
+import { ConflictError, type AuditAnchor, type AuditStatus, type AuditEntry, type ChainStatus } from '@trimtab/core';
 import { getAuditHashes, getAuditHead, readAudit, verifyAudit, type AuditQuery, type Pool } from '@trimtab/db';
 import type { AnchorSink } from './anchor-sinks.ts';
 
@@ -37,6 +37,14 @@ export class AuditService {
   readonly #options: AnchoringOptions;
   #timer: ReturnType<typeof setInterval> | undefined;
 
+  #verificationTimer?: ReturnType<typeof setInterval>;
+  #running?: Promise<ChainStatus>;
+  #runningFull = false;
+  #chain: ChainStatus | null = null;
+  #checkedAt: string | null = null;
+  #fullAt: string | null = null;
+  #unavailable = false;
+
   constructor(pool: Pool, anchors: AnchorSink, options: AnchoringOptions = DEFAULT_ANCHORING_OPTIONS) {
     this.#pool = pool;
     this.#anchors = anchors;
@@ -59,14 +67,58 @@ export class AuditService {
     return { entries, nextAfterSeq: entries.at(-1)?.seq ?? query.afterSeq ?? 0 };
   }
 
+  async status(): Promise<AuditStatus> {
+    if (!this.#chain && !this.#unavailable) {
+      await this.refresh().catch(this.#options.onError);
+    }
+    const stale = !this.#checkedAt || Date.now() - Date.parse(this.#checkedAt) > 90_000;
+    const state = this.#unavailable ? 'unavailable' : !this.#chain?.ok ? 'broken' : stale ? 'stale' : 'current';
+    return { state, checkedAt: this.#checkedAt, fullAt: this.#fullAt, chain: this.#chain };
+  }
+
+  verify(): Promise<ChainStatus> {
+    return this.refresh(true);
+  }
+
+  async refresh(forceFull = false): Promise<ChainStatus> {
+    if (this.#running) {
+      if (!forceFull || this.#runningFull) return this.#running;
+      await this.#running;
+      return this.verify();
+    }
+    const previous = this.#chain;
+    const full = forceFull || !previous?.ok || !this.#fullAt || Date.now() - Date.parse(this.#fullAt) >= 3_600_000;
+    this.#runningFull = full;
+    this.#running = this.#check(full ? undefined : previous);
+    try {
+      this.#chain = await this.#running;
+      this.#checkedAt = new Date().toISOString();
+      if (full) this.#fullAt = this.#checkedAt;
+      this.#unavailable = false;
+      return this.#chain;
+    } catch (error) {
+      this.#unavailable = true;
+      throw error;
+    } finally {
+      this.#running = undefined;
+    }
+  }
+
   /**
    * Verifies the hash chain, then every anchor against it. The chain alone detects changed,
    * removed and reordered entries; the anchors also detect cut-off newest entries and a chain
    * that was edited and completely re-hashed.
    */
-  async verify(): Promise<ChainStatus> {
-    const chain = await verifyAudit(this.#pool);
-    if (!chain.ok) return { ok: false, checked: chain.checked, seq: chain.seq, reason: chain.reason };
+  async #check(previous?: Extract<ChainStatus, { ok: true }>): Promise<ChainStatus> {
+    if (previous?.lastSeq) {
+      const hashes = await getAuditHashes(this.#pool, [previous.lastSeq]);
+      if (hashes.get(previous.lastSeq) !== previous.lastHash) {
+        return { ok: false, checked: 0, seq: previous.lastSeq, reason: 'previously verified head changed or disappeared' };
+      }
+    }
+    const cursor = previous && { nextSeq: previous.lastSeq + 1, prevHash: previous.lastHash };
+    const chain = await verifyAudit(this.#pool, cursor);
+    if (!chain.ok) return { ok: false, checked: (previous?.lastSeq ?? 0) + chain.checked, seq: chain.seq, reason: chain.reason };
     const lastSeq = chain.cursor.nextSeq - 1;
 
     const anchors = await this.#anchors.readAll();
@@ -78,7 +130,7 @@ export class AuditService {
       if (anchor.seq > lastSeq) {
         return {
           ok: false,
-          checked: chain.checked,
+          checked: (previous?.lastSeq ?? 0) + chain.checked,
           seq: anchor.seq,
           reason: `the log ends at entry ${lastSeq}, but entry ${anchor.seq} was anchored on ${formatTime(anchor.anchoredAt)}: the newest entries are missing`,
         };
@@ -86,7 +138,7 @@ export class AuditService {
       if (hashes.get(anchor.seq) !== anchor.hash) {
         return {
           ok: false,
-          checked: chain.checked,
+          checked: (previous?.lastSeq ?? 0) + chain.checked,
           seq: anchor.seq,
           reason: `the entry differs from its anchor of ${formatTime(anchor.anchoredAt)}: the log was rewritten`,
         };
@@ -94,7 +146,7 @@ export class AuditService {
     }
     return {
       ok: true,
-      checked: chain.checked,
+      checked: (previous?.lastSeq ?? 0) + chain.checked,
       lastSeq,
       lastHash: chain.cursor.prevHash,
       latestAnchor: anchors.at(-1) ?? null,
@@ -126,13 +178,17 @@ export class AuditService {
     if (this.#timer) return;
     const run = () => this.anchorNow().catch(this.#options.onError);
     this.#timer = setInterval(run, this.#options.intervalMs);
-    void run();
+    const check = () => this.refresh().catch(this.#options.onError);
+    this.#verificationTimer = setInterval(check, 30_000);
+    void run().then(check);
   }
 
   /** Stops the schedule and anchors one last time, so a clean shutdown leaves nothing unanchored. */
   async stopAnchoring(): Promise<void> {
     if (!this.#timer) return;
     clearInterval(this.#timer);
+    clearInterval(this.#verificationTimer);
+    await this.#running?.catch(this.#options.onError);
     this.#timer = undefined;
     await this.anchorNow().catch(this.#options.onError);
   }

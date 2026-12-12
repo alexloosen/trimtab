@@ -125,6 +125,8 @@ export interface Connector {
    * Returns a JSON result that is stored with the action and shown in the audit log. It always has
    * `summary`, one line saying what happened. Throws on failure.
    */
+  /** Read-only recovery after a crash. Null means a person must reconcile with the provider. */
+  reconcile?(action: Action, context: ExecutionContext): Promise<ConnectorResult | null>;
   execute(action: Action, context: ExecutionContext): Promise<ConnectorResult>;
   /** How it undoes its types (ADRs 0017, 0027); the catalog offers a `<type>.undo` type for each. */
   undo?: readonly UndoMethod[];

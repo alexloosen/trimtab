@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parsePipeline, unknownRoles, type Pipeline } from '@trimtab/pipeline';
-import { AGENT_RUNTIMES, DEFAULT_TENANT_ID, isAgentRuntime, RUNTIME_API_KEYS, type AgentRuntime } from '@trimtab/core';
+import { AGENT_RUNTIMES, DEFAULT_TENANT_ID, isActionType, isAgentRuntime, RUNTIME_API_KEYS, type AgentRuntime } from '@trimtab/core';
 import { parsePolicy, type Policy } from '@trimtab/policy';
 import type { GithubConnectorSettings, SmtpSettings } from '@trimtab/connectors';
 import type { ImapSettings } from './mail/imap-watcher.ts';
@@ -41,6 +41,7 @@ export interface InstallationConfig {
 
 export interface Config extends InstallationConfig {
   protectedMerges: Map<string, MergeProtection>;
+  requiredRealActions: string[];
   policyFile: string;
   /** The mailbox customer mail arrives in; null leaves inbound mail off. */
   imap: ImapSettings | null;
@@ -300,8 +301,13 @@ export function loadInstallationConfig(env: NodeJS.ProcessEnv = process.env): In
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
+  const requiredRealActions = (env.TRIMTAB_REQUIRED_REAL_ACTIONS ?? '').split(',').map(value => value.trim()).filter(Boolean);
+  if (requiredRealActions.some(type => !isActionType(type))) {
+    throw new Error('TRIMTAB_REQUIRED_REAL_ACTIONS must contain comma-separated action types.');
+  }
   return {
     ...loadInstallationConfig(env),
+    requiredRealActions,
     policyFile: env.TRIMTAB_POLICY_FILE ?? `${REPO_ROOT}policies/default.yaml`,
     imap: imapFrom(env),
     mailPollSeconds: positiveNumber('TRIMTAB_MAIL_POLL_SECONDS', env.TRIMTAB_MAIL_POLL_SECONDS, 60),

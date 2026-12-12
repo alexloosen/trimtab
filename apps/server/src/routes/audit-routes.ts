@@ -34,6 +34,7 @@ export const auditRoutes: FastifyPluginAsync = async (api) => {
     servicesOf(request).audit.read(request.query),
   );
 
+  api.get('/audit/status', read, async (request) => servicesOf(request).audit.status());
   api.get('/audit/verify', read, async (request) => servicesOf(request).audit.verify());
 
   /** Anchors the newest entry now instead of waiting for the schedule; null if it already is. */

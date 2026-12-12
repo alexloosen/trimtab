@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import {
   CHAIN_START,
   GENESIS_HASH,
+  redactSecretsInPayload,
   sealEntry,
   verifyChain,
   type Actor,
@@ -79,7 +80,7 @@ export async function appendAudit(client: PoolClient, input: AuditInput): Promis
       subject: input.subject,
       caseId: input.caseId ?? null,
       policyVersion: input.policyVersion ?? null,
-      payload: input.payload,
+      payload: redactSecretsInPayload({ target: {}, payload: input.payload }).payload,
     },
     previous?.hash ?? GENESIS_HASH,
   );

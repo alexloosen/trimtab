@@ -25,6 +25,7 @@ import type { SwitchService } from './switch-service.ts';
 import { pipelineEventOf } from './pipeline-events.ts';
 
 export interface PipelineOptions {
+  allowSimulated?: boolean;
   /** The pipeline to follow; null turns the engine off. */
   pipeline: Pipeline | null;
   pollMs: number;
@@ -125,7 +126,7 @@ export class PipelineService {
   async #fire(pipeline: Pipeline, entries: AuditEntry[]): Promise<FiredRule[]> {
     const fired: FiredRule[] = [];
     for (const entry of entries) {
-      const event = await pipelineEventOf(this.#pool, entry);
+      const event = await pipelineEventOf(this.#pool, entry, this.#options.allowSimulated);
       if (!event) continue;
       for (const rule of rulesFor(pipeline, event)) {
         if (rule.propose) {

@@ -8,6 +8,7 @@ import {
   getUser,
   isApprovalNotification,
   listEmailApprovers,
+  recordFollowup,
   recordRefusedReply,
   useApprovalRequest,
   type IncomingMessage,
@@ -147,9 +148,27 @@ export class ApprovalMailService {
     }
   }
 
+  async retry(action: Action, recipient: string): Promise<boolean> {
+    if (!this.#mailer) throw new Error('Mail service unavailable');
+    const approver = (await listEmailApprovers(this.#pool)).find(person => person.id === recipient);
+    if (!approver || action.status !== 'queued') return false;
+    await this.#sendApproval(action, approver, this.#mailer);
+    return true;
+  }
+
   async #notify(action: Action): Promise<void> {
     if (!this.#mailer) return;
-    const mailer = this.#mailer;
+    for (const approver of await listEmailApprovers(this.#pool)) {
+      try {
+        await this.#sendApproval(action, approver, this.#mailer);
+      } catch (error) {
+        await recordFollowup(this.#pool, action, { kind: 'approval_mail', recipient: approver.id }, 'failed');
+        this.#options.onError(error);
+      }
+    }
+  }
+
+  async #sendApproval(action: Action, approver: User, mailer: Mailer): Promise<void> {
     const caseOfAction = await getCase(this.#pool, action.caseId);
     const reference = caseReference(caseOfAction.number);
     const link = `${this.#options.publicUrl.replace(/\/$/, '')}/#/cases/${caseOfAction.id}`;
@@ -166,42 +185,40 @@ export class ApprovalMailService {
       '',
     ];
 
-    for (const approver of await listEmailApprovers(this.#pool)) {
-      if (!byMail) {
-        await mailer.send({
-          to: approver.email!,
-          subject: `[Trimtab] ${action.riskTier} action waits for you in the console: ${action.type} for ${reference}`,
-          text: [...intro, `${action.riskTier} actions can only be decided in the console: ${link}`].join('\n'),
-          messageId: `notice-${randomUUID()}@${this.#domain}`,
-        });
-        continue;
-      }
-      const code = newCode();
-      const expiresAt = new Date(Date.now() + this.#options.codeTtlHours * 3600_000);
-      const messageId = `approval-${randomUUID()}@${this.#domain}`;
-      // The request is stored before the mail goes out, so a reply can never arrive for an unknown code.
-      await createApprovalRequest(this.#pool, {
-        revision: action.revision,
-        actionId: action.id,
-        caseId: action.caseId,
-        userId: approver.id,
-        codeHash: hashCode(code),
-        messageId,
-        expiresAt,
-        by: NOTIFIER,
-      });
+    if (!byMail) {
       await mailer.send({
         to: approver.email!,
-        subject: `[Trimtab approval ${code}] ${action.type} for ${reference}`,
-        text: [
-          ...intro,
-          'Reply to this mail with APPROVE or REJECT as the first word, optionally followed by a comment.',
-          `The code in the subject works once, only from ${approver.email}, until ${expiresAt.toISOString().slice(0, 16).replace('T', ' ')} UTC.`,
-          `Or decide in the console: ${link}`,
-        ].join('\n'),
-        messageId,
+        subject: `[Trimtab] ${action.riskTier} action waits for you in the console: ${action.type} for ${reference}`,
+        text: [...intro, `${action.riskTier} actions can only be decided in the console: ${link}`].join('\n'),
+        messageId: `notice-${randomUUID()}@${this.#domain}`,
       });
+      return;
     }
+    const code = newCode();
+    const expiresAt = new Date(Date.now() + this.#options.codeTtlHours * 3600_000);
+    const messageId = `approval-${randomUUID()}@${this.#domain}`;
+    // The request is stored before the mail goes out, so a reply can never arrive for an unknown code.
+    await createApprovalRequest(this.#pool, {
+      revision: action.revision,
+      actionId: action.id,
+      caseId: action.caseId,
+      userId: approver.id,
+      codeHash: hashCode(code),
+      messageId,
+      expiresAt,
+      by: NOTIFIER,
+    });
+    await mailer.send({
+      to: approver.email!,
+      subject: `[Trimtab approval ${code}] ${action.type} for ${reference}`,
+      text: [
+        ...intro,
+        'Reply to this mail with APPROVE or REJECT as the first word, optionally followed by a comment.',
+        `The code in the subject works once, only from ${approver.email}, until ${expiresAt.toISOString().slice(0, 16).replace('T', ' ')} UTC.`,
+        `Or decide in the console: ${link}`,
+      ].join('\n'),
+      messageId,
+    });
   }
 
   /**

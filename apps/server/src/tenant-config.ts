@@ -28,6 +28,7 @@ const INSTALLATION_SETTINGS = [
   'TRIMTAB_ISOLATED_IMAGE',
   'TRIMTAB_ISOLATED_NETWORK',
   'TRIMTAB_PROTECTED_MERGES',
+  'TRIMTAB_REQUIRED_REAL_ACTIONS',
 ] as const;
 
 /** Settings a tenant has of its own (ADR 0023): its policy, mailbox, GitHub, runner and pipeline. */
