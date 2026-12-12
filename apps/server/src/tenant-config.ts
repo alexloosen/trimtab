@@ -24,6 +24,9 @@ const INSTALLATION_SETTINGS = [
   'TRIMTAB_PASSWORD_HASH_COST',
   'TRIMTAB_SECRET_KEY_FILE',
   'TRIMTAB_SANDBOX_DOCKER',
+  'TRIMTAB_REQUIRE_ISOLATION',
+  'TRIMTAB_ISOLATED_IMAGE',
+  'TRIMTAB_ISOLATED_NETWORK',
 ] as const;
 
 /** Settings a tenant has of its own (ADR 0023): its policy, mailbox, GitHub, runner and pipeline. */

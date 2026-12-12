@@ -2,9 +2,10 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { after, before, beforeEach, test } from 'node:test';
 import { SERVER, type Action, type Case, type IncidentDetail, type User } from '@trimtab/core';
-import { createUser, Installation, recordLoginSuccess } from '@trimtab/db';
+import { createUser, Installation, listSettings, saveSettings, recordLoginSuccess } from '@trimtab/db';
 import { resetDatabase, testDatabaseUrl } from '@trimtab/db/testing';
 import type { FastifyInstance, InjectOptions } from 'fastify';
+import { bindingOf, SecretBox } from '../src/settings/secret-box.ts';
 import { buildApp } from '../src/app.ts';
 import { loadConfig } from '../src/config.ts';
 import { CSRF_HEADER, sessionCookieOf, TENANT_HEADER } from '../src/routes/auth.ts';
@@ -225,4 +226,48 @@ test('services built for a tenant outside the server, as the CLI does, issue tok
   assert.equal(res.statusCode, 201, res.body);
   const found = await installation.pool('acme').query("SELECT 1 FROM cases WHERE title = 'From the CLI agent'");
   assert.equal(found.rowCount, 1, 'the case is in acme');
+});
+
+test('only one server can own the installation, including during maintenance', async () => {
+  const other = new Installation(testDatabaseUrl());
+  try {
+    await other.acquireOwnership(assert.fail);
+    await assert.rejects(installation.acquireOwnership(assert.fail), /already owns/);
+  } finally {
+    await other.end();
+  }
+  const next = new Installation(testDatabaseUrl());
+  await next.acquireOwnership(assert.fail);
+  await next.end();
+});
+
+test('offline key rotation is atomic across tenants and preserves encrypted values', async () => {
+  const owner = new Installation(testDatabaseUrl());
+  const current = new SecretBox(Buffer.alloc(32, 1));
+  const next = new SecretBox(Buffer.alloc(32, 2));
+  try {
+    await owner.acquireOwnership(assert.fail);
+    for (const id of ['default', 'acme']) {
+      const bytes = current.encrypt('synthetic', bindingOf(id, 'TRIMTAB_SMTP_PASSWORD'));
+      await saveSettings(owner.pool(id), [{ key: 'TRIMTAB_SMTP_PASSWORD', content: { kind: 'encrypted', bytes } }], TEST_SETUP);
+    }
+    await assert.rejects(owner.rotateSettings((id, _, bytes) => {
+      if (id === 'default') throw new Error('wrong key');
+      return Buffer.from(bytes).reverse();
+    }), /wrong key/);
+    const rotated = await owner.rotateSettings((id, key, bytes) => {
+      const binding = bindingOf(id, key);
+      return next.encrypt(current.decrypt(bytes, binding), binding);
+    });
+    assert.equal(rotated, 2);
+    for (const id of ['default', 'acme']) {
+      const [row] = await listSettings(owner.pool(id));
+      assert.ok(row?.content.kind === 'encrypted');
+      const { bytes } = row.content;
+      assert.equal(next.decrypt(bytes, bindingOf(id, 'TRIMTAB_SMTP_PASSWORD')), 'synthetic');
+      assert.throws(() => current.decrypt(bytes, bindingOf(id, 'TRIMTAB_SMTP_PASSWORD')));
+    }
+  } finally {
+    await owner.end();
+  }
 });

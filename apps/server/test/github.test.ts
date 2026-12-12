@@ -240,6 +240,16 @@ test('the watcher files comments, reviews and the merge into the case, once, and
   assert.equal(response.json()[0].events.length, 6);
 });
 
+test('a disposable checkout shares no Git metadata or remote with the host', async () => {
+  const workspace = new GitWorkspace({ token: FAKE_GITHUB_TOKEN, workspaceDir: join(dir, 'workspaces'), gitUrl: remoteRoot.replaceAll('\\', '/') });
+  const checkout = join(dir, 'standalone');
+  await workspace.addIsolatedCheckout(REPO, checkout, 'agent/disposable');
+  assert.equal(git(checkout, 'rev-parse', '--git-common-dir'), '.git');
+  assert.equal(git(checkout, 'remote'), '');
+  assert.equal(git(checkout, 'rev-parse', 'HEAD'), remoteHead('main'));
+  assert.equal(git(workingCopy, 'branch', '--list', 'agent/disposable'), '');
+});
+
 test('resetting the working copy drops agent branches and leftover worktrees, and follows the remote', async () => {
   const workspace = new GitWorkspace({ token: FAKE_GITHUB_TOKEN, workspaceDir: join(dir, 'workspaces'), gitUrl: remoteRoot.replaceAll('\\', '/') });
   commit('feature.txt', 'one', 'agent/tt-1');

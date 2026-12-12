@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { loadConfig } from '../src/config.ts';
 import { ClaudeCodeLauncher } from '../src/runner/claude-code-launcher.ts';
 import {
   DEFAULT_CONTAINER_SANDBOX,
@@ -147,5 +148,27 @@ process.stdout.write(JSON.stringify(out) + '\\n');
     void fakeDocker;
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('installation isolation requires an immutable image, strips host credentials and refuses shared metadata', () => {
+  const env = { DATABASE_URL: 'postgres://localhost/trimtab_test', TRIMTAB_RUNNER: 'claude-code', TRIMTAB_REQUIRE_ISOLATION: 'on' };
+  assert.throws(() => loadConfig(env), /ISOLATED_IMAGE/);
+  const image = 'runtime@sha256:' + 'a'.repeat(64);
+  const settings = loadConfig({ ...env, TRIMTAB_ISOLATED_IMAGE: image, TRIMTAB_SANDBOX_NETWORK: 'host' }).runner?.sandbox;
+  assert.ok(settings);
+  assert.equal(settings.network, 'none');
+  const workDir = mkdtempSync(join(tmpdir(), 'isolated-'));
+  try {
+    const input = { settings, workDir, writable: true, runId: 'offline', command: 'node', args: [],
+      envKeys: ['PATH', 'ANTHROPIC_API_KEY', 'HTTPS_PROXY', 'TRIMTAB_RUN_TOKEN'] };
+    const args = dockerSandboxArguments(input);
+    assert.ok(args.includes('1000:1000'));
+    assert.ok(args.includes('TRIMTAB_RUN_TOKEN'));
+    assert.ok(!args.includes('ANTHROPIC_API_KEY') && !args.includes('HTTPS_PROXY') && !args.includes('PATH'));
+    writeFileSync(join(workDir, '.git'), 'gitdir: ' + join(workDir, 'shared', '.git', 'worktrees', 'other'));
+    assert.throws(() => dockerSandboxArguments(input), /standalone/);
+  } finally {
+    rmSync(workDir, { recursive: true, force: true });
   }
 });

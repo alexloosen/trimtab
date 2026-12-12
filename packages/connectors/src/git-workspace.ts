@@ -202,6 +202,18 @@ export class GitWorkspace {
     return this.#git(this.workingCopyOf(repo), args, timeoutMs);
   }
 
+  /** Copy one commit, with no origin, shared objects or writable link back to the host repository. */
+  async addIsolatedCheckout(repo: string, dir: string, branch: string): Promise<void> {
+    const base = await this.defaultBranchOf(repo);
+    await this.git(repo, ['check-ref-format', '--branch', branch]);
+    await this.git(repo, ['fetch', '--quiet', this.remoteOf(repo), base], NETWORK_GIT_TIMEOUT_MS);
+    const sha = await this.git(repo, ['rev-parse', '--verify', 'FETCH_HEAD^{commit}']);
+    await mkdir(dir);
+    await this.#git(dir, ['init', '--quiet']);
+    await this.#git(dir, ['fetch', '--quiet', '--depth=1', '--no-tags', resolve(this.workingCopyOf(repo)), sha], NETWORK_GIT_TIMEOUT_MS);
+    await this.#git(dir, ['checkout', '--quiet', '-b', branch, sha]);
+  }
+
   /**
    * Gives a run its own worktree on `branch`: clones the repository on first use if needed.
    * For write runs, attaches the existing branch if an earlier run made it, otherwise creates a new

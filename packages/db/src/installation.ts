@@ -2,7 +2,7 @@ import { fileURLToPath } from 'node:url';
 import { ConflictError, DEFAULT_TENANT_ID, isTenantId, NotFoundError, ValidationError, type Actor, type Tenant } from '@trimtab/core';
 import { appendAudit } from './audit-store.ts';
 import { migrate } from './migrate.ts';
-import { createPool, withTransaction, type Pool } from './pool.ts';
+import { createPool, withTransaction, type Pool, type PoolClient } from './pool.ts';
 
 /** Installation-wide tables: the tenants, later the people who work in them (ADR 0021). */
 export const SHARED_SCHEMA = 'trimtab';
@@ -37,12 +37,37 @@ export class Installation {
   readonly #connectionString: string;
   readonly #options: InstallationOptions;
   readonly #shared: Pool;
+  #owner?: PoolClient;
   readonly #pools = new Map<string, Pool>();
 
   constructor(connectionString: string, options: InstallationOptions = {}) {
     this.#connectionString = connectionString;
     this.#options = options;
     this.#shared = createPool(connectionString, { schema: SHARED_SCHEMA, max: 2 });
+  }
+
+  /** A dedicated session owns the lock until every worker has stopped. */
+  async acquireOwnership(onLost: (error: Error) => void): Promise<void> {
+    if (this.#owner) throw new ConflictError('This process already owns the installation');
+    const connection = await this.#shared.connect();
+    try {
+      const result = await connection.query<{ acquired: boolean }>(
+        "SELECT pg_try_advisory_lock(hashtextextended('trimtab:active-server', 0)) AS acquired",
+      );
+      if (!result.rows[0]?.acquired) throw new ConflictError('Another server already owns this installation');
+      this.#owner = connection;
+      const lost = (error: Error) => {
+        if (this.#owner !== connection) return;
+        this.#owner = undefined;
+        connection.release(true);
+        onLost(error);
+      };
+      connection.once('error', lost);
+      connection.once('end', () => lost(new Error('Server ownership session ended')));
+    } catch (error) {
+      connection.release(true);
+      throw error;
+    }
   }
 
   /** The pool for a tenant's data. It doesn't check that the tenant exists; see tenant(). */
@@ -107,7 +132,35 @@ export class Installation {
     return tenant;
   }
 
+  /** Offline maintenance. A failure in any tenant rolls back the entire key rotation. */
+  async rotateSettings(transform: (tenant: string, key: string, encrypted: Buffer) => Buffer): Promise<number> {
+    if (!this.#owner) throw new ConflictError('Rotation needs exclusive installation ownership');
+    const tenants = await this.tenants();
+    return withTransaction(this.#shared, async client => {
+      let count = 0;
+      for (const tenant of tenants) {
+        const schema = schemaOf(tenant.id);
+        await client.query(`SET LOCAL search_path TO "${schema}"`);
+        await client.query('LOCK TABLE settings IN SHARE ROW EXCLUSIVE MODE');
+        const secrets = await client.query<{ key: string; encrypted: Buffer }>('SELECT key, encrypted FROM settings WHERE encrypted IS NOT NULL');
+        for (const row of secrets.rows) {
+          const value = transform(tenant.id, row.key, row.encrypted);
+          await client.query('UPDATE settings SET encrypted = $2 WHERE key = $1', [row.key, value]);
+          count++;
+        }
+        await appendAudit(client, {
+          actor: { type: 'system', id: 'cli' }, eventType: 'settings.key_rotated',
+          subject: { type: 'tenant', id: tenant.id }, payload: { count: secrets.rows.length },
+        });
+      }
+      return count;
+    });
+  }
+
   async end(): Promise<void> {
+    const owner = this.#owner;
+    this.#owner = undefined;
+    owner?.release(true);
     await Promise.all([this.#shared.end(), ...[...this.#pools.values()].map((pool) => pool.end())]);
   }
 }

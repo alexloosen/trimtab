@@ -15,6 +15,11 @@ import { tenantsDirOf } from './tenant-config.ts';
 // the database (e.g. a mail sender or GitHub repos set in the console) never block startup.
 const config = loadInstallationConfig();
 const installation = new Installation(config.databaseUrl);
+// Acquire before migrations, tenant construction and any attempt to recover abandoned runs.
+await installation.acquireOwnership(() => {
+  console.error('Lost the installation lock. Stopping workers immediately.');
+  process.exit(1);
+});
 
 /** What the log says about each tenant once the server is up. */
 const report: { tenantId: string; level: 'info' | 'warn'; line: string }[] = [];

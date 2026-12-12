@@ -585,11 +585,16 @@ export class AgentRunService {
   }
 
   #sandboxModeFor(role: RoleDefinition): SandboxMode {
+    if (this.#options.sandbox?.required) return 'container';
     if (role.sandbox) return role.sandbox;
     return this.#options.sandbox?.enabled && role.workspace ? 'container' : 'host';
   }
 
   #sandboxSettingsFor(run: AgentRun, role: RoleDefinition): ContainerSandboxSettings | null {
+    if (this.#options.sandbox?.required) {
+      if (run.sandboxMode !== 'container') throw new ValidationError('Requeue this host job under mandatory isolation');
+      return this.#options.sandbox;
+    }
     if ((run.sandboxMode ?? 'host') !== 'container') return null;
     const base = this.#options.sandbox ?? { enabled: true, ...DEFAULT_CONTAINER_SANDBOX };
     return {
@@ -659,12 +664,12 @@ export class AgentRunService {
       // The price of the model it runs with, if the assignment still names that model.
       const assigned = await getAssignment(this.#pool, run.agentId);
       pricing = assigned?.runtime === runtime && assigned.model === run.model ? assigned.pricing : null;
+      const sandbox = this.#sandboxSettingsFor(run, role);
       const baseBranch = await this.#prepare(run, workDir, role);
       // Stopped while it was being prepared (a kill switch, a person): the agent never starts.
       if (controller.signal.aborted) throw new Error('Stopped before the agent started');
       // Checked again at launch: the agent's other runs may have spent the budget while this one waited.
       const maxBudgetUsd = await this.#assertAllowance(run.agentId);
-      const sandbox = this.#sandboxSettingsFor(run, role);
       const contextPacks = await loadContextPackVersions(this.#pool, run.contextVersions ?? []);
       this.#pushOutput(
         run.id,
@@ -723,7 +728,9 @@ export class AgentRunService {
         `Preparing ${readOnly ? 'read-only ' : ''}git workspace for ${run.workspace.repo} (${run.workspace.branch})…\n`,
       );
       await mkdir(this.#options.runsDir, { recursive: true });
-      await this.#options.workspace.addWorktree(run.workspace.repo, workDir, run.workspace.branch, { readOnly });
+      if (this.#options.sandbox?.required) {
+        await this.#options.workspace.addIsolatedCheckout(run.workspace.repo, workDir, run.workspace.branch);
+      } else await this.#options.workspace.addWorktree(run.workspace.repo, workDir, run.workspace.branch, { readOnly });
       return this.#options.workspace.defaultBranchOf(run.workspace.repo).catch(() => null);
     }
     await mkdir(workDir, { recursive: true });
@@ -731,7 +738,7 @@ export class AgentRunService {
   }
 
   async #cleanUp(run: AgentRun, workDir: string): Promise<void> {
-    if (run.workspace && this.#options.workspace) {
+    if (!this.#options.sandbox?.required && run.workspace && this.#options.workspace) {
       await this.#options.workspace.removeWorktree(run.workspace.repo, workDir).catch(() => undefined);
     }
     await rm(workDir, { recursive: true, force: true });

@@ -65,6 +65,7 @@ export interface Config extends InstallationConfig {
     concurrency: number;
     /** Optional Docker container sandbox defaults (ADR 0036). */
     sandbox: {
+      required?: boolean;
       enabled: boolean;
       dockerCommand: string;
       image: string;
@@ -169,6 +170,15 @@ function runnerFrom(env: NodeJS.ProcessEnv): Config['runner'] {
       apiKey: apiKeyOf(name, env),
     };
   }
+  const required = onOff('TRIMTAB_REQUIRE_ISOLATION', env.TRIMTAB_REQUIRE_ISOLATION, 'off');
+  const image = required ? env.TRIMTAB_ISOLATED_IMAGE?.trim() : env.TRIMTAB_SANDBOX_IMAGE?.trim();
+  if (required && !/^[a-z0-9][a-z0-9._:/-]*@sha256:[0-9a-f]{64}$/.test(image ?? '')) {
+    throw new Error('TRIMTAB_ISOLATED_IMAGE must specify an approved image by sha256 digest');
+  }
+  const network = required ? env.TRIMTAB_ISOLATED_NETWORK?.trim() || 'none' : env.TRIMTAB_SANDBOX_NETWORK?.trim() || null;
+  if (required && (!network || !/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(network) || ['host', 'bridge', 'default'].includes(network))) {
+    throw new Error('TRIMTAB_ISOLATED_NETWORK must name a dedicated internal Docker network or none');
+  }
   const memory = (env.TRIMTAB_SANDBOX_MEMORY ?? '2g').trim();
   if (!/^\d+[kmgKMG]?$/.test(memory)) {
     throw new Error(`TRIMTAB_SANDBOX_MEMORY must be a Docker memory limit (e.g. "2g", "512m"), got "${memory}"`);
@@ -179,14 +189,15 @@ function runnerFrom(env: NodeJS.ProcessEnv): Config['runner'] {
     timeoutMinutes: positiveNumber('TRIMTAB_RUN_TIMEOUT_MINUTES', env.TRIMTAB_RUN_TIMEOUT_MINUTES, 30),
     concurrency: Math.floor(positiveNumber('TRIMTAB_RUN_CONCURRENCY', env.TRIMTAB_RUN_CONCURRENCY, 2)),
     sandbox: {
-      enabled: onOff('TRIMTAB_SANDBOX_ENABLED', env.TRIMTAB_SANDBOX_ENABLED, 'off'),
+      ...(required ? { required } : {}),
+      enabled: required || onOff('TRIMTAB_SANDBOX_ENABLED', env.TRIMTAB_SANDBOX_ENABLED, 'off'),
       dockerCommand: (env.TRIMTAB_SANDBOX_DOCKER ?? 'docker').trim() || 'docker',
-      image: (env.TRIMTAB_SANDBOX_IMAGE ?? 'node:24-bookworm-slim').trim() || 'node:24-bookworm-slim',
+      image: image || 'node:24-bookworm-slim',
       cpus: positiveNumber('TRIMTAB_SANDBOX_CPUS', env.TRIMTAB_SANDBOX_CPUS, 2),
       memory,
       pidsLimit: Math.floor(positiveNumber('TRIMTAB_SANDBOX_PIDS', env.TRIMTAB_SANDBOX_PIDS, 256)),
-      network: env.TRIMTAB_SANDBOX_NETWORK?.trim() || null,
-      mcpHostAlias: (env.TRIMTAB_SANDBOX_MCP_HOST ?? 'host.docker.internal').trim() || 'host.docker.internal',
+      network,
+      mcpHostAlias: required ? 'trimtab-gateway' : (env.TRIMTAB_SANDBOX_MCP_HOST ?? 'host.docker.internal').trim() || 'host.docker.internal',
     },
   };
 }
