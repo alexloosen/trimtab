@@ -16,6 +16,14 @@ export const POLICY_CHANGE_UNDO_TYPE = 'policy.change.undo';
  */
 export function assertGuardsItsOwnChange(policy: PolicyLike): void {
   for (const type of [POLICY_CHANGE_TYPE, POLICY_CHANGE_UNDO_TYPE]) {
+    // A scoped exception can win for a particular target even when the unscoped fallback is safe.
+    for (const rule of policy.rules) {
+      if (!matchesActionType(rule.match, type)) continue;
+      if (!rule.agent && !rule.target && !rule.paths && !rule.evidence) break;
+      if (rule.tier !== 'T3' || (rule.decision ?? policy.tiers.T3) === 'allow') {
+        throw new PolicyError(`${type} must stay T3 and require approval even under scoped rule ${ruleLabel(rule)}`);
+      }
+    }
     const rating = evaluate(policy, { type, reversible: false });
     if (rating.tier !== 'T3') throw new PolicyError(`${type} must stay T3, but this policy rates it ${rating.tier} (rule ${rating.rule})`);
     if (rating.decision === 'allow') {

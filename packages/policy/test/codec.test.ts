@@ -146,3 +146,25 @@ test('browser-safe codec entry point contains no node: imports', async () => {
     assert.doesNotMatch(content, /from ['"]node:/, `${file} must remain browser-safe without node: imports`);
   }
 });
+
+test('a scoped approval exception preserves comments and order in the existing rule list', async () => {
+  const source = await readFile(new URL('../../../policies/default.yaml', import.meta.url), 'utf8');
+  const draft = parsePolicyDraft(source);
+  const updated = applyPolicyDraft(source, { ...draft, rules: [
+    { match: 'mail.send', agent: 'clarifier', tier: 'T2', decision: 'queue', reason: 'Require review.' },
+    ...draft.rules,
+  ] });
+  assert.ok(updated.includes('# Undoing what reached people'));
+  assert.deepEqual(parsePolicyDraft(updated).rules.slice(1), draft.rules);
+});
+
+test('changing only a payload safeguard preserves custom patterns and unrelated fields', async () => {
+  const source = await readFile(new URL('../../../policies/default.yaml', import.meta.url), 'utf8') +
+    '\nguardrails:\n  customPatterns: [{ name: private, kind: secret, pattern: SAMPLE }]\n';
+  const draft = parsePolicyDraft(source);
+  assert.ok(draft.guardrails);
+  const changed: PolicyDraft = { ...draft, guardrails: { ...draft.guardrails, pii: 'deny' } };
+  const updated = applyPolicyDraft(source, changed);
+  assert.deepEqual(parsePolicyDraft(updated), changed);
+  assert.ok(updated.includes('# Undoing what reached people'));
+});

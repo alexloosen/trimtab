@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { evaluate, parsePolicy, PolicyError, shadowedRules } from '../src/index.ts';
+import { evaluate, requireApproval, parsePolicy, PolicyError, shadowedRules } from '../src/index.ts';
 
 const SCOPED = `
 id: scoped
@@ -58,4 +58,17 @@ rules:
     { index: 1, rule: 'mail.send (agent clarifier)', by: 'mail.*' },
     { index: 3, rule: '**.read (mailbox support)', by: '**.read' },
   ]);
+});
+
+test('requiring approval for Clarifier leaves Intake alone and refuses a redundant or conditional edit', () => {
+  const scoped = parsePolicy(SCOPED);
+  assert.equal(requireApproval(scoped, 'clarifier', 'mail.send').kind, 'blocked');
+  assert.equal(requireApproval(scoped, 'intake', 'mail.send').kind, 'unchanged');
+  const policy: typeof scoped = { ...scoped, rules: [{ match: 'mail.*', tier: 'T2', decision: 'allow', reason: 'Internal trial' } as const] };
+  const change = requireApproval(policy, 'clarifier', 'mail.send');
+  assert.equal(change.kind, 'insert');
+  policy.rules.splice(change.index, 0, change.rule);
+  assert.equal(evaluate(policy, { type: 'mail.send', agentId: 'clarifier' }).decision, 'queue');
+  assert.equal(evaluate(policy, { type: 'mail.send', agentId: 'intake' }).decision, 'allow');
+  assert.equal(requireApproval(policy, 'clarifier', 'mail.send').kind, 'unchanged');
 });

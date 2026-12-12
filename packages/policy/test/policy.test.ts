@@ -165,3 +165,8 @@ test('the shipped default policy guards its own change', async () => {
   const shipped = parsePolicy(await readFile(new URL('../../../policies/default.yaml', import.meta.url), 'utf8'));
   assert.doesNotThrow(() => assertGuardsItsOwnChange(shipped));
 });
+
+test('a scoped rule cannot bypass independent policy approval', () => {
+  const scoped = parsePolicy(MINIMAL + '  - { match: policy.change, agent: trimtab, tier: T3, decision: allow, reason: Scoped. }\n');
+  assert.throws(() => assertGuardsItsOwnChange(scoped), /policy.change/);
+});

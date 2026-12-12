@@ -14,13 +14,18 @@ export function trustRampFor(policy: Policy, type: string): TrustRamp | undefine
  * the diff an approver reads shows only the new rule.
  */
 export function withRuleFor(source: string, policy: Policy, rule: PolicyRule & { agent: string }): string {
-  const rules = parseDocument(source, { keepSourceTokens: true }).get('rules');
-  if (!isSeq(rules) || rules.flow || rules.items.length === 0) {
-    throw new PolicyError('The trust ramp needs policy.rules as a list written one rule per entry ("- match: ...")');
-  }
   const index = policy.rules.findIndex(
     (existing) => matchesActionType(existing.match, rule.match) && (existing.agent === undefined || existing.agent === rule.agent),
   );
+  const updated = insertRule(source, rule, index);
+  if (!updated) throw new PolicyError('The trust ramp needs policy.rules as a list written one rule per entry ("- match: ...")');
+  return updated;
+}
+
+/** Preserve existing rule text and attached comments. A negative index appends a rule. */
+export function insertRule(source: string, rule: PolicyRule, index: number): string | undefined {
+  const rules = parseDocument(source, { keepSourceTokens: true }).get('rules');
+  if (!isSeq(rules) || rules.flow || rules.items.length === 0) return undefined;
   const newline = source.includes('\r\n') ? '\r\n' : '\n';
   const block = (indent: string) =>
     stringify([rule], { lineWidth: 0 })

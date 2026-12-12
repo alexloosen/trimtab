@@ -1,5 +1,6 @@
 import { isMap, isNode, parseDocument, stringify, type Pair } from 'yaml';
 import { assertGuardsItsOwnChange, shadowedRules, type ShadowedRule } from './guard.ts';
+import { insertRule } from './ramp.ts';
 import { parsePolicyDraft } from './parse-draft.ts';
 import {
   PolicyError,
@@ -222,9 +223,19 @@ export function applyPolicyDraft(baseSource: string, draft: PolicyDraft): string
     sameValue(normalizedBaseAgents, normalizedDraftAgents) &&
     sameValue(formatAllBudgets(base.budgets, base.costBudgets), formatAllBudgets(draft.budgets, draft.costBudgets)) &&
     sameValue(base.breakers.map(formatBreaker), draft.breakers.map(formatBreaker)) &&
-    sameValue(base.trustRamp.map(formatTrustRamp), draft.trustRamp.map(formatTrustRamp));
+    sameValue(base.trustRamp.map(formatTrustRamp), draft.trustRamp.map(formatTrustRamp)) &&
+    sameValue(formatGuardrails(base.guardrails), formatGuardrails(draft.guardrails));
 
   if (unchanged) return baseSource;
+
+  if (draft.rules.length === base.rules.length + 1 && sameValue({ ...draft, rules: base.rules }, base)) {
+    const index = draft.rules.findIndex((rule, i) => !sameValue(rule, base.rules[i]));
+    const added = draft.rules[index];
+    if (added && sameValue(draft.rules.slice(index + 1), base.rules.slice(index))) {
+      const updated = insertRule(baseSource, added, index === base.rules.length ? -1 : index);
+      if (updated) return updated;
+    }
+  }
 
   const doc = parseDocument(baseSource, { keepSourceTokens: true });
   if (!isMap(doc.contents) || doc.contents.flow) return serializePolicy(draft);

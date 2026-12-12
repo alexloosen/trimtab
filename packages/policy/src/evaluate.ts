@@ -1,10 +1,12 @@
 import { matchesActionType, matchesPath, matchesValue } from './patterns.ts';
 import {
   DECISIONS,
+  type Budget,
   type Decision,
   type Evaluation,
   type EvidenceCondition,
   type PathCondition,
+  type PolicyDraft,
   type PolicyLike,
   type PolicyRule,
   type Proposal,
@@ -22,8 +24,14 @@ function describeTarget(target: Record<string, string>): string {
     .join(', ');
 }
 
+export function budgetUsage(budget: Budget, usage: Usage): number {
+  return Object.entries(usage[budget.per])
+    .filter(([type]) => matchesActionType(budget.match, type))
+    .reduce((sum, [, count]) => sum + count, 0);
+}
+
 /** Whether every target constraint holds for the proposal's target (a missing field doesn't). */
-function targetFits(constraints: Record<string, string>, target: Record<string, unknown> | undefined): boolean {
+export function targetFits(constraints: Record<string, string>, target: Record<string, unknown> | undefined): boolean {
   return Object.entries(constraints).every(([field, pattern]) => matchesValue(pattern, (target ?? {})[field]));
 }
 
@@ -35,6 +43,27 @@ function pathsFit(condition: PathCondition, evidence: ProposalEvidence | undefin
   if (condition.only && !touched.every((file) => condition.only!.some((glob) => matchesPath(glob, file)))) return false;
   if (condition.none && touched.some((file) => condition.none!.some((glob) => matchesPath(glob, file)))) return false;
   return true;
+}
+
+/** A missing fact matters only if supplying it could change which rule wins. */
+export function missingRuleFacts(policy: PolicyLike, proposal: Proposal): string[] {
+  const missing: string[] = [];
+  for (const rule of policy.rules) {
+    if (ruleApplies(rule, proposal)) break;
+    if (!ruleApplies({ ...rule, evidence: undefined, paths: undefined }, proposal)) continue;
+    const evidence = proposal.evidence;
+    const unknown: string[] = [];
+    if (rule.paths && !evidence?.touchedPaths?.length) unknown.push('changed paths');
+    else if (rule.paths && !pathsFit(rule.paths, evidence)) continue;
+    let mismatch = false;
+    for (const key of ['checksPassed', 'reviewerApproved'] as const) {
+      if (rule.evidence?.[key] === undefined) continue;
+      if (evidence?.[key] === undefined) unknown.push(key);
+      else if (evidence[key] !== rule.evidence[key]) mismatch = true;
+    }
+    if (!mismatch && unknown.length) missing.push(`Missing ${unknown.join(', ')} for ${ruleLabel(rule)}.`);
+  }
+  return missing;
 }
 
 /** Whether verification facts match every required boolean fact (missing facts never satisfy `true` or `false`). */
@@ -122,9 +151,7 @@ export function evaluate(policy: PolicyLike, proposal: Proposal, usage?: Usage):
   let result = base;
   for (const budget of policy.budgets) {
     if (!matchesActionType(budget.match, proposal.type)) continue;
-    const used = Object.entries(usage[budget.per])
-      .filter(([type]) => matchesActionType(budget.match, type))
-      .reduce((sum, [, count]) => sum + count, 0);
+    const used = budgetUsage(budget, usage);
     if (used < budget.max) continue;
     const decision = stricter(result.decision, budget.onExceed);
     if (decision === result.decision) continue;
@@ -136,4 +163,32 @@ export function evaluate(policy: PolicyLike, proposal: Proposal, usage?: Usage):
     };
   }
   return result;
+}
+
+export type ApprovalEdit =
+  | { kind: 'unchanged' | 'blocked'; explanation: string }
+  | { kind: 'insert'; index: number; rule: PolicyRule; explanation: string };
+
+/** Offer a narrow exception only when it cannot weaken a denial or override conditional evidence. */
+export function requireApproval(policy: PolicyDraft, agentId: string, type: string, reversible?: boolean): ApprovalEdit {
+  if (type === 'policy.change' || type.endsWith('.undo') || !isGranted(policy, agentId, type)) {
+    return { kind: 'blocked', explanation: 'Check the agent’s grants and protected actions before changing approval.' };
+  }
+  const index = policy.rules.findIndex(rule =>
+    matchesActionType(rule.match, type) && (!rule.agent || rule.agent === agentId));
+  const first = policy.rules[index];
+  const winner = first ? `Rule ${index + 1} · ${ruleLabel(first)}` : 'Fallback';
+  if (first?.target || first?.paths || first?.evidence) {
+    return { kind: 'blocked', explanation: `${winner} has conditions. Review that rule before adding a broader exception.` };
+  }
+  const current = evaluate({ ...policy, agents: null }, { agentId, type, reversible });
+  if (current.decision === 'deny') return { kind: 'blocked', explanation: `${winner} denies this action.` };
+  if (current.decision === 'queue') return { kind: 'unchanged', explanation: `${winner} already requires approval.` };
+  const rule: PolicyRule = {
+    match: type, agent: agentId, tier: current.tier, decision: 'queue', reason: `Require approval for ${agentId} to propose ${type}.`,
+  };
+  return {
+    kind: 'insert', rule, index: first ? index : policy.rules.length,
+    explanation: `${winner} currently allows this. Only ${agentId}’s permitted ${type} actions will require approval. Other agents keep their rules.`,
+  };
 }
