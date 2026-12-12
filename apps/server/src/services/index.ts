@@ -175,9 +175,10 @@ export const DEFAULT_AUTH_OPTIONS: AuthOptions = { sessionHours: 12 };
 
 /** `policy` is where every service reads the policy: in production the one stored in the database (StoredPolicy). */
 export function createServices(pool: Pool, policy: PolicySource, options: Partial<ServiceOptions> = {}): Services {
+  const consoleOnly = Boolean(options.auth?.gateway);
   const directActivate = options.policyDirectActivate ?? options.config?.config?.policyDirectActivate ?? false;
   const shadowMode = options.shadowMode ?? options.config?.config?.shadowMode ?? { enabled: false, match: [] };
-  const policyVersions = new PolicyService(pool, { directActivate, shadowMode });
+  const policyVersions = new PolicyService(pool, { directActivate, shadowMode, independent: consoleOnly });
   const audit = new AuditService(pool, options.anchors ?? new MemoryAnchorSink(), options.anchoring ?? DEFAULT_ANCHORING_OPTIONS);
   const callbacks = new CallbackService(pool, options.callbacks ?? DEFAULT_CALLBACK_OPTIONS);
   // Policy changes are carried out by Trimtab itself, whatever the other connectors are.
@@ -237,6 +238,7 @@ export function createServices(pool: Pool, policy: PolicySource, options: Partia
   // Actions and approvals depend on each other (notifications and replies), as do actions and
   // breakers (a held proposal trips one, a trip pauses the agent); the callbacks run later.
   const actions: ActionService = new ActionService(pool, policy, catalog, {
+    consoleOnly,
     // The executor only acts if its loop was started (see buildApp's runBackgroundJobs).
     approved: () => execution.kick(),
     queued: (action) => {
@@ -292,14 +294,14 @@ export function createServices(pool: Pool, policy: PolicySource, options: Partia
     acceptsCallback: (url) => callbacks.accepts(url),
     shadowMode,
   });
-  const approvals = new ApprovalMailService(pool, actions, mailer, notificationOptions);
-  const configChat = options.config?.config?.chat;
+  const approvals = new ApprovalMailService(pool, actions, consoleOnly ? null : mailer, notificationOptions);
+  const configChat = !consoleOnly && options.config?.config?.chat;
   const chatApprovals = new ChatApprovalService(pool, actions, {
     ...DEFAULT_CHAT_APPROVAL_OPTIONS,
     publicUrl: notificationOptions.publicUrl,
     onError: notificationOptions.onError,
     ...(configChat ? { slack: configChat.slack, teams: configChat.teams } : {}),
-    ...(options.chat ?? {}),
+    ...(consoleOnly ? {} : options.chat),
   });
   const switches = new SwitchService(pool, runs);
   const agents = new AgentService(pool, tenantId);
@@ -330,7 +332,7 @@ export function createServices(pool: Pool, policy: PolicySource, options: Partia
     incidents: new IncidentService(pool, switches, policyChanges),
     breakers,
     undo: new UndoService(pool, actions, agents),
-    users: new UserService(pool),
+    users: new UserService(pool, consoleOnly),
     auth,
     firstAdmin: new FirstAdminService(pool, auth),
     cases,

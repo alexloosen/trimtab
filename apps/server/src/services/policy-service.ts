@@ -65,12 +65,14 @@ function classifySimulationChange(
  */
 export class PolicyService {
   readonly #pool: Pool;
+  readonly #independent: boolean;
   readonly #directActivate: boolean;
   readonly #shadowMode: { enabled: boolean; match: string[] };
 
-  constructor(pool: Pool, options: { directActivate?: boolean; shadowMode?: { enabled: boolean; match: string[] } } = {}) {
+  constructor(pool: Pool, options: { independent?: boolean; directActivate?: boolean; shadowMode?: { enabled: boolean; match: string[] } } = {}) {
     this.#pool = pool;
-    this.#directActivate = options.directActivate === true;
+    this.#independent = Boolean(options.independent);
+    this.#directActivate = !this.#independent && options.directActivate === true;
     this.#shadowMode = options.shadowMode ?? { enabled: false, match: [] };
   }
 
@@ -178,7 +180,7 @@ export class PolicyService {
     return {
       activeAdminCount,
       directActivationForced,
-      directActivationAllowed: directActivationForced || activeAdminCount <= 1,
+      directActivationAllowed: directActivationForced || (!this.#independent && activeAdminCount <= 1),
     };
   }
 

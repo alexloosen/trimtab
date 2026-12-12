@@ -227,7 +227,8 @@ export const api = {
   session: () => request<{ user: User; tenant: TenantRef }>('GET', '/auth/session'),
   login: (tenant: string, userId: string, password: string) =>
     request<{ user: User; tenant: TenantRef }>('POST', '/auth/login', { ...(tenant ? { tenant } : {}), userId, password }),
-  firstAdminNeeded: () => request<{ needed: boolean }>('GET', '/auth/first-admin'),
+  gatewayLogin: (tenant: string) => request<{ user: User; tenant: TenantRef }>('POST', '/auth/login', { tenant, gateway: true }),
+  firstAdminNeeded: () => request<{ needed: boolean; gateway?: boolean }>('GET', '/auth/first-admin'),
   createFirstAdmin: (admin: { setupCode: string; id: string; displayName: string; password: string }) =>
     request<{ user: User; tenant: TenantRef }>('POST', '/auth/first-admin', admin),
   tenantSessions: () => request<{ tenant: TenantRef; user: User }[]>('GET', '/auth/tenants'),

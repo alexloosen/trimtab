@@ -12,12 +12,10 @@ export interface AuthRoutesOptions {
   secureCookies: boolean;
 }
 
-interface LoginBody {
-  /** The tenant to log in to; the default tenant if omitted. */
-  tenant?: string;
-  userId: string;
-  password: string;
-}
+type LoginBody = { tenant?: string } & (
+  | { gateway: true }
+  | { gateway?: false; userId: string; password: string }
+);
 
 interface PasswordBody {
   currentPassword: string;
@@ -26,9 +24,10 @@ interface PasswordBody {
 
 const LOGIN_BODY = {
   type: 'object',
-  required: ['userId', 'password'],
+  oneOf: [{ required: ['userId', 'password'] }, { required: ['gateway'] }],
   additionalProperties: false,
   properties: {
+    gateway: { const: true },
     tenant: { type: 'string', maxLength: 40 },
     userId: { type: 'string', minLength: 1, maxLength: 100 },
     password: { type: 'string', minLength: 1, maxLength: 1000 },
@@ -92,7 +91,10 @@ export const authRoutes: FastifyPluginAsync<AuthRoutesOptions> = async (api, { t
 
   api.post<{ Body: LoginBody }>('/auth/login', { schema: { body: LOGIN_BODY } }, async (request, reply) => {
     const services = await loginServices(tenants, request.body.tenant);
-    const session = await services.auth.login(request.body.userId.trim().toLowerCase(), request.body.password);
+    const assertion = request.headers['x-trimtab-identity'];
+    const session = request.body.gateway
+      ? await services.auth.signIn(typeof assertion === 'string' ? assertion : '')
+      : await services.auth.login(request.body.userId.trim().toLowerCase(), request.body.password);
     reply.setCookie(sessionCookieOf(services.tenantId), session.token, { ...cookieOptions, expires: session.expiresAt });
     return { user: session.user, tenant: await tenants.describe(services.tenantId), expiresAt: session.expiresAt.toISOString() };
   });
@@ -102,10 +104,12 @@ export const authRoutes: FastifyPluginAsync<AuthRoutesOptions> = async (api, { t
    * needed, and creating it with the setup code the server wrote out. Only for the default tenant;
    * other tenants get their first admin from an admin or the CLI.
    */
-  api.get('/auth/first-admin', async () => ({ needed: await tenants.default.firstAdmin.needed() }));
+  api.get('/auth/first-admin', async () => tenants.default.auth.gatewayRequired
+    ? { needed: false, gateway: true } : { needed: await tenants.default.firstAdmin.needed() });
 
   api.post<{ Body: FirstAdminBody }>('/auth/first-admin', { schema: { body: FIRST_ADMIN_BODY } }, async (request, reply) => {
     const services = tenants.default;
+    if (services.auth.gatewayRequired) throw new AuthenticationError('Use the identity gateway');
     const session = await services.firstAdmin.create(request.body);
     reply.setCookie(sessionCookieOf(services.tenantId), session.token, { ...cookieOptions, expires: session.expiresAt });
     return reply.code(201).send({ user: session.user, tenant: await tenants.describe(services.tenantId), expiresAt: session.expiresAt.toISOString() });

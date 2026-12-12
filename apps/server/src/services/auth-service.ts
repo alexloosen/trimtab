@@ -1,5 +1,6 @@
 import { actorOf, AuthenticationError, type User } from '@trimtab/core';
 import { endSession, findSessionUser, getUserCredentials, recordLoginFailure, recordLoginSuccess, setUserPassword, type Pool } from '@trimtab/db';
+import { identityHash, verifyIdentity, type IdentityGateway } from './identity-gateway.ts';
 import { assertPasswordAcceptable } from './user-service.ts';
 import { dummyPasswordHash, hashPassword, hashToken, newToken, verifyPassword } from './secrets.ts';
 
@@ -17,6 +18,7 @@ export interface Session {
 
 export interface AuthOptions {
   sessionHours: number;
+  gateway?: IdentityGateway;
   /** The tenant whose people log in here; its session tokens name it (ADR 0022). Default: the default tenant. */
   tenantId?: string;
 }
@@ -35,7 +37,21 @@ export class AuthService {
    * Checks the password and starts a session. Every failure gives the same answer, so the response
    * doesn't reveal whether a user exists, is disabled or is locked; the audit log records which it was.
    */
+  get gatewayRequired(): boolean {
+    return Boolean(this.#options.gateway);
+  }
+
+  async signIn(assertion: string): Promise<Session> {
+    if (!this.#options.gateway) throw new AuthenticationError('Identity gateway unavailable');
+    const proof = verifyIdentity(this.#options.gateway, this.#options.tenantId ?? 'default', assertion);
+    const token = newToken(SESSION_PREFIX, this.#options.tenantId);
+    const expiresAt = new Date(Date.now() + this.#options.sessionHours * 3600_000);
+    const user = await recordLoginSuccess(this.#pool, { userId: proof.userId, assertion: proof, sessionTokenHash: hashToken(token), expiresAt });
+    return { user, token, expiresAt };
+  }
+
   async login(userId: string, password: string): Promise<Session> {
+    if (this.gatewayRequired) throw new AuthenticationError('Use the identity gateway');
     const credentials = await getUserCredentials(this.#pool, userId);
     // Always run the slow hash, so a missing user takes as long as a wrong password.
     const passwordOk = await verifyPassword(password, credentials?.passwordHash ?? (await dummyPasswordHash()));
@@ -63,7 +79,9 @@ export class AuthService {
   /** The user behind a session token, or null if it is unknown, expired or the user is disabled. */
   sessionUser(token: string): Promise<User | null> {
     if (!token.startsWith(SESSION_PREFIX)) return Promise.resolve(null);
-    return findSessionUser(this.#pool, hashToken(token));
+    const { gateway, tenantId } = this.#options;
+    const identities = gateway?.identities.filter(item => item.tenant === (tenantId ?? 'default')).map(item => identityHash(gateway, item));
+    return findSessionUser(this.#pool, hashToken(token), identities);
   }
 
   logout(token: string, user: User): Promise<void> {

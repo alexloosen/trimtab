@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { generateKeyPairSync, randomUUID, sign } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { after, before, beforeEach, test } from 'node:test';
 import { SERVER, type Action, type Case, type IncidentDetail, type User } from '@trimtab/core';
@@ -226,6 +227,47 @@ test('services built for a tenant outside the server, as the CLI does, issue tok
   assert.equal(res.statusCode, 201, res.body);
   const found = await installation.pool('acme').query("SELECT 1 FROM cases WHERE title = 'From the CLI agent'");
   assert.equal(found.rowCount, 1, 'the case is in acme');
+});
+
+test('gateway login requires MFA, tenant binding and a fresh assertion, and locks out password sessions', async () => {
+  const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+  const pool = installation.pool('default');
+  const gateway = { publicKey, identities: [{ tenant: 'default', subject: 'staff-42', userId: 'admin' }] };
+  const trial = buildApp({ pool, installation, policy: new StoredPolicy(pool), gateway });
+  try {
+    const login = (tenant: string, assertion: string) => trial.inject({
+      method: 'POST', url: '/api/auth/login', payload: { tenant, gateway: true },
+      headers: { [CSRF_HEADER]: '1', 'x-trimtab-identity': assertion },
+    });
+    function assertion(mfa: boolean) {
+      const body = Buffer.from(JSON.stringify({ tenant: 'default', subject: 'staff-42', mfa, audience: 'trimtab',
+        nonce: randomUUID(), expires: Date.now() + 30000 })).toString('base64url');
+      return body + '.' + sign(null, Buffer.from(body), privateKey).toString('base64url');
+    }
+    const token = assertion(true);
+    assert.equal((await login('acme', token)).statusCode, 401);
+    assert.equal((await login('default', assertion(false))).statusCode, 401);
+    const success = await login('default', token);
+    assert.equal(success.statusCode, 200, success.body);
+    assert.equal((await login('default', token)).statusCode, 401);
+    const session = (value: string) => trial.inject({ method: 'GET', url: '/api/auth/session', cookies: { [sessionCookieOf('default')]: value } });
+    assert.equal((await session(tenants.default.session)).statusCode, 401);
+    const cookie = success.cookies[0]?.value ?? '';
+    assert.equal((await session(cookie)).statusCode, 200);
+    const contact = await trial.inject({
+      method: 'POST', url: '/api/auth/contact', cookies: { [sessionCookieOf('default')]: cookie },
+      headers: { [CSRF_HEADER]: '1' }, payload: { email: null, notifyByEmail: false, slackUserId: 'unverified' },
+    });
+    assert.equal(contact.statusCode, 400, contact.body);
+    const catalog = await trial.inject({ method: 'GET', url: '/api/policy/catalog', cookies: { [sessionCookieOf('default')]: cookie } });
+    assert.equal(catalog.json().directActivationAllowed, false);
+    await setupServices('default').users.create('another', 'Second administrator', 'admin', TEST_SETUP);
+    await setupServices('default').users.disable('admin', TEST_SETUP);
+    assert.equal((await session(cookie)).statusCode, 401);
+    assert.equal((await login('default', assertion(true))).statusCode, 401);
+  } finally {
+    await trial.close();
+  }
 });
 
 test('only one server can own the installation, including during maintenance', async () => {

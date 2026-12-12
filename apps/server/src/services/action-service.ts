@@ -48,6 +48,7 @@ export interface AmendActionCommand {
  * approved (the executor is kicked) or queued (approvers are notified). They must not throw.
  */
 export interface ActionEvents {
+  consoleOnly?: boolean;
   approved?: (action: Action) => void;
   queued?: (action: Action) => void;
   /** Optional gate before notifying approvers of a queued action (e.g. hold `pr.merge` notice until automated review finishes). */
@@ -255,6 +256,9 @@ export class ActionService {
 
   /** A human approves or rejects a queued action. Throws ConflictError if it isn't queued or gated. */
   async decide(id: string, command: DecideActionCommand): Promise<Action> {
+    if (this.#events.consoleOnly && command.channel && command.channel !== 'console') {
+      throw new PermissionError('Decide in the console with a verified session');
+    }
     if (command.approve && this.#events.beforeApprove) {
       const existing = await getAction(this.#pool, id);
       if (existing.status === 'queued') await this.#events.beforeApprove(existing);

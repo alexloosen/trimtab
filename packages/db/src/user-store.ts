@@ -1,4 +1,4 @@
-import { actorOf, ConflictError, NotFoundError, type Actor, type Role, type User, type UserStatus } from '@trimtab/core';
+import { actorOf, AuthenticationError, ConflictError, NotFoundError, type Actor, type Role, type User, type UserStatus } from '@trimtab/core';
 import { appendAudit } from './audit-store.ts';
 import { withTransaction, type Pool, type PoolClient } from './pool.ts';
 
@@ -113,29 +113,40 @@ export async function getUserCredentials(pool: Pool, id: string): Promise<UserCr
 export interface LoginSuccessInput {
   userId: string;
   sessionTokenHash: string;
+  assertion?: { identityHash: string; nonceHash: string; expiresAt: Date };
   expiresAt: Date;
 }
 
 /** Starts a session, clears failed attempts, sweeps expired sessions and audits the login. */
 export async function recordLoginSuccess(pool: Pool, input: LoginSuccessInput): Promise<User> {
   return withTransaction(pool, async (client) => {
+    if (input.assertion) {
+      await client.query('DELETE FROM login_assertions WHERE expires_at <= now()');
+      const consumed = await client.query(
+        'INSERT INTO login_assertions SELECT $1, $2::timestamptz WHERE $2::timestamptz > now() ON CONFLICT DO NOTHING',
+        [input.assertion.nonceHash, input.assertion.expiresAt],
+      );
+      if (!consumed.rowCount) throw new AuthenticationError('A fresh sign-in is required');
+    }
     const updated = await client.query<UserRow>(
       `UPDATE users SET failed_logins = 0, locked_until = NULL, last_login_at = now(), updated_at = now()
-       WHERE id = $1 RETURNING *`,
+       WHERE id = $1 AND status = 'active' RETURNING *`,
       [input.userId],
     );
-    const user = toUser(updated.rows[0]!);
+    if (!updated.rows[0]) throw new AuthenticationError('Account unavailable');
+    const user = toUser(updated.rows[0]);
     await client.query('DELETE FROM sessions WHERE expires_at <= now()');
-    await client.query('INSERT INTO sessions (token_hash, user_id, expires_at) VALUES ($1, $2, $3)', [
+    await client.query('INSERT INTO sessions (token_hash, user_id, expires_at, identity_hash) VALUES ($1, $2, $3, $4)', [
       input.sessionTokenHash,
       user.id,
       input.expiresAt,
+      input.assertion?.identityHash ?? null,
     ]);
     await appendAudit(client, {
       actor: actorOf(user),
       eventType: 'user.login',
       subject: { type: 'user', id: user.id },
-      payload: {},
+      payload: input.assertion ? { method: 'gateway', mfa: true } : {},
     });
     return user;
   });
@@ -177,11 +188,12 @@ export async function recordLoginFailure(pool: Pool, input: LoginFailureInput): 
 }
 
 /** The user behind an unexpired session, or null. Disabled users have no sessions (see setUserStatus). */
-export async function findSessionUser(pool: Pool, tokenHash: string): Promise<User | null> {
+export async function findSessionUser(pool: Pool, tokenHash: string, identities?: string[]): Promise<User | null> {
   const result = await pool.query<UserRow>(
     `SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id
-     WHERE s.token_hash = $1 AND s.expires_at > now() AND u.status = 'active'`,
-    [tokenHash],
+     WHERE s.token_hash = $1 AND s.expires_at > now() AND u.status = 'active'
+       AND (CASE WHEN $2::text[] IS NULL THEN s.identity_hash IS NULL ELSE s.identity_hash = ANY($2) END)`,
+    [tokenHash, identities ?? null],
   );
   const row = result.rows[0];
   return row ? toUser(row) : null;

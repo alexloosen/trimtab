@@ -6,6 +6,7 @@ import { buildApp, type TenantOptions } from './app.ts';
 import { anchorFileFor, describePolicyFile, loadInstallationConfig } from './config.ts';
 import { consoleBuildWarning } from './console-build.ts';
 import { FileAnchorSink, PolicyService, StoredPolicy, type Services } from './services/index.ts';
+import { identityGateway } from './services/identity-gateway.ts';
 import { SecretBox } from './settings/secret-box.ts';
 import { RESTART_EXIT_CODE, SUPERVISED_VARIABLE } from './supervisor.ts';
 import { assembleTenant, readStoredConfiguration, settingsOptionsFor } from './tenant-assembly.ts';
@@ -14,6 +15,7 @@ import { tenantsDirOf } from './tenant-config.ts';
 // Load only installation-wide settings before connecting to Postgres so tenant settings stored in
 // the database (e.g. a mail sender or GitHub repos set in the console) never block startup.
 const config = loadInstallationConfig();
+const gateway = identityGateway(process.env);
 const installation = new Installation(config.databaseUrl);
 // Acquire before migrations, tenant construction and any attempt to recover abandoned runs.
 await installation.acquireOwnership(() => {
@@ -108,6 +110,7 @@ for (const tenant of tenantList) {
  * written to a file only whoever runs the server can read; the code itself never goes into the log.
  */
 async function issueSetupCode(services: Services): Promise<void> {
+  if (gateway && await services.firstAdmin.needed()) throw new Error('Provision a mapped administrator before enabling the identity gateway');
   if (!(await services.firstAdmin.needed())) {
     await rm(config.setupCodeFile, { force: true }).catch(() => undefined);
     return;
@@ -134,6 +137,7 @@ const app = buildApp({
   publicUrl: config.publicUrl,
   secureCookies: config.secureCookies,
   sessionHours: config.sessionHours,
+  gateway,
   consoleDir: config.consoleDir,
   anchorIntervalMs: config.anchorMinutes * 60_000,
   runBackgroundJobs: true,

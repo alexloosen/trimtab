@@ -18,7 +18,10 @@ export function assertPasswordAcceptable(password: string): void {
 export class UserService {
   readonly #pool: Pool;
 
-  constructor(pool: Pool) {
+  readonly #consoleOnly: boolean;
+
+  constructor(pool: Pool, consoleOnly = false) {
+    this.#consoleOnly = consoleOnly;
     this.#pool = pool;
   }
 
@@ -60,6 +63,9 @@ export class UserService {
     contact: { email: string | null; notifyByEmail: boolean; slackUserId?: string | null; teamsUserId?: string | null },
     by: Actor,
   ): Promise<User> {
+    if (this.#consoleOnly && (contact.slackUserId || contact.teamsUserId)) {
+      throw new ValidationError('External approval identities are disabled. Use console decisions.');
+    }
     const email = contact.email?.trim().toLowerCase() || null;
     if (email !== null && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw new ValidationError(`"${email}" is not an email address`);
     const slackUserId =
