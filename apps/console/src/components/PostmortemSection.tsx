@@ -5,7 +5,6 @@ import { useRefresh } from '../lib/refresh.ts';
 import { useResource } from '../lib/resource.ts';
 import { can, useSession } from '../lib/session.ts';
 import { ErrorNote } from './page.tsx';
-import { ProposeChangeForm } from './ProposeChangeForm.tsx';
 import { ActorName, Time } from './values.tsx';
 
 /**
@@ -105,21 +104,10 @@ function PostmortemForm({ incidentId }: { incidentId: string }) {
 }
 
 function PolicyFollowUp({ incidentId }: { incidentId: string }) {
-  const [open, setOpen] = useState(false);
-  if (open) {
-    return (
-      <div className="card form-card">
-        <h3>Propose a policy change</h3>
-        <ProposeChangeForm onCancel={() => setOpen(false)} propose={(source, summary) => api.proposeIncidentPolicyChange(incidentId, source, summary)} />
-      </div>
-    );
-  }
   return (
     <p>
-      <button type="button" className="button" onClick={() => setOpen(true)}>
-        Propose a policy change
-      </button>{' '}
-      <span className="muted small">As a follow-up: it is linked to this incident, and another person approves it.</span>
+      <a className="button" href={`#/policy?edit=rules&incident=${encodeURIComponent(incidentId)}`}>Propose a policy change</a>{' '}
+      <span className="muted small">The proposal stays linked to this incident and needs independent approval.</span>
     </p>
   );
 }

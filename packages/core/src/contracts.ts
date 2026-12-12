@@ -432,6 +432,28 @@ export interface PolicyActionTypeInfo {
   isUndo: boolean;
   connectorId: string;
   targetFields: string[];
+  targetSchema: SchemaObject;
+  reversible?: boolean;
+}
+
+/** Read-only policy rating. A target alone can never authorize execution. */
+export interface PermissionCheck {
+  evaluation: {
+    tier: RiskTier;
+    decision: 'allow' | 'queue' | 'deny';
+    reason: string;
+    rule: string;
+    limitedBy: 'capability' | 'budget' | null;
+    policyVersion: string;
+  };
+  scope: string;
+  limits: { match: string; used: number; max: number; per: 'hour' | 'day'; onExceed: 'deny' | 'queue' }[];
+  missing: string[];
+  holds: string[];
+  payloadScan: boolean;
+  simulated: boolean;
+  shadow: boolean;
+  connectorId: string;
 }
 
 /** Policy catalog and tenant governance mode returned by `GET /api/policy/catalog`. */

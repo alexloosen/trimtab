@@ -494,6 +494,28 @@ details[open] > summary {
   }
 }
 
+.policy-tasks,
+.policy-topics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
+  gap: 12px;
+}
+
+.policy-tasks a {
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.policy-topics a {
+  padding: 10px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.policy-source {
+  overflow: auto;
+  max-height: 65vh;
+}
+
 /* Commits */
 
 .commits {

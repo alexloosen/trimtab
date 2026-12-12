@@ -32,6 +32,7 @@ import type {
   OutboxEntry,
   PipelineConfigUpdate,
   PlanReviewGate,
+  PermissionCheck,
   PolicyCatalogView,
   PolicyRollbackResult,
   PolicySimulationResult,
@@ -261,6 +262,8 @@ export const api = {
     request<RoleImprovementProposal>('POST', `/role-improvements/${id}/reject`, comment ? { comment } : {}),
 
   policy: () => request<Policy>('GET', '/policy'),
+  checkPermission: (agentId: string, type: string, target: JsonObject) =>
+    request<PermissionCheck>('POST', '/policy/check', { agentId, type, target }),
   policyCatalog: () => request<PolicyCatalogView>('GET', '/policy/catalog'),
   validatePolicy: (source: string) => request<PolicyValidationResult>('POST', '/policy/validate', { source }),
   simulatePolicy: (source: string, limit = 100) =>
@@ -268,7 +271,7 @@ export const api = {
   shadowReport: (limit = 50) => request<ShadowReport>('GET', `/policy/shadow-report?limit=${limit}`),
   activatePolicy: (source: string, replaces: number | null, reason: string) =>
     request<PolicyVersionWithSource>('POST', '/policy/activate', { source, replaces, reason }),
-  rollbackPolicyVersion: (seq: number, body: { reason?: string; mode?: 'direct' | 'propose' } = {}) =>
+  rollbackPolicyVersion: (seq: number, body: { reason: string; mode: 'direct' | 'propose'; replaces: number }) =>
     request<PolicyRollbackResult>('POST', `/policy/versions/${seq}/rollback`, body),
   cockpit: () => request<CockpitOverview>('GET', '/cockpit'),
   contextPacks: (all = false) => request<ContextPack[]>('GET', all ? '/context-packs?all=true' : '/context-packs'),
@@ -278,7 +281,7 @@ export const api = {
   reportFile,
   policyVersions: () => request<PolicyVersion[]>('GET', '/policy/versions'),
   policyVersion: (seq: number) => request<PolicyVersionWithSource>('GET', `/policy/versions/${seq}`),
-  proposePolicyChange: (source: string, summary: string) => request<Action>('POST', '/policy/changes', { source, summary }),
+  proposePolicyChange: (source: string, summary: string, replaces: number) => request<Action>('POST', '/policy/changes', { source, summary, replaces }),
   outbox: () => request<OutboxEntry[]>('GET', '/outbox'),
   cases: () => request<CaseSummary[]>('GET', '/cases'),
   openCase: (body: { title: string; source?: string; externalRef?: string; url?: string; description?: string }) =>
@@ -390,8 +393,8 @@ export const api = {
     request<IncidentDetail>('POST', `/incidents/${id}/resolve`, { resolution, release }),
   postmortemDraft: (id: string) => request<PostmortemText>('GET', `/incidents/${id}/postmortem/draft`),
   writePostmortem: (id: string, text: PostmortemText) => request<IncidentDetail>('POST', `/incidents/${id}/postmortem`, text),
-  proposeIncidentPolicyChange: (id: string, source: string, summary: string) =>
-    request<Action>('POST', `/incidents/${id}/policy-changes`, { source, summary }),
+  proposeIncidentPolicyChange: (id: string, source: string, summary: string, replaces: number) =>
+    request<Action>('POST', `/incidents/${id}/policy-changes`, { source, summary, replaces }),
   halt: (reason: string) => request<Switches>('POST', '/switches/halt', { reason }),
   releaseHalt: () => request<Switches>('POST', '/switches/halt/release'),
   pausePipeline: (reason: string) => request<Switches>('POST', '/switches/pipeline', { reason }),

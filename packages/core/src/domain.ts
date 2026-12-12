@@ -814,6 +814,8 @@ export interface PolicySimulationResult {
   activeVersion: string;
   candidateVersion: string;
   replayedCount: number;
+  incompleteCount: number;
+  incomplete: { actionId: string; caseId: string; type: string; reason: string }[];
   unchangedCount: number;
   stricterCount: number;
   looserCount: number;

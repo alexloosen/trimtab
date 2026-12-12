@@ -25,7 +25,9 @@ import {
   readShadowReport,
   type Pool,
 } from '@trimtab/db';
-import { assertGuardsItsOwnChange, evaluate, parsePolicy, PolicyError, shadowedRules, type Policy } from '@trimtab/policy';
+import { assertGuardsItsOwnChange, evaluate, missingRuleFacts, parsePolicy, PolicyError, shadowedRules, type Policy } from '@trimtab/policy';
+
+import type { ActionService } from './action-service.ts';
 
 /** How a policy file compares with the active policy when the server or the CLI starts. */
 export type PolicyFileStatus =
@@ -88,7 +90,7 @@ export class PolicyService {
   async simulate(input: {
     source: string;
     activePolicy: Policy;
-    reversible: (type: string) => boolean | undefined;
+    actions: ActionService;
     limit?: number;
   }): Promise<PolicySimulationResult> {
     const candidate = checkedPolicy(input.source);
@@ -101,15 +103,30 @@ export class PolicyService {
     let newlyDenied = 0;
     const changed: PolicySimulationItem[] = [];
 
-    for (const action of actions) {
+    const incomplete: PolicySimulationResult['incomplete'] = [];
+    const knownTypes = new Set(input.actions.catalog.specs().map(spec => spec.type));
+    for (const { action, facts } of actions) {
       const proposal = {
         type: action.type,
         agentId: action.agentId,
         target: action.target,
-        reversible: input.reversible(action.type),
+        reversible: input.actions.reversible(action.type),
+        evidence: facts?.evidence,
       };
-      const cur = evaluate(input.activePolicy, proposal);
-      const next = evaluate(candidate, proposal);
+      const reason = !facts ? 'Historical proposal context unavailable.'
+        : facts.redacted ? 'The original input was redacted.'
+        : action.amendment ? 'The proposal was amended after evaluation.'
+        : !knownTypes.has(action.type) ? 'Action type no longer configured.'
+        : missingRuleFacts(input.activePolicy, proposal)[0] ?? missingRuleFacts(candidate, proposal)[0];
+      if (!facts || reason) {
+        incomplete.push({ actionId: action.id, caseId: action.caseId, type: action.type, reason: reason ?? 'Unknown context' });
+        continue;
+      }
+      const rate = (policy: Policy) => input.actions.applyGuardrails(
+        policy, action.type, action.target, action.payload, evaluate(policy, proposal, facts.usage),
+      );
+      const cur = rate(input.activePolicy);
+      const next = rate(candidate);
       const change = classifySimulationChange(cur, next);
       if (change === 'unchanged') {
         unchangedCount++;
@@ -141,7 +158,9 @@ export class PolicyService {
     return {
       activeVersion: input.activePolicy.version,
       candidateVersion: candidate.version,
-      replayedCount: actions.length,
+      replayedCount: actions.length - incomplete.length,
+      incompleteCount: incomplete.length,
+      incomplete: incomplete.slice(0, 100),
       unchangedCount,
       stricterCount,
       looserCount,

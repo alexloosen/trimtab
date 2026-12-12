@@ -189,10 +189,11 @@ export class IncidentService {
    * Proposes a policy change as a follow-up of the incident (ADR 0019). It is linked to the
    * incident, so the incident page shows it and what came of it.
    */
-  async proposePolicyChange(id: string, change: { source: string; summary: string }, by: Actor): Promise<Action> {
+  async proposePolicyChange(id: string, change: { source: string; summary: string; replaces?: number }, by: Actor): Promise<Action> {
     const incident = await this.get(id);
     const action = await this.#policyChanges.propose({
       source: change.source,
+      replaces: change.replaces,
       summary: `${change.summary.trim()} (follow-up of ${incidentReference(incident.number)})`,
       by,
     });

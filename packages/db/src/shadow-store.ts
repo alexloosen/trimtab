@@ -1,4 +1,5 @@
 import type { Action, RiskTier, ShadowReport, ShadowReportBreakdown, ShadowReportEntry } from '@trimtab/core';
+import type { ReplayFacts } from './case-action-store.ts';
 import { toAction, type ActionRow } from './action-row.ts';
 import type { Pool } from './pool.ts';
 
@@ -104,13 +105,13 @@ export async function readShadowReport(
 }
 
 /** Lists the most recent historical actions (newest first) for read-only policy replay simulation. */
-export async function listRecentActionsForSimulation(pool: Pool, limit = 100): Promise<Action[]> {
+export async function listRecentActionsForSimulation(pool: Pool, limit = 100): Promise<{ action: Action; facts: ReplayFacts | null }[]> {
   const safeLimit = Math.max(1, Math.min(limit, 500));
-  const result = await pool.query<ActionRow>(
+  const result = await pool.query<ActionRow & { replay_facts: ReplayFacts | null }>(
     `SELECT * FROM actions
-     ORDER BY created_at DESC
+     ORDER BY created_at DESC, id DESC
      LIMIT $1`,
     [safeLimit],
   );
-  return result.rows.map(toAction);
+  return result.rows.map(row => ({ action: toAction(row), facts: row.replay_facts }));
 }

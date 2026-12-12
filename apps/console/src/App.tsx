@@ -38,7 +38,7 @@ function Page({ route, user }: { route: Route; user: User }) {
     case 'outbox':
       return <OutboxView />;
     case 'agent':
-      return <AgentView id={route.id} />;
+      return <AgentView id={route.id} access={route.access} />;
     case 'agents':
       return <AgentsView />;
     case 'incidents':
@@ -52,7 +52,7 @@ function Page({ route, user }: { route: Route; user: User }) {
     case 'audit':
       return <AuditView />;
     case 'policy':
-      return <PolicyView initialEditTab={route.edit} initialAgentId={route.agentId} />;
+      return <PolicyView route={route} />;
     case 'reports':
       return <ReportsView />;
     case 'settings':

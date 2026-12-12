@@ -1,4 +1,4 @@
-import { actorOf, undoneTypeOf, ValidationError, type PolicyActionTypeInfo, type PolicyCatalogView, type PolicyRollbackResult } from '@trimtab/core';
+import { actorOf, undoneTypeOf, ValidationError, type JsonObject, type PolicyActionTypeInfo, type PolicyCatalogView, type PolicyRollbackResult } from '@trimtab/core';
 import type { FastifyPluginAsync } from 'fastify';
 import { humanOf, requireRole, servicesOf } from './auth.ts';
 import { UUID } from './schemas.ts';
@@ -10,6 +10,7 @@ const SEQ_PARAMS = {
 } as const;
 
 interface PolicyChangeBody {
+  replaces?: number;
   source: string;
   summary: string;
   caseId?: string;
@@ -23,6 +24,7 @@ const POLICY_CHANGE_BODY = {
     source: { type: 'string', minLength: 1, maxLength: 200_000 },
     summary: { type: 'string', minLength: 1, maxLength: 2000 },
     caseId: UUID,
+    replaces: { type: 'integer', minimum: 1 },
   },
 } as const;
 
@@ -71,6 +73,7 @@ const POLICY_ACTIVATE_BODY = {
 } as const;
 
 interface PolicyRollbackBody {
+  replaces?: number;
   reason?: string;
   mode?: 'direct' | 'propose';
 }
@@ -80,6 +83,7 @@ const POLICY_ROLLBACK_BODY = {
   additionalProperties: false,
   properties: {
     reason: { type: 'string', maxLength: 2000 },
+    replaces: { type: 'integer', minimum: 1 },
     mode: { enum: ['direct', 'propose'] },
   },
 } as const;
@@ -116,6 +120,8 @@ export const metaRoutes: FastifyPluginAsync = async (api) => {
       isUndo: undoneTypeOf(spec.type) !== null,
       connectorId: catalog.connectorFor(spec.type).id,
       targetFields: targetFieldsOf(spec.target),
+      targetSchema: spec.target,
+      reversible: services.actions.reversible(spec.type),
     }));
     const governance = await services.policyVersions.governanceStatus();
     return {
@@ -124,6 +130,24 @@ export const metaRoutes: FastifyPluginAsync = async (api) => {
       ...governance,
     };
   });
+
+  api.post<{ Body: { agentId: string; type: string; target: JsonObject } }>(
+    '/policy/check',
+    {
+      ...read,
+      schema: {
+        body: {
+          type: 'object', additionalProperties: false, required: ['agentId', 'type', 'target'],
+          properties: {
+            agentId: { type: 'string', minLength: 1, maxLength: 128 },
+            type: { type: 'string', minLength: 1, maxLength: 256 },
+            target: { type: 'object' },
+          },
+        },
+      },
+    },
+    async request => servicesOf(request).actions.checkPermission(request.body),
+  );
 
   api.post<{ Body: { source: string } }>('/policy/validate', { ...admin, schema: { body: POLICY_VALIDATE_BODY } }, async (request) => {
     const services = servicesOf(request);
@@ -141,7 +165,7 @@ export const metaRoutes: FastifyPluginAsync = async (api) => {
       return services.policyVersions.simulate({
         source: request.body.source,
         activePolicy,
-        reversible: (type) => services.actions.reversible(type),
+        actions: services.actions,
         limit: request.body.limit,
       });
     },
@@ -193,7 +217,7 @@ export const metaRoutes: FastifyPluginAsync = async (api) => {
         if (!active) throw new ValidationError('No policy is active yet, so there is nothing to roll back');
         const version = await services.policyVersions.activateDirect({
           source: historical.source,
-          replaces: active.seq,
+          replaces: request.body.replaces ?? active.seq,
           reason,
           by,
         });
@@ -202,6 +226,7 @@ export const metaRoutes: FastifyPluginAsync = async (api) => {
       const action = await services.policyChanges.propose({
         source: historical.source,
         summary: reason,
+        replaces: request.body.replaces,
         by,
       });
       return reply.code(201).send({ mode: 'proposed', action });

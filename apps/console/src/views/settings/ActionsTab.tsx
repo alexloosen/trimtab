@@ -101,6 +101,7 @@ export function ActionsTab({ connectors }: { connectors: ConnectorOverviewView[]
                   </details>
                 </td>
                 <td className="nowrap">
+                  <a href={`#/policy/check?action=${encodeURIComponent(spec.type)}`}>Check a permission</a>
                   <TierBadge tier={spec.policy.tier} />
                   <p className="muted small" title={`${spec.policy.reason} (rule: ${spec.policy.rule})`}>
                     {HANDLING[spec.policy.decision]}

@@ -5,12 +5,13 @@ import { defaultCatalog, N8nConnector } from '@trimtab/connectors';
 import {
   SERVER,
   type PolicyCatalogView,
+  type PermissionCheck,
   type PolicyRollbackResult,
   type PolicyValidationResult,
   type PolicyVersionWithSource,
 } from '@trimtab/core';
-import { createUser, setUserStatus } from '@trimtab/db';
-import { applyPolicyDraft, parsePolicyDraft, parsePolicy } from '@trimtab/policy';
+import { countRecentProposals, createUser, setAgentStatus, setSwitch, setUserStatus } from '@trimtab/db';
+import { applyPolicyDraft, evaluate, parsePolicyDraft, parsePolicy } from '@trimtab/policy';
 import type { FastifyInstance } from 'fastify';
 import { buildApp } from '../src/app.ts';
 import { loadConfig } from '../src/config.ts';
@@ -299,4 +300,103 @@ test('POST /api/policy/versions/:seq/rollback activates directly in solo mode an
   assert.equal(multiBody.action.riskTier, 'T3');
   assert.equal(multiBody.action.status, 'queued');
   assert.equal(multiBody.action.reason, `Rollback to version ${v2Seq}`);
+});
+
+test('checking a target uses live ratings and holds without proposing, spending or auditing', async () => {
+  const agentId = 'implementer';
+  await api.registerAgent(agentId);
+  const check = (branch: string) => inject('POST', '/api/policy/check', 'auditor', {
+    agentId, type: 'git.push', target: { repo: 'sample/export', branch },
+  });
+  const before = await api.auditEntries();
+  const usage = await countRecentProposals(context.pool, agentId);
+  for (const branch of ['agent/export', 'main']) {
+    const response = await check(branch);
+    assert.equal(response.statusCode, 200, response.body);
+    const result = response.json<PermissionCheck>();
+    const expected = evaluate(parsePolicy(shipped), {
+      agentId, type: 'git.push', target: { repo: 'sample/export', branch }, reversible: true,
+    }, usage);
+    assert.deepEqual(result.evaluation, expected);
+    assert.equal(result.evaluation.decision, branch === 'main' ? 'deny' : 'allow');
+    assert.equal(result.simulated, true);
+    assert.equal(result.limits.find(b => b.match === 'git.push')?.used, 0);
+    assert.match(result.scope, /agent\/\*/);
+  }
+  assert.deepEqual(await api.auditEntries(), before);
+  assert.deepEqual(await countRecentProposals(context.pool, agentId), usage);
+  assert.deepEqual(await services.actions.list(), []);
+  await setAgentStatus(context.pool, agentId, 'paused', TEST_SETUP, 'Inspection');
+  await setSwitch(context.pool, 'halt', true, TEST_SETUP, 'Test halt');
+  const held = (await check('agent/export')).json<PermissionCheck>();
+  assert.equal(held.evaluation.decision, 'allow');
+  assert.equal(held.holds.length, 2);
+});
+
+test('permission checks require a person, validate custom targets and flag missing evidence and payload scans', async () => {
+  const url = '/api/policy/check';
+  await api.registerAgent('planner');
+  const request = { agentId: 'planner', type: 'crm.sync', target: { accountId: 'example' } };
+  assert.equal((await inject('POST', url, 'anonymous', request)).statusCode, 401);
+  assert.equal((await inject('POST', url, 'auditor', { ...request, target: {} })).statusCode, 400);
+  const custom = await inject('POST', url, 'auditor', request);
+  assert.equal(custom.statusCode, 200, custom.body);
+  const result = custom.json<PermissionCheck>();
+  assert.equal(result.simulated, false);
+  assert.equal(result.payloadScan, true);
+  assert.equal(result.evaluation.decision, 'deny');
+  const plan = await inject('POST', url, 'auditor', {
+    agentId: 'planner', type: 'plan.propose', target: { case: 'example' },
+  });
+  assert.equal(plan.statusCode, 200, plan.body);
+  assert.match(plan.json<PermissionCheck>().missing.join(' '), /paths/i);
+});
+
+test('a concurrent activation prevents stale proposals and restores before they create actions', async () => {
+  const [base] = await services.policyVersions.history();
+  assert.ok(base);
+  await services.policyVersions.activate({ source: reworded(), replaces: base.seq, reason: 'Concurrent edit', by: SERVER });
+  const before = await api.auditEntries();
+  for (const mode of ['direct', 'propose']) {
+    const restore = await inject('POST', `/api/policy/versions/${base.seq}/rollback`, 'admin', { replaces: base.seq, mode });
+    assert.equal(restore.statusCode, 409, restore.body);
+  }
+  const proposal = await inject('POST', '/api/policy/changes', 'admin', {
+    source: reworded('A different draft.'), summary: 'Stale change', replaces: base.seq,
+  });
+  assert.equal(proposal.statusCode, 409, proposal.body);
+  assert.deepEqual(await api.auditEntries(), before);
+});
+
+test('read-only replay uses proposal paths and prior usage and separates missing checks and redacted inputs', async () => {
+  const { id: caseId } = await api.openCase();
+  await api.registerAgent('planner');
+  await api.registerAgent('clarifier');
+  await services.actions.propose({
+    caseId, agentId: 'planner', type: 'plan.propose', target: { case: caseId },
+    payload: { plan: 'Read schema', summary: 'Plan', plannedPaths: ['src/auth/login.ts'] }, reason: 'Plan',
+  });
+  for (const body of ['First', 'Second', 'ghp_1234567890abcdefghijklmnopqrstuvwxyzABCD']) {
+    await services.actions.propose({
+      caseId, agentId: 'clarifier', type: 'mail.send', target: { to: 'test@example.com' },
+      payload: { subject: 'Test', body }, reason: 'Mail',
+    });
+  }
+  const before = await api.auditEntries();
+  const candidate = shipped.replace('max: 20\n', 'max: 1\n    onExceed: deny\n')
+    .replace('any: ["**/migrations/**", "**/auth/**", "**/auth.*"]', 'any: ["docs/**"]');
+  const simulate = async (source: string) => {
+    const response = await inject('POST', '/api/policy/simulate', 'admin', { source });
+    assert.equal(response.statusCode, 200, response.body);
+    return response.json<import('@trimtab/core').PolicySimulationResult>();
+  };
+  const result = await simulate(candidate);
+  assert.equal(result.changed.find(item => item.type === 'plan.propose')?.current.tier, 'T3');
+  assert.equal(result.newlyDenied, 1);
+  assert.equal(result.unchangedCount, 1);
+  assert.equal(result.incompleteCount, 1);
+  assert.match(result.incomplete[0]?.reason ?? '', /redacted/i);
+  const missing = await simulate(shipped.replace('rules:\n', 'rules:\n  - { match: mail.send, evidence: { checksPassed: true }, tier: T3, reason: Conditional. }\n'));
+  assert.equal(missing.incompleteCount, 3);
+  assert.deepEqual(await api.auditEntries(), before);
 });

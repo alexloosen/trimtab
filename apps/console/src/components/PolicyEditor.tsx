@@ -2,7 +2,6 @@ import type {
   Action,
   Agent,
   PolicyCatalogView,
-  PolicySimulationResult,
   PolicyValidationResult,
   PolicyVersionWithSource,
   RiskTier,
@@ -23,38 +22,37 @@ import type {
   TrustRamp,
 } from '@trimtab/policy';
 import {
-  applyPolicyDraft,
   BREAKER_CONDITIONS,
   BREAKER_SCOPES,
   BUDGET_PERIODS,
   COST_PERIODS,
   DECISIONS,
-  parsePolicyDraft,
-  validatePolicyDraft,
-  type PolicyDraft,
+  ruleLabel,
 } from '@trimtab/policy/codec';
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useMemo, useState, type FormEvent } from 'react';
 import { api } from '../api.ts';
+import { usePolicyDraft } from '../lib/policy-draft.ts';
 import { useResource } from '../lib/resource.ts';
 import { AgentCapabilityEditor } from './AgentCapabilityEditor.tsx';
 import { TierBadge } from './badges.tsx';
 import { ErrorNote } from './page.tsx';
+import type { PolicyEditTab } from '../lib/router.ts';
+import { ApprovalRule, RuleConditions } from './PolicyRules.tsx';
+import { PolicyScanning } from './PolicyScanning.tsx';
+import { PolicyImpact } from './PolicyImpact.tsx';
 import { PolicyDiff } from './PolicyDiff.tsx';
 import { PlusIcon, TrashIcon, XIcon } from './ui/Icons.tsx';
 import { Modal } from './ui/Modal.tsx';
-import { Disclosure, StatusPill, Switch, Tabs } from './ui/Primitives.tsx';
-
-export type PolicyEditorTab = 'capabilities' | 'rules' | 'budgets' | 'yaml';
+import { Disclosure, StatusPill, Switch } from './ui/Primitives.tsx';
 
 export interface PolicyEditorProps {
-  initialTab?: PolicyEditorTab;
+  activeVersion: string;
+  initialTab?: PolicyEditTab;
   initialAgentId?: string;
-  /** Optional custom proposal function (e.g. for Incident follow-up policy changes). */
-  propose?: (source: string, summary: string) => Promise<Action>;
-  /** Whether direct admin activation may be offered when solo-admin / opt-in is enabled. */
-  allowDirectActivate?: boolean;
-  onActivated?: (version: PolicyVersionWithSource) => void;
-  onProposed?: (action: Action) => void;
+  restoreSeq?: number;
+  incidentId?: string;
+  onActivated: (version: PolicyVersionWithSource) => void;
+  onProposed: (action: Action) => void;
   onCancel: () => void;
 }
 
@@ -283,74 +281,33 @@ function ActivateConfirmModal({
  * - Solo-admin direct activation OR multi-admin four-eyes T3 proposal
  */
 export function PolicyEditor({
+  activeVersion,
   initialTab = 'capabilities',
   initialAgentId,
-  propose,
-  allowDirectActivate = true,
+  restoreSeq,
+  incidentId,
   onActivated,
   onProposed,
   onCancel,
 }: PolicyEditorProps) {
-  const activeRes = useResource('policy-active-source', async () => {
-    const [newest] = await api.policyVersions();
-    return newest ? api.policyVersion(newest.seq) : null;
-  });
+  const {
+    error, base, newer, acceptComparison, text, summary, setSummary, parsedDraft,
+    hasChanges, isValid, localValidation, serverValidation, validationError,
+    applyDraft, handleRawYamlChange, resetEdits, submitError, failed, setSubmitError, finish,
+  } = usePolicyDraft(activeVersion, restoreSeq);
   const catalogRes = useResource('policy-catalog', api.policyCatalog);
   const agentsRes = useResource('agents', api.agents);
 
-  const [tab, setTab] = useState<PolicyEditorTab>(initialTab);
-  const [source, setSource] = useState<string | null>(null);
-  const [draftOverride, setDraftOverride] = useState<{ draft: PolicyDraft | null; lastValidSource: string } | null>(null);
-  const [summary, setSummary] = useState('');
+  const [tab, setTab] = useState<PolicyEditTab>(initialTab);
+  const [agentFilter, setAgentFilter] = useState('');
+  const [ruleIndex, setRuleIndex] = useState<number | null>(null);
   const [selectedAgent, setSelectedAgent] = useState<string>(initialAgentId ?? '');
   const [newAgentId, setNewAgentId] = useState('');
   const [newAgentError, setNewAgentError] = useState<string | null>(null);
-  const [serverValidation, setServerValidation] = useState<PolicyValidationResult | null>(null);
-  const [simLimit, setSimLimit] = useState(100);
-  const [simulating, setSimulating] = useState(false);
-  const [simulation, setSimulation] = useState<PolicySimulationResult | null>(null);
-  const [simError, setSimError] = useState<string | null>(null);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [busy, setBusy] = useState<'propose' | 'activate' | null>(null);
-  const [submitError, setSubmitError] = useState<string | null>(null);
-
-  const base = activeRes.data ?? null;
-  const baseSource = base?.source ?? '';
-  const text = source ?? baseSource;
   const catalog = catalogRes.data ?? null;
   const registeredAgents: Agent[] = useMemo(() => agentsRes.data ?? [], [agentsRes.data]);
-
-  const localValidation = useMemo(() => (text ? validatePolicyDraft(text) : null), [text]);
-  const baseDraft = useMemo(() => {
-    if (!baseSource) return null;
-    try {
-      return parsePolicyDraft(baseSource);
-    } catch {
-      return null;
-    }
-  }, [baseSource]);
-  const parsedDraft = draftOverride ? draftOverride.draft : baseDraft;
-  const lastValidSource = draftOverride?.lastValidSource ?? baseSource;
-
-  // Debounced server-side validation for SHA-256 version + ungranted managed role warnings.
-  useEffect(() => {
-    if (!text) return;
-    let cancelled = false;
-    const timer = window.setTimeout(() => {
-      void api.validatePolicy(text).then(
-        (res) => {
-          if (!cancelled) setServerValidation(res);
-        },
-        () => {
-          // Keep local validation feedback if transient request fails.
-        },
-      );
-    }, 220);
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
-  }, [text]);
 
   const editableAgentIds = useMemo(() => {
     const ids = new Set<string>();
@@ -388,54 +345,16 @@ export function PolicyEditor({
     return serverValidation?.warnings ?? [];
   }, [parsedDraft, catalog?.managedRoleIds, serverValidation]);
 
-  if (activeRes.error) return <ErrorNote error={activeRes.error} />;
-  if (activeRes.data === undefined) return <p className="muted">Loading active policy…</p>;
-  if (base === null) return <p className="hint">No policy is active yet.</p>;
-
-  const hasChanges = text !== base.source;
-  const isValid = localValidation?.valid === true && (serverValidation === null || serverValidation.valid);
-  const validationError = localValidation && !localValidation.valid ? localValidation.error : serverValidation && !serverValidation.valid ? serverValidation.error : null;
+  if (error || catalogRes.error || agentsRes.error) return <ErrorNote error={error ?? catalogRes.error ?? agentsRes.error ?? new Error('Editor unavailable')} />;
+  if (!base || !catalog) return <p className="muted">Loading active policy…</p>;
   const shadowedList = localValidation?.shadowedRules ?? serverValidation?.shadowedRules ?? [];
   const shadowedByIndex = new Map(shadowedList.map((entry) => [entry.index, entry]));
 
-  const canDirectActivate = allowDirectActivate && Boolean(catalog?.directActivationAllowed);
+  const canDirectActivate = !incidentId && catalog.directActivationAllowed;
   const actionTypes = catalog?.actionTypes ?? [];
   const targetFieldsMap = new Map(actionTypes.map((spec) => [spec.type, spec.targetFields]));
   const managedSet = new Set(catalog?.managedRoleIds ?? []);
   const agentDescMap = new Map(registeredAgents.map((a) => [a.id, a.description]));
-
-  function applyDraft(updater: (current: PolicyDraft) => PolicyDraft) {
-    if (!parsedDraft) return;
-    const nextDraft = updater(parsedDraft);
-    const nextSource = applyPolicyDraft(lastValidSource, nextDraft);
-    let nextValid = lastValidSource;
-    try {
-      parsePolicyDraft(nextSource);
-      nextValid = nextSource;
-    } catch {
-      // Keep the last valid YAML as anchor while the user finishes editing a temporarily empty field.
-    }
-    setDraftOverride({ draft: nextDraft, lastValidSource: nextValid });
-    setSource(nextSource);
-    setSubmitError(null);
-  }
-
-  function handleRawYamlChange(nextYaml: string) {
-    setSource(nextYaml);
-    setSubmitError(null);
-    try {
-      const parsed = parsePolicyDraft(nextYaml);
-      setDraftOverride({ draft: parsed, lastValidSource: nextYaml });
-    } catch {
-      setDraftOverride({ draft: null, lastValidSource });
-    }
-  }
-
-  function resetEdits() {
-    setSource(null);
-    setDraftOverride(null);
-    setSubmitError(null);
-  }
 
   function toggleRestrictAgents(restricted: boolean) {
     applyDraft((draft) => {
@@ -474,45 +393,48 @@ export function PolicyEditor({
     setNewAgentId('');
   }
 
-  async function handlePropose(event: FormEvent) {
-    event.preventDefault();
-    if (!isValid || !hasChanges || !summary.trim()) return;
-    setBusy('propose');
+  async function submit(mode: 'propose' | 'activate', reason: string) {
+    if (!base || busy || !isValid || !hasChanges || !reason.trim() || (mode === 'activate' && !canDirectActivate)) return;
+    setBusy(mode);
     setSubmitError(null);
     try {
-      const proposeFn = propose ?? api.proposePolicyChange;
-      const action = await proposeFn(text, summary.trim());
-      if (onProposed) {
-        onProposed(action);
+      if (restoreSeq) {
+        const result = await api.rollbackPolicyVersion(restoreSeq, {
+          reason, mode: mode === 'activate' ? 'direct' : 'propose', replaces: base.seq,
+        });
+        finish();
+        if (result.mode === 'activated') onActivated(result.version);
+        else onProposed(result.action);
+      } else if (mode === 'activate') {
+        const version = await api.activatePolicy(text, base.seq, reason);
+        finish();
+        onActivated(version);
       } else {
-        window.location.hash = `#/cases/${action.caseId}`;
+        const action = incidentId
+          ? await api.proposeIncidentPolicyChange(incidentId, text, reason, base.seq)
+          : await api.proposePolicyChange(text, reason, base.seq);
+        finish();
+        onProposed(action);
       }
     } catch (err) {
-      setSubmitError(err instanceof Error ? err.message : String(err));
-      setBusy(null);
-    }
-  }
-
-  async function handleDirectActivate(reason: string) {
-    if (!base) return;
-    setBusy('activate');
-    setSubmitError(null);
-    try {
-      const version = await api.activatePolicy(text, base.seq, reason);
       setConfirmOpen(false);
-      setBusy(null);
-      onActivated?.(version);
-    } catch (err) {
-      setSubmitError(err instanceof Error ? err.message : String(err));
+      await failed(err);
       setBusy(null);
     }
   }
 
   return (
     <div className="policy-editor stack">
+      {incidentId && <p className="callout info">Incident follow-up · Proposal only. Another person must approve this change.</p>}
+      {newer && <div className="callout warn stack">
+        <h2>The active policy changed</h2>
+        <p>Review the full replacement against version {newer.seq}. Your draft can overwrite concurrent edits.</p>
+        <PolicyDiff before={newer.source} after={text} label="Draft compared with the new active policy" />
+        <button type="button" className="button" onClick={acceptComparison}>Use version {newer.seq} as the new base</button>
+      </div>}
       <div className="row-between">
         <div>
-          <h2>Edit policy</h2>
+          <h2>{restoreSeq ? `Restore policy version ${restoreSeq}` : 'Edit policy'}</h2>
           <p className="muted small">
             Based on version {base.seq} <code className="policy-version">{base.version}</code>
             {catalog && (
@@ -527,27 +449,33 @@ export function PolicyEditor({
             )}
           </p>
         </div>
-        {hasChanges && (
+        {!restoreSeq && hasChanges && (
           <button type="button" className="button small ghost" disabled={busy !== null} onClick={resetEdits}>
             Discard changes
           </button>
         )}
       </div>
 
-      <Tabs
-        active={tab}
-        onChange={setTab}
-        tabs={[
-          { id: 'capabilities', label: 'Capabilities', count: parsedDraft?.agents ? editableAgentIds.length : undefined },
-          { id: 'rules', label: 'Rules & Tiers', count: parsedDraft?.rules.length },
-          {
-            id: 'budgets',
-            label: 'Budgets & Breakers',
-            count: parsedDraft ? parsedDraft.budgets.length + parsedDraft.costBudgets.length + parsedDraft.breakers.length + parsedDraft.trustRamp.length : undefined,
-          },
-          { id: 'yaml', label: 'Raw YAML & Diff' },
-        ]}
-      />
+      {restoreSeq ? (
+        hasChanges ? <PolicyDiff before={base.source} after={text} label={`Restoring version ${restoreSeq} over version ${base.seq}`} />
+          : <p>These versions have identical content. There is nothing to restore.</p>
+      ) : <>
+      <label className="field">
+        <span>Edit one setting</span>
+        <select value={tab} disabled={busy !== null} onChange={event => setTab(event.target.value as PolicyEditTab)}>
+          <option value="capabilities">May propose</option>
+          <option value="rules">Requires approval</option>
+          <option value="budgets">Action rate limits</option>
+          <option value="spend">Model spend</option>
+          <option value="breakers">Automatic pauses</option>
+          <option value="trust">Earned trust</option>
+          <option value="guardrails">Payload scanning</option>
+          <optgroup label="Advanced">
+            <option value="tiers">Tier defaults and fallback</option>
+            <option value="yaml">Raw YAML and diff</option>
+          </optgroup>
+        </select>
+      </label>
 
       {!parsedDraft && tab !== 'yaml' && (
         <div className="callout warn">
@@ -586,10 +514,13 @@ export function PolicyEditor({
             <div className="policy-cap-grid">
               <div className="card policy-agent-list">
                 <div className="policy-agent-list-head">
-                  <strong>Agents ({editableAgentIds.length})</strong>
+                  <label className="field">
+                    <span>Find an agent ({editableAgentIds.length})</span>
+                    <input type="search" value={agentFilter} onChange={event => setAgentFilter(event.target.value)} />
+                  </label>
                 </div>
                 <div className="policy-agent-items">
-                  {editableAgentIds.map((id) => {
+                  {editableAgentIds.filter(id => id.includes(agentFilter.trim().toLowerCase())).map((id) => {
                     const grant = parsedDraft.agents?.[id];
                     const count = grant?.may.length ?? 0;
                     const missing = managedSet.has(id) && count === 0;
@@ -736,7 +667,7 @@ export function PolicyEditor({
         </div>
       )}
 
-      {tab === 'rules' && parsedDraft && (
+      {tab === 'tiers' && parsedDraft && (
         <div className="stack">
           <div className="card card-pad stack">
             <h3>Policy identity, tier defaults &amp; fallback</h3>
@@ -813,6 +744,19 @@ export function PolicyEditor({
             </div>
           </div>
 
+        </div>
+      )}
+
+      {tab === 'rules' && parsedDraft && (
+        <div className="stack">
+          <ApprovalRule draft={parsedDraft} agents={editableAgentIds} actions={actionTypes}
+            initialAgent={effectiveSelectedAgent} disabled={busy !== null}
+            insert={(index, rule) => {
+              const rules = [...parsedDraft.rules];
+              rules.splice(index, 0, rule);
+              setRuleIndex(index);
+              applyDraft(draft => ({ ...draft, rules }));
+            }} />
           <div className="section-head">
             <div>
               <h3>Rules ({parsedDraft.rules.length})</h3>
@@ -822,15 +766,13 @@ export function PolicyEditor({
               type="button"
               className="button small primary"
               disabled={busy !== null}
-              onClick={() =>
-                applyDraft((draft) => ({
+              onClick={() => {
+                setRuleIndex(0);
+                applyDraft(draft => ({
                   ...draft,
-                  rules: [
-                    { match: 'mail.send', tier: 'T2', reason: 'Describe why this rule applies.' },
-                    ...draft.rules,
-                  ],
-                }))
-              }
+                  rules: [{ match: 'mail.send', tier: 'T2', reason: 'Describe why this rule applies.' }, ...draft.rules],
+                }));
+              }}
             >
               <PlusIcon size={13} /> Add rule
             </button>
@@ -855,7 +797,17 @@ export function PolicyEditor({
             <p className="hint">No explicit rules yet. Everything falls back to {parsedDraft.fallback.tier}.</p>
           ) : (
             <div className="stack-sm">
+              <label className="field">
+                <span>Inspect an ordered rule</span>
+                <select value={ruleIndex ?? ''} disabled={busy !== null} onChange={event => setRuleIndex(event.target.value ? Number(event.target.value) : null)}>
+                  <option value="">Choose one rule</option>
+                  {parsedDraft.rules.map((rule, index) => (
+                    <option key={index} value={index}>#{index + 1} · {ruleLabel(rule)} · {rule.decision ?? parsedDraft.tiers[rule.tier]}</option>
+                  ))}
+                </select>
+              </label>
               {parsedDraft.rules.map((rule, index) => {
+                if (index !== ruleIndex) return null;
                 const shadowed = shadowedByIndex.get(index);
                 const updateRule = (patch: Partial<PolicyRule>) =>
                   applyDraft((draft) => ({
@@ -870,6 +822,7 @@ export function PolicyEditor({
                     const [moved] = next.splice(index, 1);
                     if (!moved) return draft;
                     next.splice(target, 0, moved);
+                    setRuleIndex(target);
                     return { ...draft, rules: next };
                   });
                 const removeRule = () =>
@@ -918,7 +871,7 @@ export function PolicyEditor({
                           type="button"
                           className="button small ghost"
                           disabled={busy !== null}
-                          onClick={removeRule}
+                          onClick={() => { removeRule(); setRuleIndex(null); }}
                           aria-label={`Delete rule ${index + 1}`}
                           title="Delete rule"
                         >
@@ -993,12 +946,19 @@ export function PolicyEditor({
                       />
                     </label>
 
-                    <RuleTargetEditor
+                    <p className="muted small">Applies to {rule.agent ?? 'all agents'} within their grants. Earlier matching rules take precedence.</p>
+                    <details>
+                      <summary>Target, paths and evidence · {ruleLabel(rule)}</summary>
+                      <fieldset disabled={busy !== null}>
+                      <RuleTargetEditor
                       target={rule.target}
                       availableFields={ruleFields}
                       disabled={busy !== null}
                       onChange={(nextTarget) => updateRule({ target: nextTarget })}
-                    />
+                      />
+                      <RuleConditions rule={rule} update={updateRule} />
+                      </fieldset>
+                    </details>
                   </div>
                 );
               })}
@@ -1116,12 +1076,17 @@ export function PolicyEditor({
               </div>
             )}
           </section>
+        </div>
+      )}
+
+      {tab === 'spend' && parsedDraft && (
+        <div className="stack">
 
           <section className="card card-pad stack">
             <div className="row-between">
               <div>
                 <h3>Model cost budgets (USD)</h3>
-                <p className="muted small">Hard spending caps per run, hour, or day per agent.</p>
+                <p className="muted small">Each cap applies to one agent. A run stops at its cap. Hourly and daily caps prevent new runs.</p>
               </div>
               <button
                 type="button"
@@ -1205,6 +1170,11 @@ export function PolicyEditor({
               </div>
             )}
           </section>
+        </div>
+      )}
+
+      {tab === 'breakers' && parsedDraft && (
+        <div className="stack">
 
           <section className="card card-pad stack">
             <div className="row-between">
@@ -1266,6 +1236,10 @@ export function PolicyEditor({
 
                   return (
                     <div key={index} className="policy-subcard stack-sm">
+                      {breaker.when === 'repeat' && <p>
+                        Proposal {breaker.count} with the same target and payload within {breaker.minutes} minutes
+                        holds the action for review or keeps it denied. It opens an incident and pauses {breaker.pause === 'halt' ? 'everything' : 'the ' + breaker.pause}.
+                      </p>}
                       <div className="policy-rule-fields">
                         <label className="field">
                           <span>Name</span>
@@ -1433,6 +1407,11 @@ export function PolicyEditor({
               </div>
             )}
           </section>
+        </div>
+      )}
+
+      {tab === 'trust' && parsedDraft && (
+        <div className="stack">
 
           <section className="card card-pad stack">
             <div className="row-between">
@@ -1517,6 +1496,11 @@ export function PolicyEditor({
         </div>
       )}
 
+      {tab === 'guardrails' && parsedDraft && (
+        <PolicyScanning value={parsedDraft.guardrails} disabled={busy !== null}
+          onChange={guardrails => applyDraft(draft => ({ ...draft, guardrails }))} />
+      )}
+
       {tab === 'yaml' && (
         <div className="stack">
           <div className="card card-pad stack">
@@ -1549,13 +1533,14 @@ export function PolicyEditor({
         </Disclosure>
       )}
 
+      </>}
       {validationError && (
         <div className="error-note" role="alert">
           <strong>Invalid policy:</strong> {validationError}
         </div>
       )}
 
-      {isValid && warnings.length > 0 && (
+      {!restoreSeq && isValid && warnings.length > 0 && (
         <div className="callout warn">
           <strong>Ungranted managed {warnings.length === 1 ? 'role' : 'roles'}:</strong>{' '}
           {warnings.map((w, i) => (
@@ -1583,110 +1568,12 @@ export function PolicyEditor({
         </div>
       )}
 
-      {isValid && (
-        <div className="card card-pad stack-sm">
-          <div className="row-between" style={{ gap: 12, flexWrap: 'wrap' }}>
-            <div>
-              <strong>Dry-run replay simulator</strong>
-              <p className="muted small">
-                Test this draft policy against recent historical actions without changing anything in Trimtab.
-              </p>
-            </div>
-            <div className="row" style={{ gap: 8 }}>
-              <select
-                aria-label="Number of historical actions to simulate"
-                value={simLimit}
-                disabled={simulating}
-                onChange={(e) => setSimLimit(Number(e.target.value))}
-              >
-                <option value={50}>Last 50 actions</option>
-                <option value={100}>Last 100 actions</option>
-                <option value={250}>Last 250 actions</option>
-                <option value={500}>Last 500 actions</option>
-              </select>
-              <button
-                type="button"
-                className="button small"
-                disabled={simulating || busy !== null}
-                onClick={() => {
-                  setSimulating(true);
-                  setSimError(null);
-                  void api
-                    .simulatePolicy(text, simLimit)
-                    .then((res) => setSimulation(res))
-                    .catch((err) => setSimError(err instanceof Error ? err.message : String(err)))
-                    .finally(() => setSimulating(false));
-                }}
-              >
-                {simulating ? 'Simulating…' : 'Simulate impact'}
-              </button>
-            </div>
-          </div>
+      {isValid && hasChanges && <PolicyImpact key={base.seq + '-' + serverValidation?.version} source={text} version={base.version} />}
 
-          {simError && (
-            <p className="error-note" role="alert">
-              {simError}
-            </p>
-          )}
-
-          {simulation && (
-            <div className="stack-sm" style={{ paddingTop: 6, borderTop: '1px solid var(--border)' }}>
-              <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
-                <span className="badge">Replayed: {simulation.replayedCount}</span>
-                <span className="badge">Unchanged: {simulation.unchangedCount}</span>
-                <StatusPill tone={simulation.stricterCount > 0 ? 'warning' : 'info'} label={`Stricter: ${simulation.stricterCount}`} />
-                <StatusPill tone={simulation.looserCount > 0 ? 'connected' : 'info'} label={`Looser: ${simulation.looserCount}`} />
-                {simulation.newlyDenied > 0 && <StatusPill tone="error" label={`Newly denied: ${simulation.newlyDenied}`} />}
-                {simulation.newlyQueued > 0 && <StatusPill tone="warning" label={`Newly queued: ${simulation.newlyQueued}`} />}
-                {simulation.newlyAllowed > 0 && <StatusPill tone="connected" label={`Newly allowed: ${simulation.newlyAllowed}`} />}
-              </div>
-
-              {simulation.changed.length === 0 ? (
-                <p className="muted small">No historical decisions would change under this draft policy.</p>
-              ) : (
-                <div className="table-wrap">
-                  <table className="table">
-                    <thead>
-                      <tr>
-                        <th>Action</th>
-                        <th>Agent</th>
-                        <th>Current</th>
-                        <th>Draft</th>
-                        <th>Impact</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {simulation.changed.slice(0, 25).map((item) => (
-                        <tr key={item.actionId}>
-                          <td>
-                            <a href={`#/cases/${item.caseId}`}>
-                              <code>{item.type}</code>
-                            </a>
-                          </td>
-                          <td>
-                            <code>{item.agentId}</code>
-                          </td>
-                          <td className="nowrap">
-                            <TierBadge tier={item.current.tier} /> {item.current.decision}
-                          </td>
-                          <td className="nowrap">
-                            <TierBadge tier={item.candidate.tier} /> {item.candidate.decision}
-                          </td>
-                          <td>
-                            <StatusPill tone={item.change === 'stricter' ? 'warning' : 'connected'} label={item.change} />
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-      )}
-
-      <form className="card card-pad stack" onSubmit={handlePropose}>
+      <form className="card card-pad stack" onSubmit={event => {
+        event.preventDefault();
+        void submit('propose', summary.trim());
+      }}>
         <label className="field">
           <span>What changes and why</span>
           <input
@@ -1709,6 +1596,9 @@ export function PolicyEditor({
           </p>
         )}
 
+        <p className="muted small">{canDirectActivate
+          ? 'Direct activation immediately changes the active policy for this tenant and records your reason. A proposal waits for independent review.'
+          : 'This T3 proposal waits for independent review. The active policy stays in place until approval and execution.'}</p>
         <div className="decision-buttons">
           {canDirectActivate && (
             <button
@@ -1720,7 +1610,7 @@ export function PolicyEditor({
                 setConfirmOpen(true);
               }}
             >
-              {busy === 'activate' ? 'Activating…' : 'Activate directly (Admin)'}
+              {busy === 'activate' ? 'Activating…' : restoreSeq ? 'Restore directly' : 'Activate directly (Admin)'}
             </button>
           )}
           <button
@@ -1728,12 +1618,12 @@ export function PolicyEditor({
             className={canDirectActivate ? 'button' : 'button primary'}
             disabled={busy !== null || !isValid || !hasChanges || summary.trim() === ''}
           >
-            {busy === 'propose' ? 'Proposing…' : 'Propose change (T3)'}
+            {busy === 'propose' ? 'Proposing…' : restoreSeq ? 'Propose rollback (T3)' : 'Propose change (T3)'}
           </button>
           <button type="button" className="button" onClick={onCancel} disabled={busy !== null}>
             Cancel
           </button>
-          {!hasChanges && <span className="muted small">Edit capabilities, rules, budgets, or YAML to apply changes.</span>}
+          {!restoreSeq && !hasChanges && <span className="muted small">Edit capabilities, rules, budgets, or YAML to apply changes.</span>}
         </div>
 
         {submitError && (
@@ -1754,7 +1644,7 @@ export function PolicyEditor({
           shadowedCount={shadowedList.length}
           busy={busy === 'activate'}
           error={submitError}
-          onConfirm={(reason) => void handleDirectActivate(reason)}
+          onConfirm={(reason) => void submit('activate', reason)}
           onClose={() => {
             setConfirmOpen(false);
             setSubmitError(null);

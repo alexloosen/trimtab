@@ -1,4 +1,4 @@
-import { TRIMTAB_AGENT_ID, ValidationError, type Action, type Actor } from '@trimtab/core';
+import { ConflictError, TRIMTAB_AGENT_ID, ValidationError, type Action, type Actor } from '@trimtab/core';
 import { POLICY_CHANGE_TYPE } from '@trimtab/policy';
 import type { ActionService } from './action-service.ts';
 import type { AgentService } from './agent-service.ts';
@@ -8,6 +8,8 @@ import { checkedPolicy, type PolicyService } from './policy-service.ts';
 export interface ProposePolicyChangeCommand {
   /** The complete new policy, as YAML. */
   source: string;
+  /** Version compared by the editor. Older API clients propose against the current version. */
+  replaces?: number;
   /** What changes and why, in a sentence or two; the reason approvers read. */
   summary: string;
   /** Who asks for it; they can't approve it themselves (four eyes, ADR 0019). */
@@ -46,6 +48,9 @@ export class PolicyChangeService {
     const proposed = checkedPolicy(command.source);
     const active = await this.#versions.active();
     if (!active) throw new ValidationError('No policy is active yet, so there is nothing to change');
+    if (command.replaces !== undefined && command.replaces !== active.seq) {
+      throw new ConflictError('The active policy changed. Compare the draft with the new version before proposing.');
+    }
     if (proposed.version === active.version) throw new ValidationError('The proposed policy is the active one; it changes nothing');
     await this.#agents.ensureTrimtab();
     const caseId = command.caseId ?? (await this.#cases.open({ title: `Policy change: ${firstLine(summary)}`, source: 'policy', openedBy: command.by })).case.id;

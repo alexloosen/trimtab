@@ -8,6 +8,7 @@ const Ajv = AjvModule.default;
 
 interface Entry {
   spec: ActionTypeSpec;
+  simulated: boolean;
   connector: Connector;
   /** How the connector undoes it, for types it can undo. */
   undo: UndoMethod | null;
@@ -40,6 +41,7 @@ export class ConnectorCatalog {
     this.#connectors = connectors;
     const ajv = new Ajv({ allErrors: true, strict: true });
     for (const connector of connectors) {
+      const simulated = !connector.describe().real;
       const methods = (connector.undo ?? []).filter((method) => connector.actionTypes.some((spec) => spec.type === method.type));
       const offered = [
         ...connector.actionTypes.map((spec) => ({ spec, undo: methods.find((method) => method.type === spec.type) ?? null, isUndo: false })),
@@ -50,6 +52,7 @@ export class ConnectorCatalog {
         if (existing) throw new Error(`Action type ${spec.type} is offered by both ${existing.connector.id} and ${connector.id}`);
         this.#entries.set(spec.type, {
           spec,
+          simulated,
           connector,
           undo,
           isUndo,
@@ -105,10 +108,25 @@ export class ConnectorCatalog {
     return this.#entries.get(type)?.spec.readOnly === true;
   }
 
+  simulated(type: string): boolean {
+    const entry = this.#entries.get(type);
+    if (!entry) throw new ValidationError(`Unknown action type ${type}`);
+    return entry.simulated;
+  }
+
   connectorFor(type: string): Connector {
     const entry = this.#entries.get(type);
     if (!entry) throw new ValidationError(`No connector handles action type ${type}`);
     return entry.connector;
+  }
+
+  /** Permission checks only have a target. Use the same compiled validator as a proposal. */
+  validateTarget(type: string, target: JsonObject): void {
+    const entry = this.#entries.get(type);
+    if (!entry) throw new ValidationError(`Unknown action type ${type}`);
+    if (!entry.validateTarget(target)) {
+      throw new ValidationError(`Invalid ${type}: ${describeErrors('target', entry.validateTarget.errors)}`);
+    }
   }
 
   /** Throws ValidationError naming every problem, so an agent can correct its proposal in one go. */

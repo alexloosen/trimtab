@@ -56,6 +56,7 @@ const POLICY_CHANGE_BODY = {
   required: ['source', 'summary'],
   additionalProperties: false,
   properties: {
+    replaces: { type: 'integer', minimum: 1 },
     source: { type: 'string', minLength: 1, maxLength: 200_000 },
     summary: { type: 'string', minLength: 1, maxLength: 2000 },
   },
@@ -127,7 +128,7 @@ export const incidentRoutes: FastifyPluginAsync = async (api) => {
       .send(markdown);
   });
 
-  api.post<{ Params: IdParams; Body: { source: string; summary: string } }>(
+  api.post<{ Params: IdParams; Body: { source: string; summary: string; replaces?: number } }>(
     '/incidents/:id/policy-changes',
     { onRequest: requireRole('admin'), schema: { params: ID_PARAMS, body: POLICY_CHANGE_BODY } },
     async (request, reply) => reply.code(201).send(await servicesOf(request).incidents.proposePolicyChange(request.params.id, request.body, by(request))),

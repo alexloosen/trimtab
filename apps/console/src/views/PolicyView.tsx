@@ -1,16 +1,16 @@
-import type { PolicyCatalogView, PolicyVersion, ShadowReport } from '@trimtab/core';
+import type { PolicyVersion, ShadowReport } from '@trimtab/core';
 import { RISK_TIERS } from '@trimtab/core/domain';
 import type { Breaker, Capability, Policy, PolicyRule } from '@trimtab/policy';
 import { DEFAULT_POLICY_GUARDRAILS, shadowedRules } from '@trimtab/policy/codec';
-import { useState, type FormEvent } from 'react';
+import { useState } from 'react';
 import { api } from '../api.ts';
 import { PolicyDiff } from '../components/PolicyDiff.tsx';
-import { PolicyEditor, type PolicyEditorTab } from '../components/PolicyEditor.tsx';
+import { PermissionChecker } from '../components/PermissionChecker.tsx';
+import { PolicyEditor } from '../components/PolicyEditor.tsx';
 import { TierBadge } from '../components/badges.tsx';
 import { ErrorNote, PageHeader } from '../components/page.tsx';
-import { PlusIcon } from '../components/ui/Icons.tsx';
-import { Modal } from '../components/ui/Modal.tsx';
-import { StatusPill, Tabs, Disclosure } from '../components/ui/Primitives.tsx';
+import { POLICY_TOPICS, type PolicyRoute, type PolicyTopic } from '../lib/router.ts';
+import { StatusPill, Disclosure } from '../components/ui/Primitives.tsx';
 import { useToast } from '../components/ui/Toast.tsx';
 import { ActorName, Time } from '../components/values.tsx';
 import { useRefresh } from '../lib/refresh.ts';
@@ -19,163 +19,72 @@ import { can, useSession } from '../lib/session.ts';
 
 const DECISION_LABELS = { allow: 'runs automatically', queue: 'waits for a human', deny: 'is rejected' } as const;
 
-type PolicyTab = 'active' | 'history';
+const editors: Partial<Record<PolicyTopic, PolicyRoute['edit']>> = {
+  capabilities: 'capabilities', rules: 'rules', tiers: 'tiers', budgets: 'budgets',
+  breakers: 'breakers', trust: 'trust', guardrails: 'guardrails', source: 'yaml',
+};
 
-/** The active policy as readable tables, full structured Policy Editor, and version history with 1-click rollback. */
-export function PolicyView({
-  initialEditTab,
-  initialAgentId,
-}: {
-  initialEditTab?: PolicyEditorTab;
-  initialAgentId?: string;
-} = {}) {
+function editAgent(agentId: string) {
+  window.location.hash = '#/policy?edit=capabilities&agent=' + encodeURIComponent(agentId);
+}
+
+export function PolicyView({ route }: { route: PolicyRoute }) {
   const { user } = useSession();
   const isAdmin = can(user, 'admin');
   const toast = useToast();
   const { version, bump } = useRefresh();
-
   const policy = useResource(`policy:${version}`, api.policy);
-  const versions = useResource(`policy-versions:${version}`, api.policyVersions);
   const catalogRes = useResource(`policy-catalog:${version}`, api.policyCatalog);
   const shadowRes = useResource(`policy-shadow:${version}`, () => api.shadowReport(50));
-
-  const [tab, setTab] = useState<PolicyTab>('active');
-  const [editing, setEditing] = useState(Boolean(initialEditTab || initialAgentId));
-  const [editTab, setEditTab] = useState<PolicyEditorTab>(initialEditTab ?? 'capabilities');
-  const [editAgentId, setEditAgentId] = useState<string | undefined>(initialAgentId);
-
   if (policy.error) return <ErrorNote error={policy.error} />;
-  if (!policy.data) return <p className="muted">Loading…</p>;
+  if (!policy.data) return <p className="muted">Loading policy…</p>;
 
   const { data } = policy;
-  const catalog = catalogRes.data ?? null;
-  const ungrantedRoles =
-    data.agents && catalog
-      ? catalog.managedRoleIds.filter((roleId) => !data.agents?.[roleId] || data.agents[roleId].may.length === 0)
-      : [];
-
-  function openEditor(nextTab: PolicyEditorTab, agentId?: string) {
-    setEditTab(nextTab);
-    setEditAgentId(agentId);
-    setEditing(true);
-    setTab('active');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  }
+  const catalog = catalogRes.data;
+  const { topic, edit, agentId, restore } = route;
+  const origin = route.incidentId ? '#/incidents/' + encodeURIComponent(route.incidentId)
+    : route.fromAgent && agentId ? '#/agents/' + encodeURIComponent(agentId) + '/access'
+    : restore ? '#/policy/history' : '#/policy';
+  const editing = Boolean(edit || (!topic && agentId) || restore);
+  const editor = topic ? editors[topic] : 'capabilities';
+  const missing = data.agents && catalog
+    ? catalog.managedRoleIds.filter(id => !data.agents?.[id]?.may.length)
+    : [];
 
   function closeEditor() {
-    setEditing(false);
-    if (window.location.hash.includes('?')) {
-      window.location.hash = '#/policy';
-    }
+    window.location.replace(origin);
   }
 
-  return (
-    <>
-      <PageHeader
-        title="Policy"
-        subtitle={
-          <div className="row" style={{ gap: 8 }}>
-            <code>{data.version}</code>
-            {catalog && (
-              <StatusPill
-                tone={catalog.directActivationAllowed ? 'info' : 'connected'}
-                label={
-                  catalog.directActivationAllowed
-                    ? catalog.directActivationForced
-                      ? 'Direct activation enabled'
-                      : 'Solo-admin (direct activation)'
-                    : `Four-eyes (${catalog.activeAdminCount} admins)`
-                }
-              />
-            )}
-            {data.description && <span className="muted">{data.description}</span>}
-          </div>
-        }
-        actions={
-          isAdmin &&
-          (editing ? (
-            <button type="button" className="button" onClick={closeEditor}>
-              Close editor
-            </button>
-          ) : (
-            <button type="button" className="button primary" onClick={() => openEditor('capabilities')}>
-              <PlusIcon size={14} /> Edit policy
-            </button>
-          ))
-        }
-      />
-
-      {shadowRes.data && (shadowRes.data.enabled || shadowRes.data.totalShadowed > 0) && (
-        <ShadowModeSection report={shadowRes.data} />
-      )}
-
-      {!editing && ungrantedRoles.length > 0 && (
-        <div className="callout warn" style={{ marginBottom: 18 }}>
-          <div className="row-between" style={{ gap: 12 }}>
-            <div>
-              <strong>Missing capabilities:</strong> Managed {ungrantedRoles.length === 1 ? 'role' : 'roles'}{' '}
-              {ungrantedRoles.map((roleId, index) => (
-                <span key={roleId}>
-                  {index > 0 && ', '}
-                  <a href={`#/agents/${encodeURIComponent(roleId)}`}>
-                    <code>{roleId}</code>
-                  </a>
-                </span>
-              ))}{' '}
-              {ungrantedRoles.length === 1 ? 'has' : 'have'} no capabilities in the active policy and will be denied all actions.
-            </div>
-            {isAdmin && (
-              <div className="row" style={{ gap: 6 }}>
-                {ungrantedRoles.map((roleId) => (
-                  <button
-                    key={roleId}
-                    type="button"
-                    className="button small"
-                    onClick={() => openEditor('capabilities', roleId)}
-                  >
-                    Edit {roleId} →
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-        </div>
-      )}
-
-      {editing && isAdmin && (
-        <section className="card card-pad stack" style={{ marginBottom: 22 }}>
-          <PolicyEditor
-            initialTab={editTab}
-            initialAgentId={editAgentId}
-            allowDirectActivate
-            onActivated={(activated) => {
-              toast.success(`Policy version ${activated.seq} (${activated.version}) activated.`);
-              closeEditor();
-              bump();
-            }}
-            onProposed={(action) => {
-              toast.success('Policy change proposed for T3 approval.');
-              closeEditor();
-              window.location.hash = `#/cases/${action.caseId}`;
-            }}
-            onCancel={closeEditor}
-          />
-        </section>
-      )}
-
-      <div style={{ marginBottom: 20 }}>
-        <Tabs
-          active={tab}
-          onChange={setTab}
-          tabs={[
-            { id: 'active', label: 'Active Policy' },
-            { id: 'history', label: 'Version History', count: versions.data?.length },
-          ]}
+  function task() {
+    if (topic === 'check') return <PermissionChecker catalog={catalog} route={route} version={data.version} />;
+    if (editing && !isAdmin) return <p className="hint">Only admins can change policy. You have read-only access.</p>;
+    if (topic === 'history' || topic === 'source') {
+      return <PolicyVersions route={route} active={data.version} isAdmin={isAdmin} />;
+    }
+    if (editing) return (
+      <section className="card card-pad stack">
+        <PolicyEditor
+          activeVersion={data.version}
+          initialTab={edit}
+          initialAgentId={agentId}
+          restoreSeq={restore}
+          incidentId={route.incidentId}
+          onActivated={(activated) => {
+            toast.success(`Policy version ${activated.seq} (${activated.version}) activated.`);
+            closeEditor();
+            bump();
+          }}
+          onProposed={(action) => {
+            toast.success('Policy change proposed for T3 approval.');
+            window.location.replace(`#/cases/${action.caseId}`);
+          }}
+          onCancel={closeEditor}
         />
-      </div>
-
-      {tab === 'active' ? (
-        <>
+      </section>
+    );
+    switch (topic) {
+      case 'tiers':
+        return (
           <section className="section" style={{ marginTop: 0 }}>
             <h2>Tiers</h2>
             <ul className="tier-list">
@@ -186,33 +95,95 @@ export function PolicyView({
               ))}
             </ul>
           </section>
+        );
+      case 'rules': return <RulesSection policy={data} />;
+      case 'capabilities': return <AgentsSection policy={data} isAdmin={isAdmin} onEditAgent={editAgent} />;
+      case 'budgets': return <BudgetsSection policy={data} />;
+      case 'breakers': return <BreakersSection policy={data} />;
+      case 'trust': return <TrustRampSection policy={data} />;
+      case 'guardrails': return <GuardrailsSection policy={data} />;
+      default: return <PolicyOverview policy={data} isAdmin={isAdmin} />;
+    }
+  }
 
-          <RulesSection policy={data} />
-          <AgentsSection policy={data} isAdmin={isAdmin && !editing} onEditAgent={(agentId) => openEditor('capabilities', agentId)} />
-          <BudgetsSection policy={data} />
-          <BreakersSection policy={data} />
-          <TrustRampSection policy={data} />
-          <GuardrailsSection policy={data} />
-        </>
-      ) : (
-        <HistorySection
-          versions={versions.data}
-          error={versions.error}
-          isAdmin={isAdmin}
-          catalog={catalog}
-          onRestored={(result) => {
-            if (result.mode === 'activated') {
-              toast.success(`Restored policy (now active as version ${result.version.seq}).`);
-              bump();
-            } else {
-              toast.success('Rollback proposed as T3 policy change.');
-              window.location.hash = `#/cases/${result.action.caseId}`;
-            }
-          }}
-        />
+  return (
+    <>
+      {(topic || editing) && <a href={origin}>← {route.incidentId ? 'Incident' : route.fromAgent ? 'Agent permissions' : restore ? 'Version history' : 'Policy overview'}</a>}
+      <PageHeader
+        title={topic ? POLICY_TOPICS[topic] : 'Policy'}
+        subtitle={
+          <div className="row">
+            <code>{data.version}</code>
+            {catalog && <StatusPill tone="info" label={catalog.directActivationAllowed
+              ? catalog.directActivationForced ? 'Direct activation enabled' : 'Solo admin can activate directly'
+              : 'Another approver must approve changes'} />}
+          </div>
+        }
+        actions={isAdmin && topic && editor && <a className="button" href={`#/policy?edit=${editor}`}>Edit policy</a>}
+      />
+      {catalogRes.error && <ErrorNote error={catalogRes.error} />}
+      {shadowRes.error && <ErrorNote error={new Error('Shadow Mode status unavailable. ' + shadowRes.error.message)} />}
+      {shadowRes.data && (shadowRes.data.enabled || (!editing && !topic && shadowRes.data.totalShadowed > 0)) &&
+        <ShadowModeSection report={shadowRes.data} />}
+      {missing.length > 0 && (
+        <div className="callout warn" style={{ marginBottom: 18 }}>
+          <strong>Missing capabilities</strong> · These managed roles cannot propose actions under the active policy.
+          <div className="row">
+            {missing.map(id => (
+              <a key={id} href={isAdmin && !editing ? '#/policy?edit=capabilities&agent=' + encodeURIComponent(id) : '#/agents/' + encodeURIComponent(id)}>
+                {isAdmin && !editing ? 'Edit ' : ''}{id}
+              </a>
+            ))}
+          </div>
+        </div>
       )}
+      {task()}
     </>
   );
+}
+
+function PolicyOverview({ policy, isAdmin }: { policy: Policy; isAdmin: boolean }) {
+  return (
+    <div className="stack">
+      <nav className="policy-tasks" aria-label="Policy tasks">
+        <a href="#/policy/check" className="card card-pad">Check a permission</a>
+        {isAdmin && <a className="card card-pad" href="#/policy?edit=capabilities">Change a policy</a>}
+        <a href="#/policy/history" className="card card-pad">Version history</a>
+      </nav>
+      <section className="card card-pad stack-sm">
+        <h2>Read the active policy</h2>
+        {policy.description && <p className="muted">{policy.description}</p>}
+        <nav className="policy-topics" aria-label="Policy topics">
+          {Object.entries(POLICY_TOPICS).filter(([id]) => id !== 'history' && id !== 'check').map(([id, label]) => (
+            <a key={id} href={'#/policy/' + id}>{label}</a>
+          ))}
+        </nav>
+      </section>
+    </div>
+  );
+}
+
+function PolicyVersions({ route, active, isAdmin }: {
+  route: PolicyRoute;
+  active: string;
+  isAdmin: boolean;
+}) {
+  const { version } = useRefresh();
+  const versions = useResource(`policy-versions:${version}`, api.policyVersions);
+  if (versions.error) return <ErrorNote error={versions.error} />;
+  if (!versions.data) return <p>Loading history…</p>;
+  const [current] = versions.data;
+  if (!current) return <p>No policy versions yet.</p>;
+  if (current.version !== active) return <p role="alert">The policy changed. Refresh before continuing.</p>;
+  if (route.topic === 'source') return <PolicySource seq={current.seq} />;
+  return <HistorySection versions={versions.data} isAdmin={isAdmin} />;
+}
+
+function PolicySource({ seq }: { seq: number }) {
+  const source = useResource('source-' + seq, () => api.policyVersion(seq));
+  if (source.error) return <ErrorNote error={source.error} />;
+  if (!source.data) return <p>Loading source…</p>;
+  return <pre className="card card-pad policy-source" tabIndex={0}>{source.data.source}</pre>;
 }
 
 function RulesSection({ policy }: { policy: Policy }) {
@@ -372,7 +343,7 @@ function AgentsSection({
 }
 
 function BudgetsSection({ policy }: { policy: Policy }) {
-  if (policy.budgets.length === 0 && policy.costBudgets.length === 0) return null;
+  if (policy.budgets.length === 0 && policy.costBudgets.length === 0) return <p>No limits configured.</p>;
   return (
     <section className="section">
       <h2>Budgets</h2>
@@ -437,7 +408,7 @@ function breakerCondition(breaker: Breaker): string {
 }
 
 function BreakersSection({ policy }: { policy: Policy }) {
-  if (policy.breakers.length === 0) return null;
+  if (policy.breakers.length === 0) return <p>No automatic pauses configured.</p>;
   return (
     <section className="section">
       <h2>Circuit breakers</h2>
@@ -471,7 +442,7 @@ function BreakersSection({ policy }: { policy: Policy }) {
 }
 
 function TrustRampSection({ policy }: { policy: Policy }) {
-  if (policy.trustRamp.length === 0) return null;
+  if (policy.trustRamp.length === 0) return <p>No earned trust rules configured.</p>;
   return (
     <section className="section">
       <h2>Trust ramp</h2>
@@ -505,130 +476,8 @@ function TrustRampSection({ policy }: { policy: Policy }) {
   );
 }
 
-function RestoreVersionModal({
-  targetSeq,
-  activeSeq,
-  directAllowed,
-  onRestored,
-  onClose,
-}: {
-  targetSeq: number;
-  activeSeq: number;
-  directAllowed: boolean;
-  onRestored: (result: Awaited<ReturnType<typeof api.rollbackPolicyVersion>>) => void;
-  onClose: () => void;
-}) {
-  const sources = useResource(`policy-rollback-${activeSeq}-${targetSeq}`, () =>
-    Promise.all([api.policyVersion(activeSeq), api.policyVersion(targetSeq)]),
-  );
-  const [reason, setReason] = useState(`Rollback to version ${targetSeq}`);
-  const [busy, setBusy] = useState<'direct' | 'propose' | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  const pair = sources.data;
-  const sameContent = pair ? pair[0].source === pair[1].source : false;
-
-  async function submitRollback(mode: 'direct' | 'propose') {
-    setBusy(mode);
-    setError(null);
-    try {
-      const result = await api.rollbackPolicyVersion(targetSeq, { reason: reason.trim() || undefined, mode });
-      onRestored(result);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-      setBusy(null);
-    }
-  }
-
-  function handleFormSubmit(event: FormEvent) {
-    event.preventDefault();
-    void submitRollback(directAllowed ? 'direct' : 'propose');
-  }
-
-  return (
-    <Modal
-      open
-      wide
-      title={`Restore policy version ${targetSeq}?`}
-      subtitle={
-        directAllowed
-          ? 'Solo-admin / direct mode: restores this historical YAML as a new active policy version immediately.'
-          : 'Four-eyes mode: creates a T3 policy.change action for another person to approve.'
-      }
-      onClose={busy !== null ? () => undefined : onClose}
-      footer={
-        <>
-          <button type="button" className="button" onClick={onClose} disabled={busy !== null}>
-            Cancel
-          </button>
-          {directAllowed && (
-            <button
-              type="button"
-              className="button"
-              disabled={busy !== null || !pair || sameContent || !reason.trim()}
-              onClick={() => void submitRollback('propose')}
-            >
-              {busy === 'propose' ? 'Proposing…' : 'Propose rollback (T3)'}
-            </button>
-          )}
-          <button
-            type="submit"
-            form="restore-policy-form"
-            className="button primary"
-            disabled={busy !== null || !pair || sameContent || !reason.trim()}
-          >
-            {busy !== null ? 'Working…' : directAllowed ? 'Restore directly' : 'Propose rollback (T3)'}
-          </button>
-        </>
-      }
-    >
-      <form id="restore-policy-form" className="stack" onSubmit={handleFormSubmit}>
-        {sources.error && <ErrorNote error={sources.error} />}
-        {!pair && !sources.error && <p className="muted">Loading version diff…</p>}
-        {pair && sameContent && (
-          <p className="hint">Version {targetSeq} is identical to the currently active version {activeSeq}; there is nothing to restore.</p>
-        )}
-        {pair && !sameContent && (
-          <>
-            <label className="field">
-              <span>Reason</span>
-              <input value={reason} onChange={(e) => setReason(e.target.value)} required maxLength={2000} disabled={busy !== null} />
-            </label>
-            <PolicyDiff
-              before={pair[0].source}
-              after={pair[1].source}
-              label={`Restoring version ${targetSeq} (${pair[1].version}) over active version ${activeSeq}`}
-            />
-          </>
-        )}
-        {error && (
-          <p className="error-note" role="alert">
-            {error}
-          </p>
-        )}
-      </form>
-    </Modal>
-  );
-}
-
-function HistorySection({
-  versions,
-  error,
-  isAdmin,
-  catalog,
-  onRestored,
-}: {
-  versions: PolicyVersion[] | undefined;
-  error: Error | undefined;
-  isAdmin: boolean;
-  catalog: PolicyCatalogView | null;
-  onRestored: (result: Awaited<ReturnType<typeof api.rollbackPolicyVersion>>) => void;
-}) {
+function HistorySection({ versions, isAdmin }: { versions: PolicyVersion[]; isAdmin: boolean }) {
   const [shown, setShown] = useState<number | null>(null);
-  const [restoreSeq, setRestoreSeq] = useState<number | null>(null);
-  if (error) return <ErrorNote error={error} />;
-  if (!versions) return <p className="muted">Loading history…</p>;
-  const activeVersion = versions[0];
   const previousOf = (seq: number): PolicyVersion | undefined => versions[versions.findIndex((version) => version.seq === seq) + 1];
 
   return (
@@ -665,9 +514,7 @@ function HistorySection({
                         </button>
                       )}
                       {isAdmin && i > 0 && (
-                        <button type="button" className="button small" onClick={() => setRestoreSeq(version.seq)}>
-                          Restore this version
-                        </button>
+                        <a className="button small" href={`#/policy/restore/${version.seq}`}>Restore this version</a>
                       )}
                     </div>
                   )}
@@ -683,18 +530,6 @@ function HistorySection({
         </table>
       </div>
       {shown !== null && previousOf(shown) && <VersionChanges seq={shown} previous={previousOf(shown)?.seq ?? shown} />}
-      {restoreSeq !== null && activeVersion && (
-        <RestoreVersionModal
-          targetSeq={restoreSeq}
-          activeSeq={activeVersion.seq}
-          directAllowed={Boolean(catalog?.directActivationAllowed)}
-          onRestored={(result) => {
-            setRestoreSeq(null);
-            onRestored(result);
-          }}
-          onClose={() => setRestoreSeq(null)}
-        />
-      )}
     </section>
   );
 }
@@ -806,7 +641,7 @@ function ShadowModeSection({ report }: { report: ShadowReport }) {
     <div className={report.enabled ? 'callout warn stack-sm' : 'callout info stack-sm'} style={{ marginBottom: 18 }}>
       <div className="row-between" style={{ gap: 12, flexWrap: 'wrap' }}>
         <div>
-          <strong>{report.enabled ? 'Shadow Mode is active (observe-only)' : 'Shadow Mode onboarding report'}</strong>
+          <strong>{report.enabled ? 'Shadow Mode is active · live actions can run' : 'Shadow Mode onboarding report'}</strong>
           <p className="small" style={{ margin: '4px 0 0' }}>
             {report.enabled
               ? `Matching actions (${report.match.length > 0 ? report.match.join(', ') : 'all non-governance actions'}) are allowed through while recording what this policy would have queued, denied, or tripped. policy.change and global halt remain enforced.`

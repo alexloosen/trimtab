@@ -11,12 +11,16 @@ import {
   type Actor,
   type DecisionChannel,
   type JsonObject,
+  type PermissionCheck,
   type RiskTier,
 } from '@trimtab/core';
 import type { ConnectorCatalog } from '@trimtab/connectors';
 import {
   amendAction,
+  countRecentProposals,
   decideAction,
+  getAgent,
+  getSwitches,
   getAction,
   listActions,
   proposeAction,
@@ -25,7 +29,7 @@ import {
   type Pool,
   type ProposeActionInput,
 } from '@trimtab/db';
-import { DEFAULT_POLICY_GUARDRAILS, evaluate, matchesActionType, type Policy, type ProposalEvidence } from '@trimtab/policy';
+import { DEFAULT_POLICY_GUARDRAILS, budgetUsage, evaluate, matchesActionType, missingRuleFacts, targetFits, type Policy, type ProposalEvidence } from '@trimtab/policy';
 import type { PolicySource } from './policy-source.ts';
 
 export type ProposeActionCommand = ProposeActionInput;
@@ -103,6 +107,49 @@ export class ActionService {
     return undoneTypeOf(type) === null ? this.#catalog.restores(type) : undefined;
   }
 
+  #shadows(type: string): boolean {
+    const mode = this.#events.shadowMode;
+    if (!mode?.enabled || type === 'policy.change' || type === 'policy.change.undo') return false;
+    return mode.match.length === 0 || mode.match.some(pattern => matchesActionType(pattern, type));
+  }
+
+  /** A snapshot for a person, without resolving case evidence or entering the proposal transaction. */
+  async checkPermission(input: { agentId: string; type: string; target: JsonObject }): Promise<PermissionCheck> {
+    const { agentId, type, target } = input;
+    this.#catalog.validateTarget(type, target);
+    const [policy, agent, switches, usage] = await Promise.all([
+      this.#policy.current(), getAgent(this.#pool, agentId), getSwitches(this.#pool), countRecentProposals(this.#pool, agentId),
+    ]);
+    const proposal = { ...input, reversible: this.reversible(type) };
+    const evaluation = evaluate(policy, proposal, usage);
+    const grants = policy.agents?.[agentId]?.may.filter(grant => matchesActionType(grant.match, type)) ?? [];
+    const matching = grants.find(grant => targetFits(grant.target, target));
+    const scope = !policy.agents ? 'All registered agents may propose.' : !matching ? evaluation.reason
+      : [matching.match, ...Object.entries(matching.target).map(([field, value]) => `${field} matches ${value}`)].join(' · ');
+    const limits = policy.budgets.filter(b => matchesActionType(b.match, type)).map(budget => ({
+      ...budget, used: budgetUsage(budget, usage),
+    }));
+
+    const missing = missingRuleFacts(policy, proposal);
+    for (const breaker of policy.breakers) {
+      if (breaker.when === 'repeat' && matchesActionType(breaker.match, type)) {
+        missing.push(`The repeat check needs the payload. ${breaker.count} identical proposals in ${breaker.minutes} minutes trigger ${breaker.name}.`);
+      }
+    }
+    if (type === 'pr.merge') missing.push('Review and merge requirements must be checked on the actual pull request.');
+    const holds: string[] = [];
+    if (agent.status === 'paused') holds.push(`Agent paused. ${agent.pausedReason ?? ''}`);
+    if (switches.halt) holds.push(`Global halt. ${switches.halt.reason}`);
+    if (switches.pipeline) holds.push(`New pipeline runs paused. ${switches.pipeline.reason}`);
+    return {
+      evaluation, scope, limits, missing, holds,
+      simulated: this.#catalog.simulated(type),
+      connectorId: this.#catalog.connectorFor(type).id,
+      payloadScan: this.#shouldScanGuardrails(policy, type),
+      shadow: this.#shadows(type) && !switches.halt,
+    };
+  }
+
   /** How the active policy rates a type for an agent, without proposing anything. */
   async rating(type: string, agentId: string): Promise<{ tier: RiskTier; decision: string }> {
     return evaluate(await this.#policy.current(), { type, agentId, reversible: this.reversible(type) });
@@ -123,18 +170,14 @@ export class ActionService {
     }
     const evidence = this.#events.resolveEvidence ? await this.#events.resolveEvidence(command) : undefined;
     const proposal = { ...command, reversible: this.reversible(command.type), ...(evidence ? { evidence } : {}) };
-    const shadowMode = this.#events.shadowMode;
-    const isGovernanceSelfChange = command.type === 'policy.change' || command.type === 'policy.change.undo';
-    const shadow =
-      Boolean(shadowMode?.enabled) &&
-      !isGovernanceSelfChange &&
-      (shadowMode!.match.length === 0 || shadowMode!.match.some((pattern) => matchesActionType(pattern, command.type)));
+    const shadow = this.#shadows(command.type);
 
     const { action, tripped } = await proposeAction(this.#pool, command, async (client) => {
       const policy = await this.#policy.forDecision(client);
       return {
+        evidence: replayEvidence(evidence, policy),
         rate: (usage) =>
-          this.#applyGuardrails(policy, command.type, command.target, command.payload, evaluate(policy, proposal, usage)),
+          this.applyGuardrails(policy, command.type, command.target, command.payload, evaluate(policy, proposal, usage)),
         repeatBreakers: policy.breakers.flatMap((breaker) =>
           breaker.when === 'repeat' && matchesActionType(breaker.match, command.type) ? [breaker] : [],
         ),
@@ -191,7 +234,7 @@ export class ActionService {
           reversible: this.reversible(before.type),
           ...(evidence ? { evidence } : {}),
         });
-        const evaluation = this.#applyGuardrails(policy, before.type, target, payload, baseEvaluation);
+        const evaluation = this.applyGuardrails(policy, before.type, target, payload, baseEvaluation);
         if (evaluation.decision === 'deny') {
           throw new PermissionError(`The policy would refuse the amended action: ${evaluation.reason}`);
         }
@@ -235,7 +278,7 @@ export class ActionService {
     }
   }
 
-  #applyGuardrails(
+  applyGuardrails(
     policy: Policy,
     type: string,
     target: JsonObject,
@@ -293,4 +336,18 @@ export class ActionService {
       guardrailFindings: findings,
     };
   }
+}
+
+/** Keep bounded repository paths and verification booleans. Partial path sets would make "only" unsafe. */
+function replayEvidence(evidence: ProposalEvidence | undefined, policy: Policy): ProposalEvidence | undefined {
+  if (!evidence) return undefined;
+  const { checksPassed, reviewerApproved, touchedPaths } = evidence;
+  const facts: ProposalEvidence = { checksPassed, reviewerApproved };
+  if (touchedPaths && touchedPaths.length <= 100 && touchedPaths.every(path => path.length <= 500)) {
+    const findings = scanPayloadForGuardrails({ target: {}, payload: { touchedPaths } }, {
+      scanSecrets: true, scanPii: true, customPatterns: policy.guardrails?.customPatterns,
+    });
+    if (!findings.length) facts.touchedPaths = touchedPaths;
+  }
+  return facts;
 }

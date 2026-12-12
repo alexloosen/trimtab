@@ -396,6 +396,7 @@ export interface ActionEvaluation {
  * with the policy that is active there (ADR 0018).
  */
 export interface ProposalRating {
+  evidence?: ReplayFacts['evidence'];
   /** The policy's decision, given the agent's recent usage (counted under its lock). */
   rate(usage: RecentUsage): ActionEvaluation;
   /** The policy's repeat breakers that apply to the proposal's type. */
@@ -484,8 +485,10 @@ export async function proposeAction(
     if (input.runId) await assertRunMayPropose(client, input.runId, input.agentId, input.caseId);
     // One proposal per agent at a time, so budgets and breakers count every earlier one (ADR 0016).
     await client.query("SELECT pg_advisory_xact_lock(hashtext(current_schema() || ':agent:' || $1))", [input.agentId]);
-    const { rate, repeatBreakers, shadow = false } = await rating(client);
-    const rated = rate(await countRecentProposals(client, input.agentId));
+    const { rate, repeatBreakers, shadow = false, evidence } = await rating(client);
+    const usage = await countRecentProposals(client, input.agentId);
+    const rated = rate(usage);
+    const replayFacts: ReplayFacts = { usage, evidence, redacted: Boolean(rated.redactedInput) };
     const repeated = await checkRepeats(client, input, repeatBreakers, rated);
     const halted = (await getSwitches(client)).halt;
 
@@ -530,8 +533,8 @@ export async function proposeAction(
       `INSERT INTO actions
          (id, case_id, agent_id, type, target, payload, reason, compensation,
           risk_tier, risk_reason, status, policy_version, decided_by_type, decided_by_id, decided_at, run_id,
-          requested_by_type, requested_by_id, callback_url)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, CASE WHEN $15 THEN now() END, $16, $17, $18, $19)
+          requested_by_type, requested_by_id, callback_url, replay_facts)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, CASE WHEN $15 THEN now() END, $16, $17, $18, $19, $20)
        RETURNING *`,
       [
         randomUUID(),
@@ -553,6 +556,7 @@ export async function proposeAction(
         input.requestedBy?.type ?? null,
         input.requestedBy?.id ?? null,
         input.callbackUrl ?? null,
+        JSON.stringify(replayFacts),
       ],
     );
     const action = toAction(inserted.rows[0]!);
@@ -777,6 +781,12 @@ export async function listActions(pool: Pool, query: ActionQuery = {}): Promise<
 
 /** An agent's proposals in the last hour and day, per action type, without rejected ones (budgets count these). */
 /** An agent's proposals per action type in the last hour and day, rejected ones excluded. */
+export interface ReplayFacts {
+  usage: RecentUsage;
+  evidence?: { touchedPaths?: string[]; checksPassed?: boolean; reviewerApproved?: boolean };
+  redacted: boolean;
+}
+
 export interface RecentUsage {
   hour: Record<string, number>;
   day: Record<string, number>;
