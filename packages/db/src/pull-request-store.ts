@@ -189,6 +189,7 @@ export async function recordPullRequestEvents(
         payload: {
           repo: pull.repo,
           number: pull.number,
+          base: pull.base,
           author: event.author,
           url: event.url,
           bodySha256: createHash('sha256').update(event.body, 'utf8').digest('hex'),
@@ -235,7 +236,7 @@ export async function recordAutomatedPullRequestReview(
     const pull = found.rows[0];
     if (!pull) return null;
 
-    const effectiveSha = review.headSha ?? pull.head_sha;
+    const effectiveSha = review.headSha;
     const inserted = await client.query<PullRequestEventRow>(
       `INSERT INTO pull_request_events (id, pull_request_id, external_id, kind, author, body, url, occurred_at, from_trimtab, verdict, head_sha)
        VALUES ($1, $2, $3, 'review', $4, $5, $6, now(), true, $7, $8)
@@ -244,40 +245,40 @@ export async function recordAutomatedPullRequestReview(
       [randomUUID(), pull.id, review.externalId, review.agentId, review.body, review.url, review.verdict, effectiveSha],
     );
 
+    // A delayed or retried verdict is history, never an observation of the current branch.
+    if (!inserted.rows[0]) return null;
     const updated = await client.query<PullRequestRow>(
       `UPDATE pull_requests
-       SET head_sha = COALESCE($2, head_sha),
-           review_status = $3,
-           reviewed_head_sha = COALESCE($2, head_sha),
+       SET review_status = $3,
+           reviewed_head_sha = $2,
            reviewed_by = $4,
            reviewed_at = now(),
            review_summary = $5,
            updated_at = now()
-       WHERE id = $1
+       WHERE id = $1 AND state = 'open' AND head_sha = $2
        RETURNING *`,
       [pull.id, effectiveSha, review.verdict, review.agentId, review.summary],
     );
 
-    if (inserted.rows[0]) {
-      await appendAudit(client, {
-        actor: by,
-        eventType: 'pull_request.review',
-        subject: { type: 'pull_request', id: pull.id },
-        caseId: pull.case_id,
-        payload: {
-          repo: pull.repo,
-          number: pull.number,
-          author: review.agentId,
-          url: review.url,
-          verdict: review.verdict,
-          ...(effectiveSha ? { headSha: effectiveSha } : {}),
-          fromTrimtab: true,
-          actionId: review.actionId,
-          bodySha256: createHash('sha256').update(review.body, 'utf8').digest('hex'),
-        },
-      });
-    }
-    return toPullRequest(updated.rows[0]!);
+    await appendAudit(client, {
+      actor: by,
+      eventType: 'pull_request.review',
+      subject: { type: 'pull_request', id: pull.id },
+      caseId: pull.case_id,
+      payload: {
+        repo: pull.repo,
+        number: pull.number,
+        base: pull.base,
+        author: review.agentId,
+        url: review.url,
+        verdict: review.verdict,
+        ...(effectiveSha ? { headSha: effectiveSha } : {}),
+        fromTrimtab: true,
+        actionId: review.actionId,
+        bodySha256: createHash('sha256').update(review.body, 'utf8').digest('hex'),
+      },
+    });
+    return updated.rows[0] ? toPullRequest(updated.rows[0]) : null;
   });
 }
 

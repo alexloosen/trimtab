@@ -89,13 +89,16 @@ export const ACTION_TYPES: readonly ActionTypeSpec[] = [
         findings: { type: 'array', items: text(500), maxItems: 20 },
         commit: { type: 'string', pattern: '^[0-9a-f]{40}([0-9a-f]{24})?$' },
       },
-      ['verdict', 'summary'],
+      ['verdict', 'summary', 'commit'],
     ),
   },
   {
     type: 'pr.merge',
-    description: 'Merge a pull request.',
-    target: object({ repo: text(200), pr: { type: 'integer', minimum: 1 } }),
+    description: 'Merge the reviewed head of a pull request into its specified base.',
+    target: object({
+      repo: text(200), pr: { type: 'integer', minimum: 1 }, base: text(255),
+      headSha: { type: 'string', pattern: '^[0-9a-f]{40}([0-9a-f]{24})?$' },
+    }),
     payload: object({ method: { enum: ['merge', 'squash', 'rebase'] } }, []),
   },
   {
@@ -144,7 +147,7 @@ export const ACTION_TYPES: readonly ActionTypeSpec[] = [
     type: 'plan.review',
     description:
       'Submit a structured automated review verdict on a proposed implementation plan ("approve" or "changes_requested") with a short summary and concise findings.',
-    target: object({ case: text(200), planActionId: UUID }),
+    target: object({ case: text(200), planActionId: UUID, planRevision: { type: 'integer', minimum: 1 } }),
     payload: object(
       {
         verdict: { enum: ['approve', 'changes_requested'] },

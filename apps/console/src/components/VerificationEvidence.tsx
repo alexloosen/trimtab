@@ -1,4 +1,5 @@
 import type { VerificationArtifact } from '@trimtab/core';
+import { useState } from 'react';
 import { api } from '../api.ts';
 import { useRefresh } from '../lib/refresh.ts';
 import { useResource } from '../lib/resource.ts';
@@ -6,12 +7,29 @@ import { Disclosure } from './ui/Primitives.tsx';
 import { ActorName, Time } from './values.tsx';
 
 function statusBadge(status: VerificationArtifact['status']): { text: string; cls: string } {
-  if (status === 'passed') return { text: 'Checks passed', cls: 'pr-check-pass' };
-  if (status === 'failed') return { text: 'Checks failed', cls: 'pr-check-fail' };
+  if (status === 'passed') return { text: 'Reported pass', cls: 'pr-check-pass' };
+  if (status === 'failed') return { text: 'Reported failure', cls: 'pr-check-fail' };
   return { text: 'Evidence', cls: 'pr-check-none' };
 }
 
-function VerificationCard({ item, compact }: { item: VerificationArtifact; compact: boolean }) {
+function VerificationCard({ item: summary, compact }: { item: VerificationArtifact; compact: boolean }) {
+  const [detail, setDetail] = useState<VerificationArtifact>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  const item = detail ?? summary;
+  async function loadDetail() {
+    setBusy(true);
+    setError(undefined);
+    try {
+      const [full] = await api.verificationDetail(item.caseId, item.id);
+      if (!full) throw new Error('Evidence unavailable');
+      setDetail(full);
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : String(failure));
+    } finally {
+      setBusy(false);
+    }
+  }
   const badge = statusBadge(item.status);
   return (
     <article className={compact ? 'verification-card compact' : 'card verification-card'}>
@@ -82,7 +100,11 @@ function VerificationCard({ item, compact }: { item: VerificationArtifact; compa
         </p>
       )}
 
-      {item.screenshots.length > 0 && (
+      {error && <p role="alert">{error}</p>}
+      {!detail && (item.screenshots.length > 0 || item.checks.length > 0) && (
+        <button className="button small" onClick={loadDetail} disabled={busy}>{busy ? 'Loading…' : 'Load logs and screenshots'}</button>
+      )}
+      {detail && item.screenshots.length > 0 && (
         <div className="verification-screenshots">
           {item.screenshots.map((shot, idx) => {
             const src = shot.dataUrl || shot.url;

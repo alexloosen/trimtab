@@ -192,10 +192,12 @@ export function createServices(pool: Pool, policy: PolicySource, options: Partia
     hasActiveReviewer: (caseId: string) => runs.hasActiveRun(caseId, 'reviewer'),
   };
   const pullRequests = new PullRequestService(pool, options.githubApi ?? null, {
+    protectedMerges: options.config?.config?.protectedMerges,
     automatedReviewEnabled,
     hasActiveReviewer: (caseId) => runs.hasActiveRun(caseId, 'reviewer'),
   });
   const execution = new ExecutionService(pool, catalog, options.execution ?? DEFAULT_EXECUTION_OPTIONS, {
+    beforeMerge: action => pullRequests.assertMergeAllowed(action),
     pullRequestTracked: (action, pullRequest) => {
       // Hold human PR notifications until automated review finishes when a reviewer pipeline rule is active.
       if (!automatedReviewEnabled()) void approvals.notifyPullRequest(action, pullRequest);
@@ -207,7 +209,8 @@ export function createServices(pool: Pool, policy: PolicySource, options: Partia
         .list({ caseId: pullRequest.caseId, status: 'queued' })
         .then((queued) => {
           for (const candidate of queued) {
-            if (candidate.type === 'pr.merge' && candidate.target.repo === pullRequest.repo && candidate.target.pr === pullRequest.number) {
+            if (candidate.type === 'pr.merge' && candidate.target.repo === pullRequest.repo && candidate.target.pr === pullRequest.number &&
+                candidate.target.headSha === pullRequest.headSha && candidate.target.base === pullRequest.base) {
               void approvals.notifyQueued(candidate);
               void chatApprovals.notifyQueued(candidate);
             }
@@ -222,7 +225,7 @@ export function createServices(pool: Pool, policy: PolicySource, options: Partia
       void actions
         .get(planActionId)
         .then((plan) => {
-          if (plan.type === 'plan.propose' && plan.status === 'queued') {
+          if (plan.type === 'plan.propose' && plan.status === 'queued' && plan.revision === reviewAction.target.planRevision && plan.caseId === reviewAction.caseId) {
             void approvals.notifyQueued(plan);
             void chatApprovals.notifyQueued(plan);
           }
@@ -242,16 +245,17 @@ export function createServices(pool: Pool, policy: PolicySource, options: Partia
     },
     shouldNotifyQueued: async (action) => {
       if (action.type === 'pr.merge' && typeof action.target.repo === 'string' && typeof action.target.pr === 'number') {
-        return !(await pullRequests.isReviewBlocking(action.target.repo, action.target.pr));
+        return !(await pullRequests.isReviewBlocking(action));
       }
       if (action.type === 'plan.propose') {
         return !(await computePlanReviewGate(pool, action, planReviewPolicy)).blocked;
       }
       return true;
     },
+    mergeBlocker: command => pullRequests.protectedMergeBlocker(command),
     beforeApprove: async (action) => {
       if (action.type === 'pr.merge' && typeof action.target.repo === 'string' && typeof action.target.pr === 'number') {
-        await pullRequests.assertReviewCompleteForApproval(action.target.repo, action.target.pr);
+        await pullRequests.assertMergeAllowed(action);
       }
       if (action.type === 'plan.propose') {
         await assertPlanReviewCompleteForApproval(pool, action, planReviewPolicy);

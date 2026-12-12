@@ -1,4 +1,4 @@
-import { ConflictError, PIPELINE, type Actor, type AuditEntry, type CasePipeline } from '@trimtab/core';
+import { ConflictError, PIPELINE, type Actor, type AuditEntry, type CasePipeline, type PipelineTrigger } from '@trimtab/core';
 import {
   advancePipeline,
   countRunsOfCase,
@@ -6,9 +6,9 @@ import {
   getSwitches,
   HALTED,
   PIPELINE_PAUSED,
-  listActions,
+  existingMerge,
+  findPullRequestByNumber,
   listPendingTriggers,
-  listPullRequestsOfCase,
   markTriggerProposed,
   markTriggerStarted,
   openIncident,
@@ -139,6 +139,11 @@ export class PipelineService {
             event: event.name,
             eventSeq: event.seq,
             proposeType: rule.propose.type,
+            ...(event.name === 'pr.reviewed' && typeof entry.payload.repo === 'string' &&
+              typeof entry.payload.number === 'number' && typeof entry.payload.headSha === 'string' &&
+              typeof entry.payload.base === 'string' ? {
+                reviewedPull: { repo: entry.payload.repo, pr: entry.payload.number, headSha: entry.payload.headSha, base: entry.payload.base },
+              } : {}),
           });
         } else if (rule.run && rule.task) {
           fired.push({
@@ -230,7 +235,7 @@ export class PipelineService {
    * Deterministically proposes a governed action for a `propose:` pipeline rule without spawning a
    * relay LLM run (e.g. queuing `pr.merge` for human approval after automated review approves).
    */
-  async #dispatchProposal(pipeline: Pipeline, trigger: { id: string; caseId: string; rule: string; agentId: string; task: string; proposeType?: string | null }): Promise<void> {
+  async #dispatchProposal(pipeline: Pipeline, trigger: PipelineTrigger): Promise<void> {
     if (!this.#actions) {
       await skipTrigger(this.#pool, trigger.id, 'Action service is unavailable for deterministic pipeline proposals');
       return;
@@ -240,22 +245,24 @@ export class PipelineService {
       return;
     }
     try {
-      const pulls = await listPullRequestsOfCase(this.#pool, trigger.caseId);
-      const openPull = [...pulls].reverse().find((pull) => pull.state === 'open');
-      if (!openPull) {
-        await skipTrigger(this.#pool, trigger.id, 'No open pull request on this case');
+      const target = trigger.reviewedPull;
+      if (!target) {
+        await skipTrigger(this.#pool, trigger.id, 'Review lacks an exact PR, base or commit. Request a fresh review.');
         return;
       }
-      const existing = await listActions(this.#pool, { caseId: trigger.caseId });
-      const alreadyPending = existing.some(
-        (action) =>
-          action.type === 'pr.merge' &&
-          action.target.repo === openPull.repo &&
-          action.target.pr === openPull.number &&
-          (action.status === 'queued' || action.status === 'approved' || action.status === 'executing' || action.status === 'executed'),
-      );
-      if (alreadyPending) {
-        await skipTrigger(this.#pool, trigger.id, `A merge action for ${openPull.repo}#${openPull.number} is already queued or completed`);
+      const existing = await existingMerge(this.#pool, trigger.id, trigger.caseId, target);
+      if (existing) {
+        await markTriggerProposed(this.#pool, trigger.id, existing);
+        return;
+      }
+      const openPull = await findPullRequestByNumber(this.#pool, target.repo, target.pr);
+      if (!openPull || openPull.caseId !== trigger.caseId || openPull.state !== 'open') {
+        await skipTrigger(this.#pool, trigger.id, 'The reviewed pull request is missing, closed or belongs to another case.');
+        return;
+      }
+      if (openPull.base !== target.base || openPull.headSha !== target.headSha ||
+          openPull.reviewedHeadSha !== target.headSha || openPull.reviewStatus !== 'approved') {
+        await skipTrigger(this.#pool, trigger.id, 'The reviewed revision is no longer approved. Request a fresh review.');
         return;
       }
       const rule = pipeline.rules.find((candidate) => candidate.name === trigger.rule);
@@ -267,7 +274,8 @@ export class PipelineService {
         caseId: trigger.caseId,
         agentId: trigger.agentId,
         type: 'pr.merge',
-        target: { repo: openPull.repo, pr: openPull.number },
+        target,
+        proposalTriggerId: trigger.id,
         payload: method ? { method } : {},
         reason: reason.slice(0, 2000),
       });

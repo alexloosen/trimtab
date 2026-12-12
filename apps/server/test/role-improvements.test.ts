@@ -139,7 +139,7 @@ test('recurring human corrections surface a reviewable role improvement proposal
     {
       method: 'POST',
       url: `/api/actions/${a2.id}/reject`,
-      payload: { comment: 'Keep customer emails concise and direct' },
+      payload: { revision: a2.revision, comment: 'Keep customer emails concise and direct' },
     },
     'approver',
   );

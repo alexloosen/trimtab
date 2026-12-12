@@ -30,10 +30,10 @@ test('each role may propose its own actions and nothing else', async () => {
   const mail = await propose('clarifier', 'mail.send', { to: 'c@example.com' }, { subject: 'Hi', body: 'Question' });
   assert.equal(mail.status, 'queued');
 
-  const merge = await propose('clarifier', 'pr.merge', { repo: 'app', pr: 1 }, {});
+  const merge = await propose('clarifier', 'pr.merge', { repo: 'app', pr: 1, base: 'main', headSha: 'a'.repeat(40) }, {});
   assert.equal(merge.status, 'rejected');
   assert.equal(merge.riskReason, 'Agent clarifier may not propose pr.merge.');
-  assert.equal((await propose('release', 'pr.merge', { repo: 'app', pr: 1 }, {})).status, 'queued');
+  assert.equal((await propose('release', 'pr.merge', { repo: 'app', pr: 1, base: 'main', headSha: 'a'.repeat(40) }, {})).status, 'queued');
 
   const evaluated = (await api.auditEntries()).filter((e) => e.eventType === 'action.evaluated' && e.subject.id === merge.id);
   assert.deepEqual(evaluated[0]?.payload.limitedBy, 'capability');

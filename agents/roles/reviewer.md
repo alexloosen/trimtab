@@ -20,7 +20,7 @@ Inspect the queued `plan.propose` action (note its action id in brackets) and ve
 3. Guideline compliance: are `guidelineChecks`, `assumptions`, and `outOfScope` honest and consistent with active guidelines?
 
 Submit ONE structured verdict with `plan_review`:
-- `target`: `{ case, planActionId }` matching the queued `plan.propose` action id.
+- `target`: `{ case, planActionId, planRevision }` matching the queued `plan.propose` id and integer revision returned by `case_actions`. If that revision changes, read the new plan and review it again.
 - `verdict`: `"approve"` or `"changes_requested"`.
 - `summary`: 1–2 concise sentences stating the overall verdict.
 - `findings`: at most 5 concise bullets, blockers first.
@@ -38,7 +38,7 @@ Submit ONE structured review with `pr_review`:
 - `verdict`: `"approve"` or `"changes_requested"`.
 - `summary`: 1–2 concise sentences stating the overall verdict.
 - `findings`: at most 5 concise bullets, blockers first, each citing `file:line` when applicable. Skip nitpicks or style preferences not enforced by the codebase.
-- `commit`: the reviewed `HEAD` SHA from `git rev-parse HEAD` if available.
+- `commit`: the reviewed `HEAD` SHA from `git rev-parse HEAD`. Stop if you cannot identify the exact commit.
 - `reason`: 1–2 sentences (do not repeat the findings).
 
 Do not edit code. End your run with 1–2 sentences stating the verdict without repeating the review body.

@@ -54,6 +54,7 @@ export interface ActionEvents {
   shouldNotifyQueued?: (action: Action) => Promise<boolean>;
   /** Optional guard run before a human approves a queued action (e.g. mandatory automated PR review gate). */
   beforeApprove?: (action: Action) => Promise<void>;
+  mergeBlocker?: (command: ProposeActionCommand) => Promise<string | null>;
   /** Optional evidence resolver for evidence- and path-aware policy rules (Phase 8.3 & structured plans). */
   resolveEvidence?: (
     command: Pick<ProposeActionCommand, 'caseId' | 'type' | 'target' | 'payload' | 'agentId'>,
@@ -69,6 +70,7 @@ export interface ActionEvents {
 }
 
 export interface DecideActionCommand {
+  revision: number | undefined;
   approve: boolean;
   by: Actor;
   comment?: string | null;
@@ -170,14 +172,18 @@ export class ActionService {
     }
     const evidence = this.#events.resolveEvidence ? await this.#events.resolveEvidence(command) : undefined;
     const proposal = { ...command, reversible: this.reversible(command.type), ...(evidence ? { evidence } : {}) };
-    const shadow = this.#shadows(command.type);
+    const blocker = command.type === 'pr.merge' ? await this.#events.mergeBlocker?.(command) : null;
+    const shadow = !blocker && this.#shadows(command.type);
 
     const { action, tripped } = await proposeAction(this.#pool, command, async (client) => {
       const policy = await this.#policy.forDecision(client);
       return {
         evidence: replayEvidence(evidence, policy),
-        rate: (usage) =>
-          this.applyGuardrails(policy, command.type, command.target, command.payload, evaluate(policy, proposal, usage)),
+        rate: (usage) => {
+          const rating = this.applyGuardrails(policy, command.type, command.target, command.payload, evaluate(policy, proposal, usage));
+          if (!blocker || rating.decision !== 'allow') return rating;
+          return { ...rating, decision: 'queue', limitedBy: 'guardrail', reason: blocker };
+        },
         repeatBreakers: policy.breakers.flatMap((breaker) =>
           breaker.when === 'repeat' && matchesActionType(breaker.match, command.type) ? [breaker] : [],
         ),
@@ -220,7 +226,7 @@ export class ActionService {
           agentId: action.agentId,
         })
       : undefined;
-    return amendAction(this.#pool, id, {
+    const amended = await amendAction(this.#pool, id, {
       target,
       payload,
       by: command.by,
@@ -241,6 +247,10 @@ export class ActionService {
         return evaluation;
       },
     });
+    if (amended.type === 'plan.propose' && (!this.#events.shouldNotifyQueued || await this.#events.shouldNotifyQueued(amended))) {
+      this.#events.queued?.(amended);
+    }
+    return amended;
   }
 
   /** A human approves or rejects a queued action. Throws ConflictError if it isn't queued or gated. */
@@ -258,6 +268,16 @@ export class ActionService {
 
   get(id: string): Promise<Action> {
     return getAction(this.#pool, id);
+  }
+
+  /** Use the same gate as approval notifications. Recheck at decision time. */
+  async withReviewStatus(actions: Action[]): Promise<Action[]> {
+    const ready = this.#events.shouldNotifyQueued;
+    if (!ready) return actions;
+    return Promise.all(actions.map(async action => {
+      if (action.status !== 'queued' || (action.type !== 'pr.merge' && action.type !== 'plan.propose')) return action;
+      return { ...action, waitingForReview: !(await ready(action)) };
+    }));
   }
 
   /** Oldest first. */

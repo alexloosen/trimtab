@@ -66,7 +66,7 @@ const proposeMail = (agentId = 'clarifier'): Promise<Action> =>
 
 const as = (who: Who) => ({ headers: sessionHeaders(context.sessions[who as 'admin']) });
 async function decide(action: Action, who: Who = 'approver', approve = true): Promise<void> {
-  const res = await app.inject({ method: 'POST', url: `/api/actions/${action.id}/${approve ? 'approve' : 'reject'}`, payload: {}, ...as(who) });
+  const res = await app.inject({ method: 'POST', url: `/api/actions/${action.id}/${approve ? 'approve' : 'reject'}`, payload: { revision: action.revision }, ...as(who) });
   assert.equal(res.statusCode, 200, res.body);
 }
 async function approveMails(count: number): Promise<Action[]> {
@@ -114,7 +114,7 @@ test('an amendment, a rejection or an undo restarts the streak, and the track re
   const amended = await proposeMail();
   const amend = await app.inject({ method: 'POST', url: `/api/actions/${amended.id}/amend`, payload: { payload: { subject: 'Better', body: 'Clearer.' } }, ...as('approver') });
   assert.equal(amend.statusCode, 200, amend.body);
-  await decide(amended);
+  await decide(amend.json<Action>());
   await approveMails(1);
   await decide(await proposeMail(), 'approver', false);
   await approveMails(1);

@@ -110,7 +110,7 @@ const approver = { type: 'human' as const, id: 'approver' };
 test('an approved action calls its workflow, signed and with the action id; the answer is the result', async () => {
   const action = await move();
   assert.equal(action.status, 'queued');
-  await services.actions.decide(action.id, { approve: true, by: approver });
+  await services.actions.decide(action.id, { revision: action.revision, approve: true, by: approver });
   await services.execution.drain();
   const done = await services.actions.get(action.id);
   assert.equal(done.status, 'executed');
@@ -128,14 +128,14 @@ test('an approved action calls its workflow, signed and with the action id; the 
 
 test("the approver's comment goes to the workflow, e.g. answers to the agent's open questions", async () => {
   const action = await move();
-  await services.actions.decide(action.id, { approve: true, by: approver, comment: 'Yes, only for Servants.\nKeep the old speed.' });
+  await services.actions.decide(action.id, { revision: action.revision, approve: true, by: approver, comment: 'Yes, only for Servants.\nKeep the old speed.' });
   await services.execution.drain();
   assert.deepEqual(calls[0]?.body.decision, { by: `${approver.type}:${approver.id}`, comment: 'Yes, only for Servants.\nKeep the old speed.' });
 });
 
 test('when the workflow fails, the action fails with its answer', async () => {
   const action = await move();
-  await services.actions.decide(action.id, { approve: true, by: approver });
+  await services.actions.decide(action.id, { revision: action.revision, approve: true, by: approver });
   failNext = true;
   await services.execution.drain();
   const failed = await services.actions.get(action.id);
@@ -146,7 +146,7 @@ test('when the workflow fails, the action fails with its answer', async () => {
 test('a type with an undo webhook can be undone; the undo workflow gets what the execution returned', async () => {
   assert.equal(services.actions.catalog.canUndo('ticket.move'), true);
   const action = await move();
-  await services.actions.decide(action.id, { approve: true, by: approver });
+  await services.actions.decide(action.id, { revision: action.revision, approve: true, by: approver });
   await services.execution.drain();
   const undo = await services.undo.undo(action.id, 'Moved too early.', approver);
   await services.execution.drain();
@@ -164,10 +164,10 @@ test('a waiting workflow is called back once its action is carried out, or once 
   await services.callbacks.runOnce();
   const resume = `${baseUrl}/webhook-waiting/run-1`;
   const executed = await move({ callbackUrl: resume });
-  await services.actions.decide(executed.id, { approve: true, by: approver });
+  await services.actions.decide(executed.id, { revision: executed.revision, approve: true, by: approver });
   await services.execution.drain();
   const rejected = await move({ callbackUrl: `${baseUrl}/webhook-waiting/run-2`, payload: { list: 'Archive' } });
-  await services.actions.decide(rejected.id, { approve: false, by: approver, comment: 'Not yet.' });
+  await services.actions.decide(rejected.id, { revision: rejected.revision, approve: false, by: approver, comment: 'Not yet.' });
   await services.callbacks.runOnce();
 
   const callbacks = calls.filter((call) => call.path.startsWith('/webhook-waiting/'));
@@ -277,7 +277,7 @@ describe('a workflow that opens a pull request', { concurrency: false }, () => {
     const action = await withMail.actions.propose({ caseId, agentId: 'pipeline', type: 'code.publish', target: { branch: 'agent/cu-42-dash' }, payload: {}, reason: 'Implemented.' });
     // The notice that it waits is stored in the background and briefly locks the action; let it finish.
     await withMail.approvals.settled();
-    await withMail.actions.decide(action.id, { approve: true, by: approver });
+    await withMail.actions.decide(action.id, { revision: action.revision, approve: true, by: approver });
     await withMail.execution.drain();
     await withMail.approvals.settled(); // notifications go out in the background
     return withMail.actions.get(action.id);

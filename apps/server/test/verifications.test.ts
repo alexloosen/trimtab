@@ -52,6 +52,12 @@ test('approvers and agents can record structured verification artifacts with che
   assert.equal(listed.statusCode, 200);
   assert.equal(listed.json<VerificationArtifact[]>().length, 1);
 
+  const summary = await api.inject({ method: 'GET', url: `/api/cases/${opened.id}/verifications?summary=true` }, 'auditor');
+  assert.equal(summary.statusCode, 200, summary.body);
+  assert.ok(summary.body.includes('Desktop light mode'));
+  assert.ok(!summary.body.includes(TINY_PNG) && !summary.body.includes('42 passed, 0 failed'));
+  const detail = await api.inject({ method: 'GET', url: `/api/cases/${opened.id}/verifications?artifact=${artifact.id}` }, 'auditor');
+  assert.ok(detail.body.includes(TINY_PNG));
   const audit = (await api.auditEntries()).filter((e) => e.eventType === 'verification.recorded');
   assert.equal(audit.length, 1);
   assert.equal(audit[0]?.payload.checksPassed, 2);
@@ -174,7 +180,7 @@ agents:
     caseId: opened.id,
     agentId: 'release',
     type: 'pr.merge',
-    target: { repo: 'acme/app', pr: 7 },
+    target: { repo: 'acme/app', pr: 7, base: 'main', headSha },
     payload: {},
     reason: 'Merge attempt 1.',
   });
@@ -212,7 +218,7 @@ agents:
     caseId: opened.id,
     agentId: 'release',
     type: 'pr.merge',
-    target: { repo: 'acme/app', pr: 7 },
+    target: { repo: 'acme/app', pr: 7, base: 'main', headSha },
     payload: {},
     reason: 'Merge attempt 2.',
   });
@@ -233,7 +239,7 @@ agents:
     caseId: opened.id,
     agentId: 'release',
     type: 'pr.merge',
-    target: { repo: 'acme/app', pr: 7 },
+    target: { repo: 'acme/app', pr: 7, base: 'main', headSha },
     payload: {},
     reason: 'Merge attempt 3.',
   });

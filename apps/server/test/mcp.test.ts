@@ -76,7 +76,7 @@ test('an agent opens a case, sends a mail that waits for approval, and sees it e
   const actionId = (proposed.structuredContent as { id: string }).id;
   assert.equal(await context.services.execution.drain(), 0, 'nothing runs before approval');
 
-  await api.inject({ method: 'POST', url: `/api/actions/${actionId}/approve`, payload: { comment: 'Fine' } }, 'approver');
+  await api.inject({ method: 'POST', url: `/api/actions/${actionId}/approve`, payload: { revision: 1, comment: 'Fine' } }, 'approver');
   await context.services.execution.drain();
 
   const status = await call(client, 'action_status', { actionId });
@@ -178,7 +178,7 @@ test('case_actions exposes approved plans and decision comments so downstream ag
     },
   });
   const actionId = (proposed.structuredContent as { id: string }).id;
-  await context.services.actions.decide(actionId, {
+  await context.services.actions.decide(actionId, { revision: 1,
     approve: true,
     by: { type: 'human', id: 'approver' },
     comment: 'Looks good, keep kill zones lethal.',

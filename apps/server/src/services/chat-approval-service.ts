@@ -91,14 +91,14 @@ export function buildSlackApprovalMessage(action: Action, caseInfo: Pick<Case, '
         action_id: 'trimtab_approve',
         style: 'primary',
         text: { type: 'plain_text', text: 'Approve' },
-        value: JSON.stringify({ actionId: action.id, decision: 'approve' }),
+        value: JSON.stringify({ actionId: action.id, revision: action.revision, decision: 'approve' }),
       },
       {
         type: 'button',
         action_id: 'trimtab_reject',
         style: 'danger',
         text: { type: 'plain_text', text: 'Reject' },
-        value: JSON.stringify({ actionId: action.id, decision: 'reject' }),
+        value: JSON.stringify({ actionId: action.id, revision: action.revision, decision: 'reject' }),
       },
     );
   }
@@ -170,13 +170,13 @@ export function buildTeamsApprovalCard(action: Action, caseInfo: Pick<Case, 'id'
         type: 'Action.Submit',
         title: 'Approve',
         style: 'positive',
-        data: { actionId: action.id, decision: 'approve' },
+        data: { actionId: action.id, revision: action.revision, decision: 'approve' },
       },
       {
         type: 'Action.Submit',
         title: 'Reject',
         style: 'destructive',
-        data: { actionId: action.id, decision: 'reject' },
+        data: { actionId: action.id, revision: action.revision, decision: 'reject' },
       },
     );
   }
@@ -282,6 +282,7 @@ export interface ChatInteractionOutcome {
 }
 
 interface ParsedChatDecision {
+  revision?: number;
   externalUserId: string;
   actionId: string;
   approve: boolean;
@@ -325,7 +326,7 @@ function parseSlackPayload(rawBody: string, contentType: string): ParsedChatDeci
     throw new ValidationError('Slack action value must contain actionId and decision (approve|reject)');
   }
   const comment = typeof val.comment === 'string' && val.comment.trim() ? val.comment.trim() : null;
-  return { externalUserId, actionId, approve: decision === 'approve', comment };
+  return { externalUserId, actionId, revision: typeof val.revision === 'number' ? val.revision : undefined, approve: decision === 'approve', comment };
 }
 
 function parseTeamsPayload(rawBody: string): ParsedChatDecision {
@@ -353,7 +354,7 @@ function parseTeamsPayload(rawBody: string): ParsedChatDecision {
     throw new ValidationError('Teams interaction must include userId (or from.id), actionId, and decision (approve|reject)');
   }
   const comment = typeof dataObj.comment === 'string' && dataObj.comment.trim() ? dataObj.comment.trim() : null;
-  return { externalUserId, actionId, approve: decision === 'approve', comment };
+  return { externalUserId, actionId, revision: typeof dataObj.revision === 'number' ? dataObj.revision : undefined, approve: decision === 'approve', comment };
 }
 
 /**
@@ -499,6 +500,7 @@ export class ChatApprovalService {
 
     const decided = await this.#actions.decide(action.id, {
       approve: parsed.approve,
+      revision: parsed.revision,
       by: actorOf(user),
       comment: parsed.comment,
       channel,

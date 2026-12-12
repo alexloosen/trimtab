@@ -52,6 +52,7 @@ export const DEFAULT_EXECUTION_OPTIONS: ExecutionOptions = {
  */
 /** What other services hear about from execution. */
 export interface ExecutionHooks {
+  beforeMerge?: (action: Action) => Promise<void>;
   /** An action opened a pull request that is new to Trimtab, e.g. to tell people it waits for review. */
   pullRequestTracked?: (action: Action, pullRequest: OpenedPullRequest) => void;
   /** An automated `pr.review` action recorded a structured verdict on a tracked pull request. */
@@ -81,6 +82,7 @@ export class ExecutionService {
     const action = await claimNextAction(this.#pool, this.#options.staleAfterSeconds);
     if (!action) return null;
     try {
+      if (action.type === 'pr.merge') await this.#hooks.beforeMerge?.(action);
       const connector = this.#catalog.connectorFor(action.type);
       const context = await this.#contextFor(action, connector.id);
       const result = undoneTypeOf(action.type) === null ? await connector.execute(action, context) : await this.#compensate(connector, action, context);

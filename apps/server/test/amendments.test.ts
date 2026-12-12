@@ -42,7 +42,7 @@ test('an approver fixes a mail draft before approving it; both versions are on r
   assert.deepEqual(entry?.payload.before, { target: proposed.target, payload: proposed.payload });
   assert.deepEqual(entry?.payload.after, { target: proposed.target, payload: fixedPayload });
 
-  await api.inject({ method: 'POST', url: `/api/actions/${proposed.id}/approve`, payload: {} }, 'approver');
+  await api.inject({ method: 'POST', url: `/api/actions/${proposed.id}/approve`, payload: { revision: 2 } }, 'approver');
   await context.services.execution.drain();
   const executed = (await api.inject({ method: 'GET', url: `/api/actions/${proposed.id}` }, 'auditor')).json<Action>();
   assert.equal(executed.status, 'executed');
@@ -105,7 +105,7 @@ test('only queued actions can be amended, and only by approvers', async () => {
   assert.equal((await amend(proposed.id, { payload: { subject: 'x', body: 'y' } }, 'auditor')).statusCode, 403);
   assert.equal((await amend(proposed.id, { payload: { subject: 'x', body: 'y' } }, 'admin')).statusCode, 200);
 
-  await api.inject({ method: 'POST', url: `/api/actions/${proposed.id}/reject`, payload: {} }, 'approver');
+  await api.inject({ method: 'POST', url: `/api/actions/${proposed.id}/reject`, payload: { revision: 2 } }, 'approver');
   assert.equal((await amend(proposed.id, { payload: { subject: 'z', body: 'z' } })).statusCode, 409);
   assert.equal((await amend(proposed.id, {})).statusCode, 400, 'an empty amendment is malformed');
 });

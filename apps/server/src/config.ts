@@ -6,6 +6,7 @@ import { AGENT_RUNTIMES, DEFAULT_TENANT_ID, isAgentRuntime, RUNTIME_API_KEYS, ty
 import { parsePolicy, type Policy } from '@trimtab/policy';
 import type { GithubConnectorSettings, SmtpSettings } from '@trimtab/connectors';
 import type { ImapSettings } from './mail/imap-watcher.ts';
+import { parseMergeProtection, type MergeProtection } from './services/merge-protection.ts';
 import type { PolicyFileStatus } from './services/policy-service.ts';
 
 const REPO_ROOT = fileURLToPath(new URL('../../../', import.meta.url));
@@ -39,6 +40,7 @@ export interface InstallationConfig {
 }
 
 export interface Config extends InstallationConfig {
+  protectedMerges: Map<string, MergeProtection>;
   policyFile: string;
   /** The mailbox customer mail arrives in; null leaves inbound mail off. */
   imap: ImapSettings | null;
@@ -306,6 +308,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     mailOpensCases: onOff('TRIMTAB_MAIL_CASES', env.TRIMTAB_MAIL_CASES),
     ...outgoingMail(env),
     github: githubFrom(env),
+    protectedMerges: parseMergeProtection(env.TRIMTAB_PROTECTED_MERGES),
     runner: runnerFrom(env),
     pipelineFile: pipelineFileFrom(env),
     rolesDir: env.TRIMTAB_ROLES_DIR ?? `${REPO_ROOT}agents/roles`,

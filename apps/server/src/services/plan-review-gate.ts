@@ -1,5 +1,5 @@
 import { ConflictError, type Action, type PlanReviewGate, type RiskTier } from '@trimtab/core';
-import { getAction, listActions, type Pool } from '@trimtab/db';
+import { getAction, latestPlanReview, type Pool } from '@trimtab/db';
 import { rulesFor, type Pipeline } from '@trimtab/pipeline';
 
 export interface PlanReviewGatePolicy {
@@ -52,17 +52,7 @@ export async function computePlanReviewGate(
     };
   }
 
-  const caseActions = await listActions(pool, { caseId: action.caseId, limit: 500 });
-  const latestReview =
-    caseActions
-      .filter(
-        (candidate) =>
-          candidate.type === 'plan.review' &&
-          candidate.status === 'executed' &&
-          candidate.target.planActionId === action.id,
-      )
-      .at(-1) ?? null;
-
+  const latestReview = await latestPlanReview(pool, action);
   const reviewerActive = action.status === 'queued' ? await policy.hasActiveReviewer(action.caseId) : false;
   const required = policy.automatedPlanReviewEnabled(action.riskTier) || reviewerActive;
 

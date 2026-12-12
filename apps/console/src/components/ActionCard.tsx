@@ -253,6 +253,7 @@ function ActionContent({
         />
         {action.type === 'pr.merge' ? (
           <>
+            <p>Merge <code>{text(action.target.headSha) ?? 'unknown commit'}</code> into <code>{text(action.target.base) ?? 'unknown base'}</code></p>
             <VerificationEvidence caseId={action.caseId} compact />
             {method && (
               <p className="muted small">
@@ -407,7 +408,7 @@ function DecisionForm({
     setBusy(approve ? 'approve' : 'reject');
     setError(null);
     try {
-      await (approve ? api.approve(action.id, comment.trim()) : api.reject(action.id, comment.trim()));
+      await (approve ? api.approve(action.id, action.revision, comment.trim()) : api.reject(action.id, action.revision, comment.trim()));
       bump();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -418,7 +419,7 @@ function DecisionForm({
   const handlerRef = useRef<(event: KeyboardEvent) => void>(() => {});
   useEffect(() => {
     handlerRef.current = (event: KeyboardEvent) => {
-      if (!enableShortcuts || !mayApprove || busy !== null) return;
+      if (!enableShortcuts || !mayApprove || busy !== null || event.repeat || document.querySelector('[aria-modal="true"]')) return;
       if (event.metaKey || event.ctrlKey || event.altKey || isEditableElement(event.target)) return;
       const key = event.key.toLowerCase();
       if (key === 'a' && !approveDisabled) {
@@ -447,6 +448,8 @@ function DecisionForm({
 
   return (
     <div className="decision">
+      {reviewBlockedReason && <p className="hint">{reviewBlockedReason}</p>}
+      {own && <p className="hint">You asked for or changed this critical action, so another person must approve it. You can still reject it.</p>}
       <label className="sr-only" htmlFor={`comment-${action.id}`}>
         Comment
       </label>
@@ -466,7 +469,7 @@ function DecisionForm({
           disabled={busy !== null || approveDisabled}
           title={reviewBlockedReason ?? undefined}
         >
-          {busy === 'approve' ? 'Approving…' : 'Approve'}
+          {busy === 'approve' ? 'Approving…' : action.type === 'pr.merge' ? 'Authorize merge' : 'Approve'}
           {enableShortcuts && !approveDisabled && <kbd className="kbd-hint">A</kbd>}
         </button>
         <button type="button" className="button danger" onClick={() => void decide(false)} disabled={busy !== null}>
@@ -483,8 +486,6 @@ function DecisionForm({
           as <ActorName actor={{ type: 'human', id: user.id }} />
         </span>
       </div>
-      {reviewBlockedReason && <p className="hint">{reviewBlockedReason}</p>}
-      {own && <p className="hint">You asked for or changed this critical action, so another person must approve it. You can still reject it.</p>}
       {error && (
         <p className="error-note" role="alert">
           {error}
@@ -551,14 +552,21 @@ export function ActionCard({
     : null;
   const isPlanAction = action.type === 'plan.propose';
   const planGateRes = useResource(
-    isPlanAction ? `plan-review-gate:${action.id}:${version}` : `plan-review-gate:skip:${action.id}`,
+    isPlanAction ? `plan-review-gate:${action.id}:${action.revision}:${version}` : `plan-review-gate:skip:${action.id}`,
     () => (isPlanAction ? api.actionReviewGate(action.id) : Promise.resolve(null)),
     isPlanAction && action.status === 'queued' ? 5000 : undefined,
   );
   const planGate = isPlanAction ? (planGateRes.data ?? null) : null;
   const reviewBlockedReason =
-    action.type === 'pr.merge' && matchedPull?.reviewGate?.blocked
+    action.type === 'pr.merge' && (!action.target.headSha || !action.target.base ||
+      (matchedPull && (matchedPull.headSha !== action.target.headSha || matchedPull.base !== action.target.base)))
+      ? 'This proposal needs a fresh review and a new merge request for the current commit.'
+      : action.type === 'pr.merge' && (action.waitingForReview || matchedPull?.reviewStatus === 'changes_requested') && !matchedPull?.reviewGate?.blocked
+      ? 'Waiting for review. Check the pull request before merging.'
+      : action.type === 'pr.merge' && matchedPull?.reviewGate?.blocked
       ? (matchedPull.reviewGate.reason ?? 'Waiting for automated review to finish before merging.')
+      : isPlanAction && (!planGate || planGateRes.error || planGateRes.loading)
+        ? 'Plan review status unavailable. Wait for the current review before approval.'
       : isPlanAction && planGate?.blocked
         ? (planGate.reason ?? 'Waiting for automated plan review before approving.')
         : null;
@@ -568,6 +576,7 @@ export function ActionCard({
       <header className="action-head">
         <TierBadge tier={action.riskTier} />
         <code className="action-type">{action.type}</code>
+        <span className="muted small">Revision {action.revision}</span>
         <span className="muted">
           by <ActorName actor={{ type: 'agent', id: action.agentId }} />
           {action.requestedBy && (
@@ -602,6 +611,10 @@ export function ActionCard({
         <ActionContent action={action} matchedPull={matchedPull} planGate={planGate} unifiedPr={unifiedPr} />
       )}
       <AmendmentNote action={action} />
+      <details>
+        <summary>Full target and content</summary>
+        <Json value={{ target: action.target, payload: action.payload }} />
+      </details>
 
       <div className="policy-note">
         <span className="label">Policy</span>

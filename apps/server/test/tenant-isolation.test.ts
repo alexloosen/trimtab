@@ -130,7 +130,7 @@ test('each tenant sees its own cases, actions, incidents, agents, people and aud
     for (const url of [`/api/cases/${theirs.caseId}`, `/api/actions/${theirs.action.id}`, `/api/incidents/${theirs.incidentId}`]) {
       assert.equal((await inject(own, { method: 'GET', url })).statusCode, 404, `${own} GET ${url}`);
     }
-    assert.equal((await inject(own, { method: 'POST', url: `/api/actions/${theirs.action.id}/approve`, payload: {} })).statusCode, 404);
+    assert.equal((await inject(own, { method: 'POST', url: `/api/actions/${theirs.action.id}/approve`, payload: { revision: theirs.action.revision } })).statusCode, 404);
   }
   assert.equal((await installation.pool('default').query("SELECT 1 FROM actions WHERE status = 'queued'")).rowCount, 1, 'nothing was decided');
 });

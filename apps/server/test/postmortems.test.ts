@@ -129,8 +129,8 @@ test('a policy change proposed from the incident is linked to it; another person
   assert.ok(linked.links.some((link) => link.type === 'action' && link.id === change.id && /policy\.change by trimtab \(queued\)/.test(link.label)));
   assert.ok((await api.auditEntries()).some((entry) => entry.eventType === 'incident.linked' && entry.payload.id === change.id));
 
-  assert.equal((await inject('POST', `/api/actions/${change.id}/approve`, 'admin', {})).statusCode, 403);
-  assert.equal((await inject('POST', `/api/actions/${change.id}/approve`, 'approver', {})).statusCode, 200);
+  assert.equal((await inject('POST', `/api/actions/${change.id}/approve`, 'admin', { revision: change.revision })).statusCode, 403);
+  assert.equal((await inject('POST', `/api/actions/${change.id}/approve`, 'approver', { revision: change.revision })).statusCode, 200);
   await services.execution.drain();
   const [active] = (await inject('GET', '/api/policy/versions', 'auditor')).json<PolicyVersion[]>();
   assert.equal(active?.change?.actionId, change.id);

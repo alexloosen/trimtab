@@ -82,7 +82,7 @@ async function proposeAndApprove(caseId: string, type: 'mail.send' | 'mail.draft
     payload: { subject: 'Re: Can I export my workouts?', body: 'Which period should the export cover?' },
     reason: 'The period is missing.',
   });
-  if (action.status === 'queued') await services.actions.decide(action.id, { approve: true, by: { type: 'human', id: 'approver' } });
+  if (action.status === 'queued') await services.actions.decide(action.id, { revision: action.revision, approve: true, by: { type: 'human', id: 'approver' } });
   await services.execution.drain();
   return services.actions.get(action.id);
 }
@@ -196,7 +196,7 @@ test('undoing a sent mail sends a retraction in the same thread, once, and files
   const { case: opened } = await customerCase();
   const sent = await proposeAndApprove(opened.id, 'mail.send');
   const undo = await services.undo.undo(sent.id, 'Sent to the wrong customer.', { type: 'human', id: 'approver' }, { body: 'Please ignore our last mail.' });
-  if (undo.status === 'queued') await services.actions.decide(undo.id, { approve: true, by: { type: 'human', id: 'second-approver' } });
+  if (undo.status === 'queued') await services.actions.decide(undo.id, { revision: undo.revision, approve: true, by: { type: 'human', id: 'second-approver' } });
   await services.execution.drain();
   const retracted = await services.actions.get(undo.id);
   assert.equal(retracted.status, 'executed', retracted.execution?.error ?? '');

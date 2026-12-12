@@ -128,6 +128,7 @@ test('Slack and Teams HMAC verification rejects tampered bodies, stale timestamp
 
 test('card builders render Approve/Reject buttons for T2 and console-only links for T3', () => {
   const baseAction: Action = {
+    revision: 1,
     id: '00000000-0000-4000-8000-000000000001',
     caseId: '00000000-0000-4000-8000-000000000010',
     agentId: 'clarifier',
@@ -240,7 +241,7 @@ test('queued T2 actions deliver Slack & Teams cards and signed callbacks decide 
   const unmappedBody = `payload=${encodeURIComponent(
     JSON.stringify({
       user: { id: 'U_STRANGER' },
-      actions: [{ action_id: 'trimtab_approve', value: JSON.stringify({ actionId: action1.id, decision: 'approve' }) }],
+      actions: [{ action_id: 'trimtab_approve', value: JSON.stringify({ actionId: action1.id, revision: action1.revision, decision: 'approve' }) }],
     }),
   )}`;
   const unmappedRes = await app.inject({
@@ -255,7 +256,7 @@ test('queued T2 actions deliver Slack & Teams cards and signed callbacks decide 
   const auditorBody = `payload=${encodeURIComponent(
     JSON.stringify({
       user: { id: 'U_AUDITOR' },
-      actions: [{ action_id: 'trimtab_approve', value: JSON.stringify({ actionId: action1.id, decision: 'approve' }) }],
+      actions: [{ action_id: 'trimtab_approve', value: JSON.stringify({ actionId: action1.id, revision: action1.revision, decision: 'approve' }) }],
     }),
   )}`;
   const auditorRes = await app.inject({
@@ -270,7 +271,7 @@ test('queued T2 actions deliver Slack & Teams cards and signed callbacks decide 
   const approveSlackBody = `payload=${encodeURIComponent(
     JSON.stringify({
       user: { id: 'U_APPROVER' },
-      actions: [{ action_id: 'trimtab_approve', value: JSON.stringify({ actionId: action1.id, decision: 'approve', comment: 'Ship it' }) }],
+      actions: [{ action_id: 'trimtab_approve', value: JSON.stringify({ actionId: action1.id, revision: action1.revision, decision: 'approve', comment: 'Ship it' }) }],
     }),
   )}`;
   const slackOk = await app.inject({
@@ -298,7 +299,7 @@ test('queued T2 actions deliver Slack & Teams cards and signed callbacks decide 
   const action2 = prop2.json<Action>();
   const teamsRejectBody = JSON.stringify({
     userId: 'teams-approver-1',
-    actionId: action2.id,
+    actionId: action2.id, revision: action2.revision,
     decision: 'reject',
     comment: 'Too verbose',
   });
@@ -320,7 +321,7 @@ test('queued T2 actions deliver Slack & Teams cards and signed callbacks decide 
     payload: {
       caseId,
       type: 'pr.merge',
-      target: { repo: 'acme/app', pr: 42 },
+      target: { repo: 'acme/app', pr: 42, base: 'main', headSha: 'a'.repeat(40) },
       payload: { method: 'squash' },
       reason: 'Merge release.',
     },
@@ -329,7 +330,7 @@ test('queued T2 actions deliver Slack & Teams cards and signed callbacks decide 
   const actionT3 = propT3.json<Action>();
   // Force risk_tier = 'T3' on actionT3 in DB to verify chat service enforces T3 console-only rule.
   await pool.query("UPDATE actions SET risk_tier = 'T3' WHERE id = $1", [actionT3.id]);
-  const t3AttemptBody = JSON.stringify({ userId: 'teams-approver-1', actionId: actionT3.id, decision: 'approve' });
+  const t3AttemptBody = JSON.stringify({ userId: 'teams-approver-1', actionId: actionT3.id, revision: actionT3.revision, decision: 'approve' });
   const t3Refused = await app.inject({
     method: 'POST',
     url: '/api/integrations/teams/interact',

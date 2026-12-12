@@ -222,7 +222,7 @@ test('a rejected mail sends the clarifier back; what happened before the pipelin
 
   const caseId = (await api.openCase()).id;
   const action = await services.actions.propose({ ...api.actionBody(caseId), agentId: 'clarifier' } as never);
-  await services.actions.decide(action.id, { approve: false, by: { type: 'human', id: 'approver' }, comment: 'Too formal.' });
+  await services.actions.decide(action.id, { revision: action.revision, approve: false, by: { type: 'human', id: 'approver' }, comment: 'Too formal.' });
   await step();
   const [rerun] = await services.runs.ofCase(caseId);
   assert.deepEqual([rerun?.agentId, rerun?.trigger?.rule], ['clarifier', 'clarify-again-after-rejection']);
@@ -316,7 +316,7 @@ test('review-before-human gate blocks PR approval and pr.merge until reviewer fi
     caseId,
     agentId: 'release',
     type: 'pr.merge',
-    target: { repo: 'acme/app', pr: 42 },
+    target: { repo: 'acme/app', pr: 42, base: 'main', headSha },
     payload: {},
     reason: 'Early merge proposal.',
   });
@@ -325,11 +325,21 @@ test('review-before-human gate blocks PR approval and pr.merge until reviewer fi
   assert.equal(sentNotices.length, 0, 'human notification is held while automated review is pending');
 
   await assert.rejects(
-    gated.actions.decide(manualMerge.id, { approve: true, by: { type: 'human', id: 'approver' } }),
+    gated.actions.decide(manualMerge.id, { revision: manualMerge.revision, approve: true, by: { type: 'human', id: 'approver' } }),
     /Waiting for automated review/,
   );
   // Reject the early merge so we can test deterministic queuing after review.
-  await gated.actions.decide(manualMerge.id, { approve: false, by: { type: 'human', id: 'approver' }, comment: 'Wait for reviewer.' });
+  await gated.actions.decide(manualMerge.id, { revision: manualMerge.revision, approve: false, by: { type: 'human', id: 'approver' }, comment: 'Wait for reviewer.' });
+
+  // A second PR opens later on the same case. Reviewing the first must never select the newest.
+  const second = await gated.actions.propose({
+    caseId, agentId: 'implementer', type: 'pr.open',
+    target: { repo: 'acme/app', base: 'main', head: 'agent/other' }, payload: { title: 'Other' }, reason: 'Second PR',
+  });
+  await gated.execution.drain();
+  await trackPullRequest(context.pool, caseId, second.id, {
+    repo: 'acme/app', number: 43, url: 'https://github.com/acme/app/pull/43', head: 'agent/other', base: 'main', headSha: 'b'.repeat(40),
+  }, { type: 'system', id: 'executor' });
 
   // Advance pipeline past earlier events, then record automated review approval.
   await gated.pipeline.runOnce();
@@ -360,12 +370,21 @@ test('review-before-human gate blocks PR approval and pr.merge until reviewer fi
 
   const queuedMerges = (await gated.actions.list({ caseId, status: 'queued' })).filter((a) => a.type === 'pr.merge');
   assert.equal(queuedMerges.length, 1);
+  assert.deepEqual(queuedMerges[0]?.target, { repo: 'acme/app', pr: 42, base: 'main', headSha });
   assert.equal(queuedMerges[0]?.agentId, 'release');
   assert.match(queuedMerges[0]?.reason ?? '', /Looks solid\./);
+
+  await recordAutomatedPullRequestReview(context.pool, {
+    repo: 'acme/app', number: 42, verdict: 'approved', headSha, summary: 'Same commit.',
+    body: 'Still approved', url: null, externalId: 'comment:2', actionId: openAction.id, agentId: 'reviewer',
+  }, { type: 'system', id: 'executor' });
+  await gated.pipeline.runOnce();
+  const afterReplay = await gated.actions.list({ caseId, status: 'queued' });
+  assert.equal(afterReplay.filter(action => action.type === 'pr.merge').length, 1);
 
   // Now the review gate is clear and human can approve pr.merge.
   const [afterReview] = await gated.pullRequests.ofCase(caseId);
   assert.equal(afterReview?.reviewGate?.blocked, false);
-  const approved = await gated.actions.decide(queuedMerges[0]!.id, { approve: true, by: { type: 'human', id: 'approver' } });
+  const approved = await gated.actions.decide(queuedMerges[0]!.id, { revision: queuedMerges[0]!.revision, approve: true, by: { type: 'human', id: 'approver' } });
   assert.equal(approved.status, 'approved');
 });

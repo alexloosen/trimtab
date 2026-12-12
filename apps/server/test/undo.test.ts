@@ -19,7 +19,7 @@ beforeEach(async () => {
 
 async function executed(overrides: Record<string, unknown>): Promise<Action> {
   const action = await api.propose(token, caseId, overrides);
-  if (action.status === 'queued') await api.inject({ method: 'POST', url: `/api/actions/${action.id}/approve`, payload: {} }, 'approver');
+  if (action.status === 'queued') await api.inject({ method: 'POST', url: `/api/actions/${action.id}/approve`, payload: { revision: action.revision } }, 'approver');
   await context.services.execution.drain();
   return context.services.actions.get(action.id);
 }

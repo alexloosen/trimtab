@@ -12,6 +12,7 @@ interface FakePull {
   title: string;
   body: string;
   head: string;
+  headSha?: string;
   base: string;
   draft: boolean;
   state: 'open' | 'closed';
@@ -31,6 +32,7 @@ interface FakeComment {
 }
 
 interface FakeReview {
+  commit_id?: string;
   id: number;
   state: string;
   body: string;
@@ -61,7 +63,7 @@ export class FakeGithub {
   readonly reviews = new Map<string, FakeReview[]>();
   readonly pullFiles = new Map<string, { filename: string; status: string; additions: number; deletions: number; changes: number; patch?: string }[]>();
   readonly pullCommits = new Map<string, { sha: string; commit: { message: string; author: { name: string; date: string } }; author: { login: string } }[]>();
-  readonly checkRuns = new Map<string, { id: number; name: string; status: string; conclusion: string | null; html_url: string | null; output?: { title?: string; summary?: string } }[]>();
+  readonly checkRuns = new Map<string, { head_sha?: string; app?: { id: number }; id: number; name: string; status: string; conclusion: string | null; html_url: string | null; output?: { title?: string; summary?: string } }[]>();
   readonly commitStatuses = new Map<string, { id: number; context: string; state: string; description: string | null; target_url: string | null }[]>();
   rejectSelfReview = false;
   /** Every request as `METHOD path`, to check what Trimtab did. */
@@ -137,9 +139,10 @@ export class FakeGithub {
       return reply.code(404).send({ message: 'Not Found' });
     });
 
-    app.put<{ Params: PullParams; Body: { merge_method: string } }>('/repos/:owner/:name/pulls/:number/merge', async (request, reply) => {
+    app.put<{ Params: PullParams; Body: { merge_method: string; sha: string } }>('/repos/:owner/:name/pulls/:number/merge', async (request, reply) => {
       const pull = this.#pull(`${request.params.owner}/${request.params.name}`, Number(request.params.number));
       if (!pull) return reply.code(404).send({ message: 'Not Found' });
+      if (request.body.sha !== (pull.headSha ?? 'a'.repeat(40))) return reply.code(409).send({ message: 'Head changed' });
       if (pull.state !== 'open' || pull.draft) return reply.code(405).send({ message: 'Pull Request is not mergeable' });
       const repo = `${request.params.owner}/${request.params.name}`;
       const sha = this.gitRoot ? this.#mergeInGit(repo, pull, request.body.merge_method) : 'f'.repeat(40);
@@ -330,10 +333,11 @@ export class FakeGithub {
     const commits = this.gitRoot && !pull.merged ? Number(this.#git(repo, 'rev-list', '--count', `refs/heads/${pull.base}..refs/heads/${pull.head}`)) : 1;
     return {
       ...pull,
+      user: { login: 'trimtab-bot' },
       node_id: `${repo}#${pull.number}`,
       html_url: `https://github.com/${repo}/pull/${pull.number}`,
       commits,
-      head: { ref: pull.head, sha: 'a'.repeat(40) },
+      head: { ref: pull.head, sha: pull.headSha ?? 'a'.repeat(40) },
       base: { ref: pull.base },
     };
   }

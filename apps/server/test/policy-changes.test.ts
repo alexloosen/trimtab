@@ -41,7 +41,7 @@ async function propose(source = reworded(), who: Who = 'admin'): Promise<Action>
 }
 
 const decide = (action: Action, who: Who, approve = true) =>
-  inject('POST', `/api/actions/${action.id}/${approve ? 'approve' : 'reject'}`, who, { comment: null });
+  inject('POST', `/api/actions/${action.id}/${approve ? 'approve' : 'reject'}`, who, { revision: action.revision, comment: null });
 
 test('an admin proposes a policy change; it waits as T3 on a case of its own, proposed by Trimtab for them', async () => {
   const action = await propose();
@@ -153,8 +153,8 @@ test('whoever changed a critical action before the decision cannot approve it ei
   assert.equal(deploy.riskTier, 'T3');
   const amended = await api.inject({ method: 'POST', url: `/api/actions/${deploy.id}/amend`, payload: { payload: { version: '1.4.1' } } }, 'approver');
   assert.equal(amended.statusCode, 200, amended.body);
-  assert.equal((await api.inject({ method: 'POST', url: `/api/actions/${deploy.id}/approve`, payload: {} }, 'approver')).statusCode, 403);
-  assert.equal((await api.inject({ method: 'POST', url: `/api/actions/${deploy.id}/approve`, payload: {} }, 'admin')).statusCode, 200);
+  assert.equal((await api.inject({ method: 'POST', url: `/api/actions/${deploy.id}/approve`, payload: { revision: 2 } }, 'approver')).statusCode, 403);
+  assert.equal((await api.inject({ method: 'POST', url: `/api/actions/${deploy.id}/approve`, payload: { revision: 2 } }, 'admin')).statusCode, 200);
 });
 
 test('undoing a policy change activates the version it replaced again, as T3 with four eyes', async () => {

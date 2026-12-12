@@ -33,8 +33,11 @@ export async function pipelineEventOf(pool: Pool, entry: AuditEntry): Promise<Pi
     attributes,
   });
 
-  if (entry.eventType === 'action.evaluated' && payload.decision === 'queue' && entry.subject.type === 'action') {
+  const newlyQueued = entry.eventType === 'action.evaluated' && payload.decision === 'queue';
+  if ((newlyQueued || entry.eventType === 'action.amended') && entry.subject.type === 'action') {
     const action = await getAction(pool, entry.subject.id);
+    if (!newlyQueued && action.type !== 'plan.propose') return null;
+    if (action.type === 'plan.propose' && (action.status !== 'queued' || action.revision !== (payload.revision ?? 1))) return null;
     return event('action.queued', { type: action.type, agent: action.agentId, tier: action.riskTier ?? text(payload.tier) });
   }
   const actionEvent =
@@ -42,6 +45,9 @@ export async function pipelineEventOf(pool: Pool, entry: AuditEntry): Promise<Pi
   if (actionEvent && entry.subject.type === 'action') {
     const action = await getAction(pool, entry.subject.id);
     if (actionEvent === 'action.executed' && action.type === 'plan.review') {
+      if (typeof action.target.planActionId !== 'string' || typeof action.target.planRevision !== 'number') return null;
+      const plan = await getAction(pool, action.target.planActionId);
+      if (plan.caseId !== caseId || plan.revision !== action.target.planRevision) return null;
       return event('plan.reviewed', { agent: action.agentId, verdict: text(action.payload.verdict) });
     }
     return event(actionEvent, { type: action.type, agent: action.agentId });

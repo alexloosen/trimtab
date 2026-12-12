@@ -15,7 +15,7 @@ test('the default catalog covers the reference pipeline', () => {
 
 test('valid proposals pass', () => {
   catalog.validate({ type: 'mail.send', target: { to: 'customer@example.com' }, payload: { subject: 'Hi', body: 'Hello' } });
-  catalog.validate({ type: 'pr.merge', target: { repo: 'app', pr: 17 }, payload: {} });
+  catalog.validate({ type: 'pr.merge', target: { repo: 'app', pr: 17, base: 'main', headSha: 'a'.repeat(40) }, payload: {} });
   catalog.validate({
     type: 'plan.propose',
     target: { case: 'TT-1' },
@@ -40,7 +40,7 @@ test('valid proposals pass', () => {
   });
   catalog.validate({
     type: 'plan.review',
-    target: { case: 'TT-1', planActionId: '11111111-1111-4111-8111-111111111111' },
+    target: { case: 'TT-1', planRevision: 1, planActionId: '11111111-1111-4111-8111-111111111111' },
     payload: {
       verdict: 'changes_requested',
       summary: 'Missing migration test.',
@@ -67,7 +67,7 @@ test('plan.propose and plan.review reject invalid structured fields', () => {
     () =>
       catalog.validate({
         type: 'plan.review',
-        target: { case: 'TT-1', planActionId: 'not-a-uuid' },
+        target: { case: 'TT-1', planRevision: 1, planActionId: 'not-a-uuid' },
         payload: { verdict: 'approve', summary: 'Looks good.' },
       }),
     /planActionId/,

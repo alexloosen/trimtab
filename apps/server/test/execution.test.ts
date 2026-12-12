@@ -28,7 +28,7 @@ test('an approved T2 action is executed only after approval, and its effect land
   const action = await api.propose(token, opened.id);
   assert.equal(await context.services.execution.drain(), 0, 'queued actions are not executed');
 
-  await api.inject({ method: 'POST', url: `/api/actions/${action.id}/approve`, payload: {} }, 'approver');
+  await api.inject({ method: 'POST', url: `/api/actions/${action.id}/approve`, payload: { revision: action.revision } }, 'approver');
   assert.equal(await context.services.execution.drain(), 1);
 
   const executed = await getAction(action.id);
@@ -79,7 +79,7 @@ test('a connector failure marks the action failed with the reason', async () => 
   const services = createServices(context.pool, fixedPolicy(context.policy), { catalog: new ConnectorCatalog([failing]) });
   const opened = await api.openCase();
   const action = await api.propose(token, opened.id);
-  await api.inject({ method: 'POST', url: `/api/actions/${action.id}/approve`, payload: {} }, 'approver');
+  await api.inject({ method: 'POST', url: `/api/actions/${action.id}/approve`, payload: { revision: action.revision } }, 'approver');
 
   const failed = await services.execution.runOnce();
   assert.equal(failed?.status, 'failed');
@@ -91,7 +91,7 @@ test('a connector failure marks the action failed with the reason', async () => 
 test('an execution interrupted by a crash is retried, without recording the effect twice', async () => {
   const opened = await api.openCase();
   const action = await api.propose(token, opened.id);
-  await api.inject({ method: 'POST', url: `/api/actions/${action.id}/approve`, payload: {} }, 'approver');
+  await api.inject({ method: 'POST', url: `/api/actions/${action.id}/approve`, payload: { revision: action.revision } }, 'approver');
   await context.services.execution.drain();
 
   // Simulate a crash after the effect but before "executed" was recorded.
@@ -111,7 +111,7 @@ test('an execution interrupted by a crash is retried, without recording the effe
 test('an execution in progress is not picked up a second time', async () => {
   const opened = await api.openCase();
   const action = await api.propose(token, opened.id);
-  await api.inject({ method: 'POST', url: `/api/actions/${action.id}/approve`, payload: {} }, 'approver');
+  await api.inject({ method: 'POST', url: `/api/actions/${action.id}/approve`, payload: { revision: action.revision } }, 'approver');
   await context.pool.query(`UPDATE actions SET status = 'executing', execution_started_at = now() WHERE id = $1`, [action.id]);
   assert.equal(await context.services.execution.runOnce(), null);
 });

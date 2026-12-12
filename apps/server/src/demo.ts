@@ -91,7 +91,7 @@ const DEMO_CASES: DemoCase[] = [
       {
         agentId: 'release',
         type: 'pr.merge',
-        target: { repo: 'fitness-app', pr: 17 },
+        target: { repo: 'fitness-app', pr: 17, base: 'main', headSha: 'a'.repeat(40) },
         payload: { method: 'squash' },
         reason: 'Checks are green and the independent review found no blocking issues.',
       },

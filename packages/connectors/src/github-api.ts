@@ -1,6 +1,7 @@
 /** The parts of GitHub's REST API Trimtab uses, typed as far as Trimtab reads them. */
 
 export interface GithubPull {
+  user?: { login: string } | null;
   /** GraphQL id, for what the REST API can't do. */
   node_id: string;
   number: number;
@@ -44,6 +45,8 @@ export interface GithubPullCommit {
 }
 
 export interface GithubCheckRun {
+  head_sha?: string;
+  app?: { id: number } | null;
   id: number;
   name: string;
   status: string;
@@ -79,6 +82,7 @@ export interface GithubReviewComment extends GithubComment {
 }
 
 export interface GithubReview {
+  commit_id?: string | null;
   id: number;
   html_url: string;
   /** APPROVED, CHANGES_REQUESTED, COMMENTED, DISMISSED or PENDING. */
@@ -168,8 +172,8 @@ export class GithubApi {
     }
   }
 
-  mergePull(repo: string, number: number, method: string): Promise<{ sha: string; merged: boolean }> {
-    return this.#request('PUT', `/repos/${repo}/pulls/${number}/merge`, { merge_method: method });
+  mergePull(repo: string, number: number, method: string, sha: string): Promise<{ sha: string; merged: boolean }> {
+    return this.#request('PUT', `/repos/${repo}/pulls/${number}/merge`, { merge_method: method, sha });
   }
 
   listOpenPulls(repo: string): Promise<GithubPull[]> {
@@ -228,7 +232,8 @@ export class GithubApi {
   }
 
   async listCheckRuns(repo: string, ref: string): Promise<GithubCheckRun[]> {
-    const result = await this.#request<{ check_runs?: GithubCheckRun[] }>('GET', `/repos/${repo}/commits/${encodeURIComponent(ref)}/check-runs?per_page=100`);
+    const result = await this.#request<{ total_count?: number; check_runs?: GithubCheckRun[] }>('GET', `/repos/${repo}/commits/${encodeURIComponent(ref)}/check-runs?per_page=100`);
+    if ((result.total_count ?? 0) > (result.check_runs?.length ?? 0)) throw new Error('GitHub returned incomplete check evidence.');
     return result.check_runs ?? [];
   }
 
@@ -236,7 +241,7 @@ export class GithubApi {
     return this.#request('GET', `/repos/${repo}/commits/${encodeURIComponent(ref)}/status`);
   }
 
-  createReview(repo: string, number: number, review: { event: 'COMMENT' | 'APPROVE' | 'REQUEST_CHANGES'; body: string }): Promise<GithubReview> {
+  createReview(repo: string, number: number, review: { commit_id?: string; event: 'COMMENT' | 'APPROVE' | 'REQUEST_CHANGES'; body: string }): Promise<GithubReview> {
     return this.#request('POST', `/repos/${repo}/pulls/${number}/reviews`, review);
   }
 

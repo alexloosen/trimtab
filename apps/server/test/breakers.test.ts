@@ -86,7 +86,7 @@ test('the same action proposed again and again is held, the agent paused and an 
 test('people rejecting what an agent proposes, three of five times, trips the rejections breaker', async () => {
   const reject = async (body: string) => {
     const action = await services.actions.propose({ ...api.actionBody(caseId, { payload: { subject: 'Q', body } }), agentId: 'clarifier' } as never);
-    await services.actions.decide(action.id, { approve: false, by: APPROVER, comment: 'No.' });
+    await services.actions.decide(action.id, { revision: action.revision, approve: false, by: APPROVER, comment: 'No.' });
   };
   await reject('One.');
   await reject('Two.');

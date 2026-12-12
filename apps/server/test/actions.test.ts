@@ -136,7 +136,7 @@ test('approvers can post human steering notes on a case and plan.propose queues 
   assert.equal(beforeData.queuedActionsCount, 1);
   assert.equal(beforeData.metrics.decidedLast30Days, 0);
 
-  await api.inject({ method: 'POST', url: `/api/actions/${plan.id}/approve`, payload: { comment: 'Looks good' } }, 'approver');
+  await api.inject({ method: 'POST', url: `/api/actions/${plan.id}/approve`, payload: { revision: plan.revision, comment: 'Looks good' } }, 'approver');
   const afterCockpit = await api.inject({ method: 'GET', url: '/api/cockpit' }, 'auditor');
   assert.equal(afterCockpit.statusCode, 200, afterCockpit.body);
   const afterData = afterCockpit.json<{ queuedActionsCount: number; metrics: { decidedLast30Days: number; firstPassApprovalRate: number | null } }>();
@@ -248,7 +248,7 @@ test('an approver approves a queued action; it is recorded and cannot be decided
   const opened = await api.openCase();
   const action = await api.propose(token, opened.id);
 
-  const res = await api.inject({ method: 'POST', url: `/api/actions/${action.id}/approve`, payload: { comment: '  Looks good.  ' } }, 'approver');
+  const res = await api.inject({ method: 'POST', url: `/api/actions/${action.id}/approve`, payload: { revision: action.revision, comment: '  Looks good.  ' } }, 'approver');
   assert.equal(res.statusCode, 200, res.body);
   const approved = res.json<Action>();
   assert.equal(approved.status, 'approved');
@@ -259,9 +259,9 @@ test('an approver approves a queued action; it is recorded and cannot be decided
   assert.equal(last?.eventType, 'action.approved');
   assert.deepEqual(last?.actor, APPROVER);
   assert.equal(last?.policyVersion, context.policy.version);
-  assert.deepEqual(last?.payload, { comment: 'Looks good.', tier: 'T2', channel: 'console' });
+  assert.deepEqual(last?.payload, { revision: action.revision, comment: 'Looks good.', tier: 'T2', channel: 'console' });
 
-  const again = await api.inject({ method: 'POST', url: `/api/actions/${action.id}/reject`, payload: {} }, 'approver');
+  const again = await api.inject({ method: 'POST', url: `/api/actions/${action.id}/reject`, payload: { revision: action.revision } }, 'approver');
   assert.equal(again.statusCode, 409);
   assert.equal((await api.verify()).ok, true);
 });
@@ -269,7 +269,7 @@ test('an approver approves a queued action; it is recorded and cannot be decided
 test('an approver rejects a queued action, with or without a comment', async () => {
   const opened = await api.openCase();
   const action = await api.propose(token, opened.id);
-  const res = await api.inject({ method: 'POST', url: `/api/actions/${action.id}/reject` }, 'approver');
+  const res = await api.inject({ method: 'POST', url: `/api/actions/${action.id}/reject`, payload: { revision: action.revision } }, 'approver');
   assert.equal(res.statusCode, 200, res.body);
   assert.equal(res.json<Action>().status, 'rejected');
   assert.equal(res.json<Action>().decision?.comment, null);
@@ -281,8 +281,8 @@ test('admins can decide, auditors and agents cannot, and nothing changes when re
   const action = await api.propose(token, opened.id);
   const before = (await api.auditEntries()).length;
 
-  assert.equal((await api.inject({ method: 'POST', url: `/api/actions/${action.id}/approve`, payload: {} }, 'auditor')).statusCode, 403);
-  assert.equal((await api.inject({ method: 'POST', url: `/api/actions/${action.id}/approve`, payload: {} }, 'anonymous')).statusCode, 401);
+  assert.equal((await api.inject({ method: 'POST', url: `/api/actions/${action.id}/approve`, payload: { revision: action.revision } }, 'auditor')).statusCode, 403);
+  assert.equal((await api.inject({ method: 'POST', url: `/api/actions/${action.id}/approve`, payload: { revision: action.revision } }, 'anonymous')).statusCode, 401);
   const asAgent = await context.app.inject({
     method: 'POST',
     url: `/api/actions/${action.id}/approve`,
@@ -293,13 +293,13 @@ test('admins can decide, auditors and agents cannot, and nothing changes when re
   assert.equal((await api.inject({ method: 'GET', url: `/api/actions/${action.id}` }, 'auditor')).json<Action>().status, 'queued');
   assert.equal((await api.auditEntries()).length, before);
 
-  assert.equal((await api.inject({ method: 'POST', url: `/api/actions/${action.id}/approve`, payload: {} }, 'admin')).statusCode, 200);
+  assert.equal((await api.inject({ method: 'POST', url: `/api/actions/${action.id}/approve`, payload: { revision: action.revision } }, 'admin')).statusCode, 200);
 });
 
 test('actions decided by the policy cannot be decided by a human', async () => {
   const opened = await api.openCase();
   const internal = await api.propose(token, opened.id, { type: 'ticket.create' });
-  const res = await api.inject({ method: 'POST', url: `/api/actions/${internal.id}/reject`, payload: {} }, 'approver');
+  const res = await api.inject({ method: 'POST', url: `/api/actions/${internal.id}/reject`, payload: { revision: internal.revision } }, 'approver');
   assert.equal(res.statusCode, 409);
 });
 
@@ -345,6 +345,6 @@ test('invalid bodies are rejected', async () => {
     assert.equal(res.statusCode, 400, JSON.stringify(payload));
   }
   const action = await api.propose(token, opened.id);
-  const bad = await api.inject({ method: 'POST', url: `/api/actions/${action.id}/approve`, payload: { approved: true } }, 'approver');
+  const bad = await api.inject({ method: 'POST', url: `/api/actions/${action.id}/approve`, payload: { revision: action.revision, approved: true } }, 'approver');
   assert.equal(bad.statusCode, 400);
 });

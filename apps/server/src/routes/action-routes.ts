@@ -47,6 +47,7 @@ const ACTIONS_QUERYSTRING = {
 } as const;
 
 interface DecisionBody {
+  revision?: number;
   comment?: string;
 }
 
@@ -55,7 +56,7 @@ const DECISION_SCHEMA = {
   body: {
     type: 'object',
     additionalProperties: false,
-    properties: { comment: { type: 'string', maxLength: 4000 } },
+    properties: { revision: { type: 'integer', minimum: 1 }, comment: { type: 'string', maxLength: 4000 } },
   },
 } as const;
 
@@ -81,7 +82,7 @@ export const actionRoutes: FastifyPluginAsync = async (api) => {
   const read = { onRequest: requireRole('auditor') };
 
   api.get<{ Querystring: ActionsQuerystring }>('/actions', { ...read, schema: { querystring: ACTIONS_QUERYSTRING } }, async (request) =>
-    servicesOf(request).actions.list(request.query),
+    servicesOf(request).actions.withReviewStatus(await servicesOf(request).actions.list(request.query)),
   );
 
   api.post<{ Body: ProposeActionBody }>(
@@ -106,7 +107,7 @@ export const actionRoutes: FastifyPluginAsync = async (api) => {
   const decisionOptions = {
     onRequest: requireRole('approver'),
     schema: DECISION_SCHEMA,
-    // The comment is optional, so a request without any body is fine.
+    // Map legacy decisions without a revision to the same refresh conflict as stale links.
     preValidation: async (request: { body: unknown }) => {
       request.body ??= {};
     },
@@ -117,7 +118,7 @@ export const actionRoutes: FastifyPluginAsync = async (api) => {
     ['reject', false],
   ] as const) {
     api.post<{ Params: IdParams; Body: DecisionBody }>(`/actions/:id/${verb}`, decisionOptions, async (request) =>
-      servicesOf(request).actions.decide(request.params.id, { approve, by: actorOf(humanOf(request).user), comment: request.body.comment }),
+      servicesOf(request).actions.decide(request.params.id, { approve, revision: request.body.revision, by: actorOf(humanOf(request).user), comment: request.body.comment }),
     );
   }
 

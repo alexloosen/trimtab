@@ -27,6 +27,7 @@ interface TriggerRow {
   reason: string | null;
   run_id: string | null;
   propose_type: string | null;
+  reviewed_pull: PipelineTrigger['reviewedPull'] | null;
   action_id: string | null;
   created_at: Date;
   updated_at: Date;
@@ -46,6 +47,7 @@ function toTrigger(row: TriggerRow): PipelineTrigger {
     status: row.status,
     reason: row.reason,
     runId: row.run_id,
+    ...(row.reviewed_pull ? { reviewedPull: row.reviewed_pull } : {}),
     ...(row.propose_type ? { proposeType: row.propose_type } : {}),
     ...(row.action_id ? { actionId: row.action_id } : {}),
     createdAt: row.created_at.toISOString(),
@@ -64,6 +66,7 @@ export interface FiredRule {
   event: string;
   eventSeq: number;
   proposeType?: string | null;
+  reviewedPull?: PipelineTrigger['reviewedPull'];
 }
 
 const PAUSED = "The case's pipeline is paused";
@@ -82,6 +85,7 @@ async function audit(client: PoolClient, eventType: string, trigger: PipelineTri
       rule: trigger.rule,
       event: trigger.event,
       eventSeq: trigger.eventSeq,
+      ...(trigger.reviewedPull ? { reviewedPull: trigger.reviewedPull } : {}),
       reason: trigger.reason,
     },
   });
@@ -96,10 +100,10 @@ async function insertTrigger(client: PoolClient, fired: FiredRule): Promise<void
   );
   const { paused, waiting } = state.rows[0] ?? { paused: false, waiting: false };
   const switches = await getSwitches(client);
-  const reason = switches.halt ? HALTED : switches.pipeline ? PIPELINE_PAUSED : paused ? PAUSED : waiting ? ALREADY_WAITING : null;
+  const reason = switches.halt ? HALTED : switches.pipeline ? PIPELINE_PAUSED : paused ? PAUSED : waiting && !fired.proposeType ? ALREADY_WAITING : null;
   const inserted = await client.query<TriggerRow>(
-    `INSERT INTO pipeline_triggers (id, case_id, pipeline_version, rule, stage, agent_id, task, event, event_seq, status, reason, propose_type)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+    `INSERT INTO pipeline_triggers (id, case_id, pipeline_version, rule, stage, agent_id, task, event, event_seq, status, reason, propose_type, reviewed_pull)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
      ON CONFLICT (event_seq, rule) DO NOTHING
      RETURNING *`,
     [
@@ -115,6 +119,7 @@ async function insertTrigger(client: PoolClient, fired: FiredRule): Promise<void
       reason ? 'skipped' : 'pending',
       reason,
       fired.proposeType ?? null,
+      fired.reviewedPull ?? null,
     ],
   );
   const row = inserted.rows[0];

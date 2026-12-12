@@ -161,10 +161,12 @@ function ChecksList({ checks }: { checks: PullRequestCheck[] }) {
 
 function ReviewForm({
   pullRequestId,
+  headSha,
   gate,
   onSubmitted,
 }: {
   pullRequestId: string;
+  headSha: string | null;
   gate?: PullRequestReviewGate;
   onSubmitted: () => void;
 }) {
@@ -173,7 +175,7 @@ function ReviewForm({
   const [body, setBody] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const approveBlocked = gate?.blocked === true;
+  const approveBlocked = gate?.blocked === true || !headSha;
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -188,9 +190,10 @@ function ReviewForm({
     setBusy(true);
     setError(null);
     try {
-      await api.submitPullRequestReview(pullRequestId, { verdict, body: body.trim() });
+      const posted = await api.submitPullRequestReview(pullRequestId, { verdict, body: body.trim(), headSha: headSha ?? undefined });
       setBody('');
-      toast.success(verdict === 'changes_requested' ? 'Changes requested on pull request.' : verdict === 'approve' ? 'Pull request approved.' : 'Comment posted.');
+      if (posted.kind === 'comment' && verdict !== 'comment') toast.info('GitHub accepted a comment only. No formal review was recorded.');
+      else toast.success(verdict === 'changes_requested' ? 'Changes requested on pull request.' : verdict === 'approve' ? 'Pull request approved.' : 'Comment posted.');
       onSubmitted();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -208,10 +211,10 @@ function ReviewForm({
             [
               ['comment', 'Comment'],
               ['changes_requested', 'Request changes'],
-              ['approve', 'Approve'],
+              ['approve', 'Approve review'],
             ] as const
           ).map(([id, label]) => {
-            const disabled = busy || (id === 'approve' && approveBlocked);
+            const disabled = busy || (id !== 'comment' && !headSha) || (id === 'approve' && approveBlocked);
             return (
               <button
                 key={id}
@@ -276,15 +279,17 @@ export function PullRequestInspector({
 }) {
   const { version, bump } = useRefresh();
   const { user } = useSession();
-  const inspection = useResource<PullRequestInspection>(`pr-inspect:${pull.id}:${version}`, () => api.inspectPullRequest(pull.id), 30_000);
+  const [showDiff, setShowDiff] = useState(false);
+  const inspection = useResource<PullRequestInspection>(
+    `pr-inspect:${pull.id}:${pull.headSha}:${version}:${showDiff}`, () => api.inspectPullRequest(pull.id, showDiff), 30_000,
+  );
   const [selectedFile, setSelectedFile] = useState<string>('__all__');
-  const [showDiff, setShowDiff] = useState(!compact);
 
   const data = inspection.data;
   const currentPull = data?.pullRequest ?? pull;
   const events = currentPull.events ?? pull.events;
   const files = data?.files ?? [];
-  const checks = data?.checks ?? [];
+  const checks = [...(data?.checks ?? [])].sort((a, b) => Number(checkTone(b) === 'fail') - Number(checkTone(a) === 'fail'));
   const commits = data?.commits ?? [];
   const overall = OVERALL_LABEL[data?.checksOverall ?? 'none'];
   const reviewGate = currentPull.reviewGate;
@@ -335,6 +340,23 @@ export function PullRequestInspector({
         )}
       </header>
 
+      <p className="small">
+        Current commit {currentPull.headSha ? (
+          <a href={githubCommitUrl(pull.repo, currentPull.headSha)} target="_blank" rel="noreferrer"><code>{currentPull.headSha}</code></a>
+        ) : 'unknown'} · Reviewed commit <code>{currentPull.reviewedHeadSha ?? 'none'}</code>
+      </p>
+      {currentPull.reviewedHeadSha && currentPull.reviewedHeadSha !== currentPull.headSha && (
+        <p className="callout warn">The commit changed. Request a fresh review.</p>
+      )}
+      {currentPull.reviewSummary && <p>Reviewer findings · {currentPull.reviewSummary}</p>}
+      {data?.protection && (
+        <p className={data.protection.blocker ? 'callout warn' : 'hint'}>
+          {data.protection.blocker ?? 'Required GitHub checks and independent review passed for this commit.'}
+        </p>
+      )}
+      {data?.live && <p className="small">{data.planScope
+        ? `Approved plan revision ${data.planScope.revision} · ${data.planScope.outside.length} ${data.planScope.outside.length === 1 ? 'path' : 'paths'} outside scope ${data.planScope.outside.join(', ')}`
+        : 'No approved plan with file scope is available for comparison.'}</p>}
       {reviewGate?.blocked && (
         <div className="callout info small" style={{ marginTop: 8 }}>
           <strong>{reviewGate.reviewerActive ? 'Automated review in progress' : 'Waiting for automated review'}:</strong>{' '}
@@ -399,14 +421,12 @@ export function PullRequestInspector({
                 );
               })}
             </div>
-            {compact && (
-              <button type="button" className="button small" onClick={() => setShowDiff((open) => !open)}>
-                {showDiff ? 'Hide diff' : 'Inspect diff'}
-              </button>
-            )}
+            <button type="button" className="button small" onClick={() => setShowDiff((open) => !open)}>
+              {showDiff ? 'Hide diff' : 'Inspect diff'}
+            </button>
           </div>
 
-          {showDiff && (
+          {showDiff && !inspection.loading && (
             <div className="stack" style={{ marginTop: 10 }}>
               {visibleFiles.map((file) => (
                 <FileDiffCard key={file.filename} file={file} />
@@ -466,7 +486,7 @@ export function PullRequestInspector({
 
       {!compact && events.length === 0 && !data?.live && <p className="muted small">No comments or reviews yet.</p>}
 
-      {!compact && mayReview && <ReviewForm pullRequestId={pull.id} gate={reviewGate} onSubmitted={bump} />}
+      {mayReview && <ReviewForm key={currentPull.headSha} headSha={currentPull.headSha} pullRequestId={pull.id} gate={reviewGate} onSubmitted={bump} />}
     </article>
   );
 }

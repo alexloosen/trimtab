@@ -2,7 +2,7 @@ import type { Action, CommitRef, JsonObject } from '@trimtab/core';
 import { actionType } from './action-types.ts';
 import type { ActionTypeSpec, Connector, ConnectorDescription, ConnectorResult, ExecutionContext, UndoMethod } from './connector.ts';
 import { GitWorkspace, type CommitInfo } from './git-workspace.ts';
-import { GithubApi } from './github-api.ts';
+import { GithubApi, GithubApiError } from './github-api.ts';
 
 export interface GithubConnectorSettings {
   /** Used for the API and for pushing; agents never see it. */
@@ -136,7 +136,7 @@ export class GithubConnector implements Connector {
       case 'pr.review':
         return this.#review(action, repo, Number(action.target.pr), context);
       case 'pr.merge':
-        return this.#merge(repo, Number(action.target.pr), typeof action.payload.method === 'string' ? action.payload.method : 'merge');
+        return this.#merge(action, repo, Number(action.target.pr), typeof action.payload.method === 'string' ? action.payload.method : 'merge');
       case 'issue.comment':
         return this.#comment(action, repo, Number(action.target.issue));
       case 'issue.close':
@@ -230,8 +230,10 @@ export class GithubConnector implements Connector {
     const findings = Array.isArray(action.payload.findings)
       ? action.payload.findings.filter((item): item is string => typeof item === 'string' && item.trim() !== '').map((item) => item.trim())
       : [];
-    const pull = await this.#api.getPull(repo, number);
-    const headSha = typeof action.payload.commit === 'string' && action.payload.commit ? action.payload.commit : (pull.head.sha ?? null);
+    const headSha = action.payload.commit;
+    if (typeof headSha !== 'string' || !/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(headSha)) {
+      throw new Error('Review the exact commit before submitting a verdict');
+    }
 
     const heading = rawVerdict === 'approve' ? '**Automated review — Approved**' : '**Automated review — Changes requested**';
     const parts = [heading, summaryText];
@@ -284,13 +286,23 @@ export class GithubConnector implements Connector {
     return { summary: `Closed ${repo}#${number}`, url: closed.html_url, ...(commentId !== undefined ? { commentId } : {}) };
   }
 
-  async #merge(repo: string, pr: number, method: string): Promise<ConnectorResult> {
+  async #merge(action: Action, repo: string, pr: number, method: string): Promise<ConnectorResult> {
     const pull = await this.#api.getPull(repo, pr);
+    const expected = action.target.headSha;
+    if (typeof expected !== 'string' || expected !== pull.head.sha || action.target.base !== pull.base.ref) {
+      throw new Error('Merge target changed. Request a fresh review of the current base and commit.');
+    }
     if (pull.merged) return { summary: `${repo}#${pr} was merged already`, url: pull.html_url };
     if (pull.state === 'closed') throw new Error(`${repo}#${pr} is closed without being merged`);
     // pr.open opens drafts, and GitHub refuses to merge one. Approving the merge makes it ready.
     if (pull.draft) await this.#api.markReadyForReview(pull);
-    const merged = await this.#api.mergePull(repo, pr, method);
+    const merged = await this.#api.mergePull(repo, pr, method, expected).catch((error: unknown) => {
+      if (error instanceof GithubApiError && error.status === 409) {
+        throw new Error('GitHub rejected the expected commit. Request a fresh review.', { cause: error });
+      }
+      throw error;
+    });
+    if (!merged.merged) throw new Error('GitHub did not merge the pull request. Inspect branch protection and request a fresh review.');
     const base = pull.base.ref;
     // What undoing needs (ADR 0027): the commit on base, the method, and for a rebase how many commits it put there.
     const recorded = { summary: `Merged ${repo}#${pr} (${method})`, url: pull.html_url, repo, sha: merged.sha, base, method, pullCommits: pull.commits ?? 1 };

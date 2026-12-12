@@ -23,6 +23,7 @@ function reviewEvent(review: GithubReview): ObservedPullRequestEvent | null {
     externalId: `review:${review.id}`,
     kind: 'review',
     verdict: review.state.toLowerCase(),
+    headSha: review.commit_id ?? null,
     author: review.user?.login ?? 'unknown',
     body: review.body ? `${verdict}: ${review.body}` : verdict,
     url: review.html_url,

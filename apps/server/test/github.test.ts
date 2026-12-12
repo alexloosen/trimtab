@@ -101,7 +101,7 @@ const pause = () => new Promise((resolve) => setTimeout(resolve, 5));
 /** Proposes an action (the test policy approves T1 on its own, the rest after an approver) and executes it. */
 async function carryOut(type: string, target: JsonObject, payload: JsonObject): Promise<Action> {
   const proposed = await services.actions.propose({ caseId, agentId: 'implementer', type, target, payload, reason: 'Test.' });
-  if (proposed.status === 'queued') await services.actions.decide(proposed.id, { approve: true, by: { type: 'human', id: 'approver' } });
+  if (proposed.status === 'queued') await services.actions.decide(proposed.id, { revision: proposed.revision, approve: true, by: { type: 'human', id: 'approver' } });
   await services.execution.drain();
   return services.actions.get(proposed.id);
 }
@@ -183,10 +183,10 @@ test('pr.comment marks its comment, so a retried execution doesn\'t comment twic
 test('pr.merge makes a draft ready and merges it; an already merged pull request counts as done', async () => {
   await carryOut('pr.open', { repo: REPO, base: 'main', head: 'agent/fix' }, { title: 'Fix' });
   assert.equal(github.pulls.get(REPO)?.[0]?.draft, true);
-  const merged = await carryOut('pr.merge', { repo: REPO, pr: 1 }, { method: 'squash' });
+  const merged = await carryOut('pr.merge', { repo: REPO, pr: 1, base: 'main', headSha: 'a'.repeat(40) }, { method: 'squash' });
   assert.equal(merged.status, 'executed', JSON.stringify(merged.execution));
   assert.equal(merged.execution?.result?.summary, 'Merged acme/app#1 (squash)');
-  const again = await carryOut('pr.merge', { repo: REPO, pr: 1 }, {});
+  const again = await carryOut('pr.merge', { repo: REPO, pr: 1, base: 'main', headSha: 'a'.repeat(40) }, {});
   assert.equal(again.execution?.result?.summary, 'acme/app#1 was merged already');
 });
 
@@ -340,7 +340,7 @@ test('undoing a merge pushes a revert onto base; a retry finds it, and a revert 
   const undo = async (action: { id: string }) => {
     const proposed = await services.undo.undo(action.id, 'It broke the export.', approver);
     // The shipped policy rates a revert on base like the merge: T2, a person approves it.
-    if (proposed.status === 'queued') await services.actions.decide(proposed.id, { approve: true, by: { type: 'human', id: 'second-approver' } });
+    if (proposed.status === 'queued') await services.actions.decide(proposed.id, { revision: proposed.revision, approve: true, by: { type: 'human', id: 'second-approver' } });
     await services.execution.drain();
     return services.actions.get(proposed.id);
   };
@@ -348,7 +348,7 @@ test('undoing a merge pushes a revert onto base; a retry finds it, and a revert 
   const fix = commit('feature.txt', 'fixed');
   await carryOut('git.push', { repo: REPO, branch: 'agent/fix' }, { commit: fix });
   await carryOut('pr.open', { repo: REPO, base: 'main', head: 'agent/fix' }, { title: 'Fix' });
-  const merged = await carryOut('pr.merge', { repo: REPO, pr: 1 }, { method: 'merge' });
+  const merged = await carryOut('pr.merge', { repo: REPO, pr: 1, base: 'main', headSha: 'a'.repeat(40) }, { method: 'merge' });
   assert.equal(merged.status, 'executed', JSON.stringify(merged.execution));
   const mergeCommit = remoteHead('main');
   assert.deepEqual(
@@ -379,7 +379,7 @@ test('undoing a merge pushes a revert onto base; a retry finds it, and a revert 
   const next = commit('feature.txt', 'next', 'agent/next');
   await carryOut('git.push', { repo: REPO, branch: 'agent/next' }, { commit: next });
   await carryOut('pr.open', { repo: REPO, base: 'main', head: 'agent/next' }, { title: 'Next' });
-  const squashed = await carryOut('pr.merge', { repo: REPO, pr: 2 }, { method: 'squash' });
+  const squashed = await carryOut('pr.merge', { repo: REPO, pr: 2, base: 'main', headSha: 'a'.repeat(40) }, { method: 'squash' });
   assert.equal(squashed.status, 'executed', JSON.stringify(squashed.execution));
   git(workingCopy, 'fetch', '-q', remote, 'main');
   git(workingCopy, 'checkout', '-q', '-B', 'hotfix', 'FETCH_HEAD');
@@ -524,9 +524,15 @@ test('in-console PR inspection returns files, unified diffs, commits, and CI che
   assert.equal(inspected.checks.length, 2);
   assert.equal(inspected.checksOverall, 'passing');
 
+  const summary = await services.pullRequests.inspect(tracked.id, false);
+  assert.equal(summary.files[0]?.patch, null);
+  await assert.rejects(services.pullRequests.submitReview(tracked.id, {
+    headSha: 'b'.repeat(40), verdict: 'approve', body: 'Old view', by: { type: 'human', id: 'approver' },
+  }), /current commit/);
+
   // Human submits a review requesting changes from Trimtab.
   const reviewEvent = await services.pullRequests.submitReview(tracked.id, {
-    verdict: 'changes_requested',
+    headSha, verdict: 'changes_requested',
     body: 'Please add a unit test for dash end.',
     by: { type: 'human', id: 'approver' },
   });
@@ -534,21 +540,21 @@ test('in-console PR inspection returns files, unified diffs, commits, and CI che
   assert.equal(reviewEvent.author, 'approver');
   assert.match(reviewEvent.body, /Changes requested: Please add a unit test/);
 
-  // Single-token fallback: when GitHub refuses self-review with 422, Trimtab posts a comment and still records the verdict.
+  // Single-token fallback: when GitHub refuses self-review with 422, Trimtab posts only a comment.
   github.rejectSelfReview = true;
   const fallback = await services.pullRequests.submitReview(tracked.id, {
-    verdict: 'approve',
+    headSha, verdict: 'approve',
     body: 'Looks great now.',
     by: { type: 'human', id: 'approver' },
   });
-  assert.equal(fallback.kind, 'review');
+  assert.equal(fallback.kind, 'comment');
   assert.equal(github.comments.get(`${REPO}#1`)?.length, 1);
 
   const audit = await api.auditEntries();
   const humanReviews = audit.filter((entry) => entry.eventType === 'pull_request.review' && entry.actor.type === 'human');
-  assert.equal(humanReviews.length, 2);
+  assert.equal(humanReviews.length, 1);
   assert.equal(humanReviews[0]?.payload.verdict, 'changes_requested');
-  assert.equal(humanReviews[1]?.payload.verdict, 'approved');
+  assert.ok(audit.some(entry => entry.eventType === 'pull_request.comment' && entry.actor.type === 'human'));
 
   // Role guard check over HTTP: auditor can inspect, cannot submit review.
   const inspectRes = await api.inject({ method: 'GET', url: `/api/pull-requests/${tracked.id}/inspect` }, 'auditor');
@@ -567,6 +573,7 @@ test('pr.review records structured verdict against headSha, and pushing a new co
   assert.ok(initial);
   assert.equal(initial.reviewStatus, 'pending_review');
 
+  await services.pullRequests.syncHead(initial.id, firstSha);
   // Reviewer submits structured approval via pr.review (T1, auto-approved under default policy).
   const reviewAction = await services.actions.propose({
     caseId,
@@ -599,8 +606,16 @@ test('pr.review records structured verdict against headSha, and pushing a new co
   assert.equal(afterPush?.headSha, secondSha);
   assert.equal(afterPush?.reviewStatus, 'pending_review');
   const updatedAudit = (await api.auditEntries()).filter((e) => e.eventType === 'pull_request.updated');
-  assert.equal(updatedAudit.length, 1);
-  assert.equal(updatedAudit[0]?.payload.headSha, secondSha);
+  assert.deepEqual(updatedAudit.map(entry => entry.payload.headSha), [firstSha, secondSha]);
+
+  const { recordAutomatedPullRequestReview } = await import('@trimtab/db');
+  await recordAutomatedPullRequestReview(context.pool, {
+    repo: REPO, number: 1, verdict: 'approved', headSha: firstSha, agentId: 'reviewer', actionId: reviewAction.id,
+    externalId: 'late-review', body: 'Late review', summary: 'Old head', url: initial.url,
+  }, { type: 'system', id: 'executor' });
+  const [late] = await services.pullRequests.ofCase(caseId);
+  assert.equal(late?.headSha, secondSha);
+  assert.equal(late?.reviewStatus, 'pending_review');
 
   // Undoing pr.review deletes the comment on GitHub.
   const undone = await services.undo.undo(reviewAction.id, 'Clean up', { type: 'human', id: 'approver' });
@@ -638,7 +653,7 @@ test('case traceability artifacts record ClickUp links, repo, branch with compar
   });
   assert.equal(rev.status, 'approved');
   await services.execution.drain();
-  await carryOut('pr.merge', { repo: REPO, pr: 1 }, { method: 'squash' });
+  await carryOut('pr.merge', { repo: REPO, pr: 1, base: 'main', headSha: 'a'.repeat(40) }, { method: 'squash' });
 
   const artifactsRes = await api.inject({ method: 'GET', url: `/api/cases/${caseId}/artifacts` }, 'auditor');
   assert.equal(artifactsRes.statusCode, 200, artifactsRes.body);
@@ -664,4 +679,84 @@ test('case traceability artifacts record ClickUp links, repo, branch with compar
   assert.ok(artifacts.some((a) => a.kind === 'commit' && a.label === sha.slice(0, 7)));
   assert.ok(artifacts.some((a) => a.kind === 'review'));
   assert.ok((await api.auditEntries()).some((e) => e.eventType === 'case.updated'));
+});
+
+test('a change before approval or execution blocks the pinned merge and leaves the PR open', async () => {
+  await carryOut('pr.open', { repo: REPO, base: 'main', head: 'agent/revised' }, { title: 'Revised' });
+  const pull = github.pulls.get(REPO)?.[0];
+  assert.ok(pull);
+  const target = { repo: REPO, pr: 1, base: 'main', headSha: 'a'.repeat(40) };
+  const propose = () => services.actions.propose({
+    caseId, agentId: 'implementer', type: 'pr.merge', target, payload: {}, reason: 'Reviewed change',
+  });
+  const approve = (action: Action) => services.actions.decide(action.id, {
+    revision: action.revision, approve: true, by: { type: 'human', id: 'approver' },
+  });
+  const first = await propose();
+  const second = await propose();
+  await approve(first);
+  pull.headSha = 'b'.repeat(40);
+  await assert.rejects(approve(second), /fresh review/);
+  await services.execution.drain();
+  const failed = await services.actions.get(first.id);
+  assert.equal(failed.status, 'failed');
+  assert.match(failed.execution?.error ?? '', /fresh review/);
+  assert.equal(pull.merged, false);
+  assert.equal(pull.draft, true);
+});
+
+test('protected merges require trusted checks and an independent GitHub review at approval and execution', async () => {
+  await carryOut('pr.open', { repo: REPO, base: 'main', head: 'agent/checks' }, { title: 'Checks' });
+  const config = loadConfig({ TRIMTAB_PROTECTED_MERGES: JSON.stringify({
+    [REPO]: { checks: { tests: 42 }, reviewers: ['independent'] },
+  }) });
+  const guarded = createServices(context.pool, fixedPolicy(context.policy), {
+    config: { config, publicUrl: 'http://localhost:4100', anchorMinutes: 0 },
+    catalog: defaultCatalog([services.actions.catalog.connectorFor('pr.merge')]), githubApi: new GithubApi({ token: FAKE_GITHUB_TOKEN, baseUrl: github.url }),
+  });
+  const headSha = 'a'.repeat(40);
+  const propose = () => guarded.actions.propose({
+    caseId, agentId: 'implementer', type: 'pr.merge', target: { repo: REPO, pr: 1, base: 'main', headSha }, payload: {}, reason: 'Release',
+  });
+  const automatic = createServices(context.pool, fixedPolicy({
+    ...context.policy, rules: context.policy.rules.map(rule => rule.match === 'pr.merge' ? { ...rule, decision: 'allow' } : rule),
+  }), {
+    config: { config, publicUrl: 'http://localhost:4100', anchorMinutes: 0 },
+    githubApi: new GithubApi({ token: FAKE_GITHUB_TOKEN, baseUrl: github.url }),
+  });
+  const held = await automatic.actions.propose({
+    caseId, agentId: 'implementer', type: 'pr.merge', target: { repo: REPO, pr: 1, base: 'main', headSha }, payload: {}, reason: 'Auto',
+  });
+  assert.equal(held.status, 'queued');
+  assert.match(held.riskReason ?? '', /trusted check/);
+  const action = await propose();
+  const approve = (item: Action) => guarded.actions.decide(item.id, {
+    revision: item.revision, approve: true, by: { type: 'human', id: 'approver' },
+  });
+  for (const channel of ['console', 'email', 'slack', 'teams'] as const) {
+    await assert.rejects(guarded.actions.decide(action.id, {
+      revision: action.revision, approve: true, by: { type: 'human', id: 'approver' }, channel,
+    }), /trusted check/);
+  }
+  const untracked = await guarded.actions.propose({
+    caseId, agentId: 'implementer', type: 'pr.merge', target: { repo: REPO, pr: 999, base: 'main', headSha },
+    payload: {}, reason: 'Untracked pull request',
+  });
+  await assert.rejects(approve(untracked), /fresh review/);
+  const check = { id: 1, name: 'tests', status: 'completed', conclusion: 'success', html_url: null, head_sha: headSha, app: { id: 42 } };
+  github.checkRuns.set(REPO + '@' + headSha, [check]);
+  await assert.rejects(approve(action), /independent review/);
+  const review = { id: 77, body: 'Reviewed', submitted_at: new Date().toISOString(), user: { login: 'independent' }, state: 'APPROVED', commit_id: headSha };
+  github.reviews.set(REPO + '#1', [review]);
+  await approve(action);
+  check.conclusion = 'failure';
+  await guarded.execution.drain();
+  assert.equal((await guarded.actions.get(action.id)).status, 'failed');
+  assert.equal(github.pulls.get(REPO)?.[0]?.merged, false);
+  check.conclusion = 'success';
+  const next = await propose();
+  await approve(next);
+  await guarded.execution.drain();
+  assert.equal((await guarded.actions.get(next.id)).status, 'executed');
+  assert.equal(github.pulls.get(REPO)?.[0]?.merged, true);
 });

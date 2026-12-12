@@ -180,9 +180,11 @@ test('automated plan-review gate holds notifications and approval until reviewer
   assert.equal(beforeGate.required, true);
   assert.equal(beforeGate.blocked, true);
   assert.equal(beforeGate.verdict, null);
+  const waiting = await gated.actions.withReviewStatus([plan]);
+  assert.equal(waiting[0]?.waitingForReview, true);
 
   await assert.rejects(
-    gated.actions.decide(plan.id, { approve: true, by: { type: 'human', id: 'approver' } }),
+    gated.actions.decide(plan.id, { revision: plan.revision, approve: true, by: { type: 'human', id: 'approver' } }),
     /Waiting for automated plan review/,
   );
 
@@ -193,7 +195,7 @@ test('automated plan-review gate holds notifications and approval until reviewer
       caseId: opened.id,
       agentId: 'reviewer',
       type: 'plan.review',
-      target: { case: `TT-${opened.number}`, planActionId: plan.id },
+      target: { case: `TT-${opened.number}`, planActionId: plan.id, planRevision: plan.revision },
       payload: {
         verdict: 'changes_requested',
         summary: 'Missing authorization check in plan.',
@@ -214,6 +216,8 @@ test('automated plan-review gate holds notifications and approval until reviewer
   assert.equal(sentNotices.length, 1, 'human notification is sent once automated plan review completes');
 
   const afterGate = await gated.planReviewGate(plan.id);
+  const ready = await gated.actions.withReviewStatus([plan]);
+  assert.equal(ready[0]?.waitingForReview, false);
   assert.equal(afterGate.required, true);
   assert.equal(afterGate.blocked, false);
   assert.equal(afterGate.verdict, 'changes_requested');
@@ -238,11 +242,55 @@ test('automated plan-review gate holds notifications and approval until reviewer
   assert.deepEqual(derived?.attributes, { agent: 'reviewer', verdict: 'changes_requested' });
 
   // Human can now decide (even override with a comment, or reject).
-  const decided = await gated.actions.decide(plan.id, {
+  const decided = await gated.actions.decide(plan.id, { revision: plan.revision,
     approve: true,
     by: { type: 'human', id: 'approver' },
     comment: 'Will require auth guard in implementer review.',
   });
   assert.equal(decided.status, 'approved');
   assert.equal((await api.verify()).ok, true);
+});
+
+test('a material amendment invalidates earlier decisions and triggers exactly one fresh plan review', async () => {
+  const { id: caseId } = await api.openCase('Revision check');
+  const planner = await api.registerAgent('planner');
+  const reviewer = await api.registerAgent('reviewer');
+  const plan = await api.propose(planner, caseId, {
+    type: 'plan.propose', target: { case: 'export' }, payload: { summary: 'Export', plan: 'Export all rows' },
+  });
+  const review = await api.propose(reviewer, caseId, {
+    type: 'plan.review', target: { case: 'export', planActionId: plan.id, planRevision: plan.revision },
+    payload: { verdict: 'approve', summary: 'Reviewed first version' },
+  });
+  await context.services.execution.drain();
+  assert.equal((await context.services.planReviewGate(plan.id)).reviewActionId, review.id);
+  const amended = await context.services.actions.amend(plan.id, {
+    payload: { ...plan.payload, plan: 'Export selected rows only' }, by: { type: 'human', id: 'approver' },
+  });
+  assert.equal(amended.revision, 2);
+  assert.equal((await context.services.planReviewGate(plan.id)).reviewActionId, null);
+  const events = await Promise.all((await api.auditEntries()).filter(entry => entry.subject.id === plan.id)
+    .map(entry => pipelineEventOf(context.pool, entry)));
+  assert.equal(events.filter(event => event?.name === 'action.queued').length, 1);
+  assert.equal((await context.services.actions.get(review.id)).payload.summary, 'Reviewed first version');
+  for (const payload of [{}, { revision: plan.revision }]) {
+    const res = await api.inject({ method: 'POST', url: `/api/actions/${plan.id}/approve`, payload }, 'admin');
+    assert.equal(res.statusCode, 409, res.body);
+  }
+  assert.equal((await context.services.actions.get(plan.id)).status, 'queued');
+
+  const longCase = createServices(context.pool, fixedPolicy({ ...context.policy, budgets: [] }));
+  for (let index = 0; index < 500; index++) {
+    await longCase.actions.propose({
+      caseId, agentId: 'planner', type: 'mail.send', target: { to: 'test@example.com' },
+      payload: { subject: 'Test ' + index, body: 'Synthetic message' }, reason: 'Long case fixture',
+    });
+  }
+  const current = await api.propose(reviewer, caseId, {
+    type: 'plan.review', target: { case: 'export', planActionId: plan.id, planRevision: amended.revision },
+    payload: { verdict: 'approve', summary: 'Reviewed selected rows' },
+  });
+  await context.services.execution.drain();
+  assert.equal((await context.services.planReviewGate(plan.id)).reviewActionId, current.id);
+  assert.equal((await context.services.actions.get(review.id)).payload.summary, 'Reviewed first version');
 });

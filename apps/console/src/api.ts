@@ -294,7 +294,8 @@ export const api = {
   updateCaseLink: (id: string, body: { externalRef?: string | null; url?: string | null }) =>
     request<Case>('PATCH', `/cases/${id}`, body),
   caseArtifacts: (id: string) => request<CaseArtifact[]>('GET', `/cases/${id}/artifacts`),
-  caseVerifications: (id: string) => request<VerificationArtifact[]>('GET', `/cases/${id}/verifications`),
+  caseVerifications: (id: string) => request<VerificationArtifact[]>('GET', `/cases/${id}/verifications?summary=true`),
+  verificationDetail: (id: string, artifact: string) => request<VerificationArtifact[]>('GET', `/cases/${id}/verifications?artifact=${artifact}`),
   caseActions: (id: string) => request<Action[]>('GET', `/cases/${id}/actions`),
   caseMessages: (id: string) => request<Message[]>('GET', `/cases/${id}/messages`),
   addCaseNote: (caseId: string, note: { text: string; startRole?: string; repo?: string }) =>
@@ -401,13 +402,13 @@ export const api = {
   resumePipeline: () => request<Switches>('POST', '/switches/pipeline/release'),
   pipeline: () => request<{ enabled: boolean; pipeline: Pipeline | null }>('GET', '/pipeline'),
   casePullRequests: (id: string) => request<PullRequestWithEvents[]>('GET', `/cases/${id}/pull-requests`),
-  inspectPullRequest: (id: string) => request<PullRequestInspection>('GET', `/pull-requests/${id}/inspect`),
-  submitPullRequestReview: (id: string, review: { verdict: PullRequestReviewVerdict; body: string }) =>
+  inspectPullRequest: (id: string, patches = false) => request<PullRequestInspection>('GET', `/pull-requests/${id}/inspect?patches=${patches}`),
+  submitPullRequestReview: (id: string, review: { verdict: PullRequestReviewVerdict; body: string; headSha?: string }) =>
     request<PullRequestEvent>('POST', `/pull-requests/${id}/review`, review),
   actions: (status?: ActionStatus) => request<Action[]>('GET', status ? `/actions?status=${status}` : '/actions'),
   actionReviewGate: (id: string) => request<PlanReviewGate>('GET', `/actions/${id}/review-gate`),
-  approve: (id: string, comment: string) => request<Action>('POST', `/actions/${id}/approve`, comment ? { comment } : {}),
-  reject: (id: string, comment: string) => request<Action>('POST', `/actions/${id}/reject`, comment ? { comment } : {}),
+  approve: (id: string, revision: number, comment: string) => request<Action>('POST', `/actions/${id}/approve`, { revision, comment: comment || undefined }),
+  reject: (id: string, revision: number, comment: string) => request<Action>('POST', `/actions/${id}/reject`, { revision, comment: comment || undefined }),
   amend: (id: string, change: { target?: JsonObject; payload?: JsonObject; comment?: string }) =>
     request<Action>('POST', `/actions/${id}/amend`, change),
   audit: (query: { afterSeq?: number; beforeSeq?: number; order?: 'asc' | 'desc'; limit?: number; caseId?: string; eventType?: string; actorId?: string } = {}) => {

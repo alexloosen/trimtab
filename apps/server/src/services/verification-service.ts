@@ -40,9 +40,9 @@ export class VerificationService {
   }
 
   /** Throws NotFoundError for an unknown case. Newest first. */
-  async ofCase(caseId: string): Promise<VerificationArtifact[]> {
+  async ofCase(caseId: string, options?: { summary?: boolean; artifact?: string }): Promise<VerificationArtifact[]> {
     await getCase(this.#pool, caseId);
-    return listVerificationArtifacts(this.#pool, caseId);
+    return listVerificationArtifacts(this.#pool, caseId, options?.summary, options?.artifact);
   }
 
   /**
@@ -53,8 +53,8 @@ export class VerificationService {
     caseId: string,
     headSha?: string | null,
   ): Promise<{ checksPassed: boolean | undefined; touchedPaths: string[] }> {
-    const all = await listVerificationArtifacts(this.#pool, caseId);
-    const matching = headSha ? all.filter((a) => a.headSha === headSha || a.headSha === null) : all;
+    const all = await listVerificationArtifacts(this.#pool, caseId, true);
+    const matching = headSha ? all.filter((a) => a.headSha === headSha) : all;
     const latestChecks = matching.find((a) => a.kind === 'checks');
     const checksPassed = latestChecks ? latestChecks.status === 'passed' : undefined;
     const latestWithPaths = matching.find((a) => a.touchedPaths.length > 0);

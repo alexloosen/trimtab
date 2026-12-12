@@ -15,10 +15,10 @@ beforeEach(async () => {
   // Let through on its own (T1), waited and approved unchanged, amended and approved, refused by the policy.
   await api.propose(token, caseId, { type: 'ticket.create' });
   const plain = await api.propose(token, caseId);
-  await api.inject({ method: 'POST', url: `/api/actions/${plain.id}/approve`, payload: {} }, 'approver');
+  await api.inject({ method: 'POST', url: `/api/actions/${plain.id}/approve`, payload: { revision: plain.revision } }, 'approver');
   const amended = await api.propose(token, caseId, { payload: { subject: 'A question', body: 'First draft.' } });
   await api.inject({ method: 'POST', url: `/api/actions/${amended.id}/amend`, payload: { payload: { subject: 'A question', body: 'Better.' } } }, 'approver');
-  await api.inject({ method: 'POST', url: `/api/actions/${amended.id}/approve`, payload: {} }, 'approver');
+  await api.inject({ method: 'POST', url: `/api/actions/${amended.id}/approve`, payload: { revision: 2 } }, 'approver');
   await api.proposeRaw(token, api.actionBody(caseId, { type: 'payment.card.charge' }));
 
   const opened = await api.inject({ method: 'POST', url: '/api/incidents', payload: { title: 'A <script> in the title', caseIds: [caseId] } }, 'approver');

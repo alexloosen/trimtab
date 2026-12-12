@@ -14,7 +14,7 @@ import {
 import type { FastifyPluginAsync } from 'fastify';
 import { assertMayOpenCase, assertRunScope } from '../services/index.ts';
 import { actorOfCaller, callerOf, humanOf, requireAgentOrRole, requireRole, servicesOf } from './auth.ts';
-import { ID_PARAMS, type IdParams } from './schemas.ts';
+import { ID_PARAMS, UUID, type IdParams } from './schemas.ts';
 
 interface AddNoteBody {
   text: string;
@@ -51,6 +51,7 @@ const RESTART_CASE_BODY = {
   },
 } as const;
 interface SubmitReviewBody {
+  headSha?: string;
   verdict: PullRequestReviewVerdict;
   body?: string;
 }
@@ -60,6 +61,7 @@ const SUBMIT_REVIEW_BODY = {
   required: ['verdict'],
   additionalProperties: false,
   properties: {
+    headSha: { type: 'string', maxLength: 64 },
     verdict: { enum: ['comment', 'approve', 'changes_requested'] },
     body: { type: 'string', maxLength: 20000 },
   },
@@ -207,8 +209,12 @@ export const caseRoutes: FastifyPluginAsync = async (api) => {
     servicesOf(request).cases.artifacts(request.params.id),
   );
 
-  api.get<{ Params: IdParams }>('/cases/:id/verifications', { ...read, schema: { params: ID_PARAMS } }, async (request) =>
-    servicesOf(request).verifications.ofCase(request.params.id),
+  api.get<{ Params: IdParams; Querystring: { summary?: boolean; artifact?: string } }>('/cases/:id/verifications', {
+    ...read, schema: { params: ID_PARAMS, querystring: {
+      type: 'object', additionalProperties: false, properties: { summary: { type: 'boolean' }, artifact: UUID },
+    } },
+  }, async (request) =>
+    servicesOf(request).verifications.ofCase(request.params.id, request.query),
   );
 
   api.post<{ Params: IdParams; Body: RecordVerificationBody }>(
@@ -274,7 +280,7 @@ export const caseRoutes: FastifyPluginAsync = async (api) => {
   );
 
   api.get<{ Params: IdParams }>('/cases/:id/actions', { ...read, schema: { params: ID_PARAMS } }, async (request) =>
-    servicesOf(request).cases.actionsOf(request.params.id),
+    servicesOf(request).actions.withReviewStatus(await servicesOf(request).cases.actionsOf(request.params.id)),
   );
 
   api.get<{ Params: IdParams }>('/cases/:id/messages', { ...read, schema: { params: ID_PARAMS } }, async (request) =>
@@ -308,8 +314,10 @@ export const caseRoutes: FastifyPluginAsync = async (api) => {
     servicesOf(request).pullRequests.ofCase(request.params.id),
   );
 
-  api.get<{ Params: IdParams }>('/pull-requests/:id/inspect', { ...read, schema: { params: ID_PARAMS } }, async (request) =>
-    servicesOf(request).pullRequests.inspect(request.params.id),
+  api.get<{ Params: IdParams; Querystring: { patches?: boolean } }>('/pull-requests/:id/inspect', {
+    ...read, schema: { params: ID_PARAMS, querystring: { type: 'object', properties: { patches: { type: 'boolean' } } } },
+  }, async (request) =>
+    servicesOf(request).pullRequests.inspect(request.params.id, request.query.patches),
   );
 
   api.post<{ Params: IdParams; Body: SubmitReviewBody }>(
@@ -318,6 +326,7 @@ export const caseRoutes: FastifyPluginAsync = async (api) => {
     async (request, reply) => {
       const { user } = humanOf(request);
       const event = await servicesOf(request).pullRequests.submitReview(request.params.id, {
+        headSha: request.body.headSha,
         verdict: request.body.verdict,
         body: request.body.body ?? '',
         by: { type: 'human', id: user.id },

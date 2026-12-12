@@ -343,6 +343,9 @@ export type PullRequestChecksOverall = 'passing' | 'failing' | 'pending' | 'none
 
 /** Complete in-console view of a tracked pull request: diff, commits, CI checks, and review history. */
 export interface PullRequestInspection {
+  /** Absent when the repository has no installation-level merge requirements. */
+  protection?: { blocker: string | null };
+  planScope?: { revision: number; outside: string[] };
   pullRequest: PullRequestWithEvents;
   live: boolean;
   title: string | null;

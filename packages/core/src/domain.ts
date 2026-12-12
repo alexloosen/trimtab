@@ -389,6 +389,7 @@ export interface PipelineTrigger {
   runId: string | null;
   /** Set for deterministic action-proposing rules (e.g. `pr.merge`), null for LLM run rules. */
   proposeType?: string | null;
+  reviewedPull?: { repo: string; pr: number; base: string; headSha: string };
   /** The action proposed by a deterministic pipeline rule, if any. */
   actionId?: string | null;
   createdAt: string;
@@ -417,6 +418,10 @@ export type ActionStatus = (typeof ACTION_STATUSES)[number];
 
 /** Anything an agent wants to do outside itself. Only the gateway turns an action into an effect. */
 export interface Action {
+  /** Included for queued plans and merges in decision lists. */
+  waitingForReview?: boolean;
+  /** Material version shown to the reviewer. Incremented on each amendment. */
+  revision: number;
   id: string;
   caseId: string;
   agentId: string;

@@ -181,6 +181,7 @@ export class ApprovalMailService {
       const messageId = `approval-${randomUUID()}@${this.#domain}`;
       // The request is stored before the mail goes out, so a reply can never arrive for an unknown code.
       await createApprovalRequest(this.#pool, {
+        revision: action.revision,
         actionId: action.id,
         caseId: action.caseId,
         userId: approver.id,
@@ -228,6 +229,7 @@ export class ApprovalMailService {
     // Only the approver the code was sent to may use it; anyone else learns nothing from the answer.
     if (sender?.id !== approver.id) return refuse('the sender is not the approver this code was sent to', action);
     if (request.usedAt) return refuse('this code was used already', action, approver);
+    if (request.revision !== action.revision) return refuse('the action changed, refresh in the console', action, approver);
     if (new Date(request.expiresAt) < new Date()) return refuse('this code has expired', action, approver);
     if (approver.status !== 'active' || !hasRole(approver.role, 'approver')) return refuse('the approver may not decide', action, approver);
     if (action.status !== 'queued') return refuse(`the action is ${action.status} already`, action, approver);
@@ -237,6 +239,7 @@ export class ApprovalMailService {
     if (!(await useApprovalRequest(this.#pool, request.id))) return refuse('this code was used already', action, approver);
 
     const decided = await this.#actions.decide(action.id, {
+      revision: request.revision,
       approve: decision.approve,
       by: actorOf(approver),
       comment: decision.comment,

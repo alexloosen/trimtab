@@ -143,10 +143,15 @@ export async function recordVerificationArtifact(pool: Pool, input: RecordVerifi
 }
 
 /** Verification artifacts of a case, newest first. */
-export async function listVerificationArtifacts(pool: Pool, caseId: string): Promise<VerificationArtifact[]> {
+export async function listVerificationArtifacts(pool: Pool, caseId: string, summary = false, artifact?: string): Promise<VerificationArtifact[]> {
+  const columns = summary ? `id, case_id, run_id, recorded_by_type, recorded_by_id, kind, status, summary, head_sha,
+    touched_paths, diff_stats, preview_url, created_at,
+    (SELECT jsonb_agg(item - 'output' ORDER BY ord) FROM jsonb_array_elements(checks) WITH ORDINALITY AS c(item, ord)) AS checks,
+    (SELECT jsonb_agg(jsonb_build_object('label', item->>'label') ORDER BY ord)
+      FROM jsonb_array_elements(screenshots) WITH ORDINALITY AS s(item, ord)) AS screenshots` : '*';
   const result = await pool.query<VerificationRow>(
-    'SELECT * FROM verification_artifacts WHERE case_id = $1 ORDER BY created_at DESC, id DESC',
-    [caseId],
+    `SELECT ${columns} FROM verification_artifacts WHERE case_id = $1 AND ($2::uuid IS NULL OR id=$2) ORDER BY created_at DESC, id DESC`,
+    [caseId, artifact ?? null],
   );
   return result.rows.map(toArtifact);
 }

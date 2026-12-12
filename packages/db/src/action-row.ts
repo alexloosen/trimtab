@@ -2,6 +2,7 @@ import type { Action, ActionStatus, ActorType, JsonObject, RiskTier } from '@tri
 
 /** A row of the actions table. Internal to the db package: the stores hand out Action objects. */
 export interface ActionRow {
+  revision: number;
   id: string;
   case_id: string;
   agent_id: string;
@@ -19,6 +20,7 @@ export interface ActionRow {
   decided_at: Date | null;
   decision_comment: string | null;
   execution_started_at: Date | null;
+  execution_mode: 'simulated' | 'pending' | 'internal' | 'real' | null;
   execution_finished_at: Date | null;
   execution_attempts: number;
   execution_result: JsonObject | null;
@@ -39,6 +41,7 @@ export interface ActionRow {
 export function toAction(row: ActionRow): Action {
   return {
     id: row.id,
+    revision: row.revision,
     caseId: row.case_id,
     agentId: row.agent_id,
     type: row.type,

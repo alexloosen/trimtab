@@ -344,7 +344,21 @@ export async function listCases(pool: Pool, limit = 100): Promise<CaseSummary[]>
   }));
 }
 
+/** A deterministic trigger can be retried after a crash between proposal and acknowledgement. */
+export async function existingMerge(pool: Pool, triggerId: string, caseId: string, target: JsonObject): Promise<string | null> {
+  const result = await pool.query<{ id: string }>(
+    `SELECT id FROM actions WHERE proposal_trigger_id = $1 OR
+      (case_id = $2 AND type = 'pr.merge' AND status IN ('queued', 'approved', 'executing', 'executed')
+       AND target->>'repo' = $3 AND target->>'pr' = $4 AND target->>'base' = $5 AND target->>'headSha' = $6)
+     LIMIT 1`,
+    [triggerId, caseId, target.repo, target.pr, target.base, target.headSha],
+  );
+  return result.rows[0]?.id ?? null;
+}
+
 export interface ProposeActionInput {
+  /** Internal deterministic pipeline proposals only. */
+  proposalTriggerId?: string;
   caseId: string;
   agentId: string;
   type: string;
@@ -482,6 +496,14 @@ export async function proposeAction(
     const agent = await client.query<{ status: string }>('SELECT status FROM agents WHERE id = $1 FOR SHARE', [input.agentId]);
     if (!agent.rows[0]) throw new NotFoundError('Agent', input.agentId);
     if (agent.rows[0].status !== 'active') throw new PermissionError(`Agent ${input.agentId} is ${agent.rows[0].status}`);
+    if (input.type === 'plan.review') {
+      const plan = await client.query(
+        `SELECT 1 FROM actions WHERE id = $1 AND case_id = $2 AND type = 'plan.propose'
+          AND status = 'queued' AND revision = $3 FOR SHARE`,
+        [input.target.planActionId, input.caseId, input.target.planRevision],
+      );
+      if (!plan.rowCount) throw new ConflictError('Plan changed or no longer queued. Refresh before reviewing.');
+    }
     if (input.runId) await assertRunMayPropose(client, input.runId, input.agentId, input.caseId);
     // One proposal per agent at a time, so budgets and breakers count every earlier one (ADR 0016).
     await client.query("SELECT pg_advisory_xact_lock(hashtext(current_schema() || ':agent:' || $1))", [input.agentId]);
@@ -533,8 +555,8 @@ export async function proposeAction(
       `INSERT INTO actions
          (id, case_id, agent_id, type, target, payload, reason, compensation,
           risk_tier, risk_reason, status, policy_version, decided_by_type, decided_by_id, decided_at, run_id,
-          requested_by_type, requested_by_id, callback_url, replay_facts)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, CASE WHEN $15 THEN now() END, $16, $17, $18, $19, $20)
+          requested_by_type, requested_by_id, callback_url, replay_facts, proposal_trigger_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, CASE WHEN $15 THEN now() END, $16, $17, $18, $19, $20, $21)
        RETURNING *`,
       [
         randomUUID(),
@@ -557,6 +579,7 @@ export async function proposeAction(
         input.requestedBy?.id ?? null,
         input.callbackUrl ?? null,
         JSON.stringify(replayFacts),
+        input.proposalTriggerId ?? null,
       ],
     );
     const action = toAction(inserted.rows[0]!);
@@ -645,7 +668,7 @@ export async function amendAction(pool: Pool, id: string, input: AmendActionInpu
     const reason = tier === evaluation.tier ? evaluation.reason : before.riskReason;
     const updated = await client.query<ActionRow>(
       `UPDATE actions
-       SET original_target = COALESCE(original_target, target),
+       SET revision = revision + 1, original_target = COALESCE(original_target, target),
            original_payload = COALESCE(original_payload, payload),
            target = $2, payload = $3, risk_tier = $4, risk_reason = $5, policy_version = $6,
            amended_by_type = $7, amended_by_id = $8, amended_at = now(), amendment_comment = $9, updated_at = now()
@@ -672,6 +695,7 @@ export async function amendAction(pool: Pool, id: string, input: AmendActionInpu
       caseId: action.caseId,
       policyVersion: evaluation.policyVersion,
       payload: {
+        revision: action.revision,
         before: { target: before.target, payload: before.payload },
         after: { target: action.target, payload: action.payload },
         tier: action.riskTier,
@@ -683,6 +707,7 @@ export async function amendAction(pool: Pool, id: string, input: AmendActionInpu
 }
 
 export interface DecideActionInput {
+  revision: number | undefined;
   approve: boolean;
   by: Actor;
   comment?: string | null;
@@ -718,6 +743,9 @@ export async function decideAction(pool: Pool, id: string, input: DecideActionIn
     if (!row) throw new NotFoundError('Action', id);
     const to: ActionStatus = input.approve ? 'approved' : 'rejected';
     if (row.status !== 'queued') throw new ConflictError(`Action ${id} is ${row.status}, not queued`);
+    if (input.revision !== row.revision) {
+      throw new ConflictError('Decision revision missing or stale. Refresh and review the current action.');
+    }
     assertTransition(row.status, to);
     if (input.approve && row.risk_tier === 'T3') await assertFourEyes(client, id, input.by);
 
@@ -737,6 +765,7 @@ export async function decideAction(pool: Pool, id: string, input: DecideActionIn
       caseId: action.caseId,
       policyVersion: action.policyVersion,
       payload: {
+        revision: action.revision,
         comment: action.decision?.comment ?? null,
         tier: action.riskTier,
         channel: input.channel ?? 'console',
@@ -813,4 +842,23 @@ export async function countRecentProposals(db: Pool | PoolClient, agentId: strin
 
 export async function listActionsForCase(pool: Pool, caseId: string): Promise<Action[]> {
   return listActions(pool, { caseId, limit: 1000 });
+}
+
+/** Old verdicts remain available in history, including reviews with no recorded revision. */
+export async function latestPlanReview(pool: Pool, plan: Action): Promise<Action | null> {
+  const result = await pool.query<ActionRow>(
+    `SELECT * FROM actions WHERE case_id = $1 AND type = 'plan.review' AND status = 'executed'
+       AND target->>'planActionId' = $2 AND target->>'planRevision' = $3
+     ORDER BY created_at DESC, id LIMIT 1`,
+    [plan.caseId, plan.id, String(plan.revision)],
+  );
+  return result.rows[0] ? toAction(result.rows[0]) : null;
+}
+
+export async function latestApprovedPlan(pool: Pool, caseId: string): Promise<Action | null> {
+  const result = await pool.query<ActionRow>(
+    `SELECT * FROM actions WHERE case_id = $1 AND type = 'plan.propose' AND status = 'executed'
+     ORDER BY decided_at DESC, id LIMIT 1`, [caseId],
+  );
+  return result.rows[0] ? toAction(result.rows[0]) : null;
 }

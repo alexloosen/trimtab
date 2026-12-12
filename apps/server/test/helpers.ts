@@ -27,7 +27,7 @@ export const SAMPLES: Record<string, { target: JsonObject; payload: JsonObject }
   },
   'ticket.create': { target: { board: 'fitness-app' }, payload: { title: 'Export workouts as CSV' } },
   'ticket.comment': { target: { board: 'fitness-app', ticket: 'FIT-1' }, payload: { body: 'Spec attached.' } },
-  'pr.merge': { target: { repo: 'fitness-app', pr: 17 }, payload: { method: 'squash' } },
+  'pr.merge': { target: { repo: 'fitness-app', pr: 17, base: 'main', headSha: 'a'.repeat(40) }, payload: { method: 'squash' } },
   'payment.card.charge': { target: { provider: 'stripe' }, payload: { amountEur: 49 } },
   'crm.contact.update': { target: { contact: 'customer@example.com' }, payload: { plan: 'premium' } },
 };

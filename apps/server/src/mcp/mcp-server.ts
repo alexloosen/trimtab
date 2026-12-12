@@ -204,6 +204,7 @@ const STATUS_TOOLS: Tool[] = [
 function summarize(action: Action): JsonObject {
   return {
     id: action.id,
+    revision: action.revision,
     type: action.type,
     agentId: action.agentId,
     status: action.status,
@@ -234,6 +235,7 @@ function formatActionLine(a: Action): string {
     parts.push(`  Decision comment (${a.decision.by.id}): ${a.decision.comment}`);
   }
   if (a.type === 'plan.propose') {
+    parts.push(`  Plan revision: ${a.revision}`);
     if (typeof a.payload.summary === 'string') parts.push(`  Summary: ${a.payload.summary}`);
     if (typeof a.payload.plan === 'string') parts.push(`  Plan:\n${a.payload.plan}`);
     if (Array.isArray(a.payload.plannedPaths) && a.payload.plannedPaths.length > 0) {

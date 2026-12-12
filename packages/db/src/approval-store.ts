@@ -5,6 +5,7 @@ import { withTransaction, type Pool } from './pool.ts';
 
 /** An open request to one approver to decide one action by replying to a mail. */
 export interface ApprovalRequest {
+  revision: number | null;
   id: string;
   actionId: string;
   userId: string;
@@ -14,6 +15,7 @@ export interface ApprovalRequest {
 }
 
 interface ApprovalRequestRow {
+  revision: number | null;
   id: string;
   action_id: string;
   user_id: string;
@@ -25,6 +27,7 @@ interface ApprovalRequestRow {
 function toRequest(row: ApprovalRequestRow): ApprovalRequest {
   return {
     id: row.id,
+    revision: row.revision,
     actionId: row.action_id,
     userId: row.user_id,
     messageId: row.message_id,
@@ -34,6 +37,7 @@ function toRequest(row: ApprovalRequestRow): ApprovalRequest {
 }
 
 export interface CreateApprovalRequestInput {
+  revision: number;
   actionId: string;
   caseId: string;
   userId: string;
@@ -47,11 +51,18 @@ export interface CreateApprovalRequestInput {
 export async function createApprovalRequest(pool: Pool, input: CreateApprovalRequestInput): Promise<ApprovalRequest> {
   return withTransaction(pool, async (client) => {
     const inserted = await client.query<ApprovalRequestRow>(
-      `INSERT INTO approval_requests (id, action_id, user_id, code_hash, message_id, expires_at)
-       VALUES ($1, $2, $3, $4, $5, $6) RETURNING *`,
-      [randomUUID(), input.actionId, input.userId, input.codeHash, input.messageId, input.expiresAt],
+      `INSERT INTO approval_requests (id, action_id, user_id, code_hash, message_id, expires_at, revision)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
+       ON CONFLICT (action_id, user_id) DO UPDATE SET
+         code_hash = excluded.code_hash, message_id = excluded.message_id, expires_at = excluded.expires_at,
+         created_at = now(), used_at = NULL, revision = excluded.revision
+       WHERE approval_requests.revision IS NULL OR approval_requests.revision <= excluded.revision
+       RETURNING *`,
+      [randomUUID(), input.actionId, input.userId, input.codeHash, input.messageId, input.expiresAt, input.revision],
     );
-    const request = toRequest(inserted.rows[0]!);
+    const row = inserted.rows[0];
+    if (!row) throw new Error('An approval request already exists for a newer revision');
+    const request = toRequest(row);
     await appendAudit(client, {
       actor: input.by,
       eventType: 'approval.requested',

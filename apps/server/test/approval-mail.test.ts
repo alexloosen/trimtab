@@ -58,13 +58,13 @@ test('other action types are described field by field, not as JSON', async () =>
     caseId,
     agentId: 'release',
     type: 'pr.merge',
-    target: { repo: 'acme/app', pr: 7 },
+    target: { repo: 'acme/app', pr: 7, base: 'main', headSha: 'a'.repeat(40) },
     payload: { method: 'squash' },
     reason: 'Reviewed and green.',
   });
   await services.approvals.settled();
   const text = mailer.sent.at(-1)!.text;
-  assert.match(text, /--- What it would do ---\nTarget\npr: 7\nrepo: acme\/app\n\nPayload\nmethod: squash\n---/);
+  assert.match(text, /--- What it would do ---\nTarget\npr: 7\nbase: main\nrepo: acme\/app\nheadSha: a{40}\n\nPayload\nmethod: squash\n---/);
 });
 
 function codeOf(mail: SystemMail | undefined): string {
@@ -127,6 +127,7 @@ test('replying APPROVE with a comment approves, recorded as an email decision', 
   assert.equal(decided.decision?.comment, 'Looks fine to me. -- Sent from my phone');
   const approved = (await auditOf('action.approved')).at(-1);
   assert.deepEqual(approved?.payload, {
+    revision: 1,
     comment: 'Looks fine to me. -- Sent from my phone',
     tier: 'T2',
     channel: 'email',
