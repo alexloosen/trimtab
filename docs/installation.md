@@ -2,6 +2,8 @@
 
 How to run Trimtab for a team, on a server of its own or next to the pipeline it governs. The [README](../README.md) covers development; this guide covers an installation people rely on. Attaching an n8n pipeline is described in [pipeline.md](pipeline.md).
 
+Review [controlled trials and recovery](pilot-runbook.md) before upgrading. Migrations 032–038 are additive. Plan reviews, approval links and unpinned merges created by earlier versions need fresh review. Stop the previous server before starting this version. The installation requires a direct Postgres session for the ownership lock.
+
 ## What runs where
 
 ```
@@ -135,13 +137,17 @@ A restore is checked the same way: restore the dump into an empty database, poin
 
 ## 8. Updates
 
+For the upgrade through migrations 032–038, stop the old service first. Save the matching database backup, settings key and independent anchors. Rehearse on an isolated copy using the [recovery checklist](pilot-runbook.md#recovery-rehearsal). Do not run different server versions against the same installation.
+
+Update custom decision clients to send the displayed action revision. Update reviewer role overrides and external agents to supply `planRevision` with `planActionId`, the reviewed commit on PR reviews and the exact base and head on merges. See [action revisions](decisions/0039-action-revisions.md) and [merge targets](decisions/0040-reviewed-merge-targets.md). Resolve pending work from the console after the upgrade. Reconcile interrupted remote effects against provider records before issuing a replacement.
+
 ```powershell
 git pull
 npm ci
 npm run build
 ```
 
-Then press **Restart now** on the Setup page. The server applies new migrations as it starts; they only add, and never change an audit entry. If `npm ci` can't replace a file the running server holds, stop the service first (`nssm stop trimtab`) and start it afterwards.
+Start the stopped service after the build. For later routine updates with a running supervisor, administrators can use **Restart now** in Settings. This restarts all tenants. Startup applies pending migrations and preserves historical audit entries. Check the authenticated `GET /api/ready` response for each tenant.
 
 The log warns if the console build is missing or older than its sources: run `npm run build` and restart. Read the log's summary lines after the start, and the roadmap for what changed.
 

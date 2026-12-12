@@ -2,6 +2,44 @@
 
 Concepts are in [concepts.md](concepts.md), the target architecture in [architecture.md](architecture.md).
 
+## Next up
+
+The [development plan](development-plan.md) tracks acceptance tests and rollout limits. The console, approval and execution changes are available for synthetic review. Human validation, project-level authorization and operational qualification remain open. The company trial has not started. See the [pilot runbook](pilot-runbook.md) before configuring any test integration.
+
+| Phase | Outcome |
+| --- | --- |
+| [11 · Policy management](development-plan.md#phase-11--policy-management) | Check what an agent can do, change one setting and see the consequences before submitting. |
+| [12 · Everyday work](development-plan.md#phase-12--everyday-work) | Find the next decision, understand a case and act on the right revision. |
+| [13 · Merge integrity](development-plan.md#phase-13--merge-integrity) | Trace each merge to the exact PR, reviewed commit and independent checks. |
+| [14 · Setup and operations](development-plan.md#phase-14--setup-and-operations) | Configure a project, investigate a problem and recover without navigating unrelated settings. |
+| [15 · Company pilot](development-plan.md#phase-15--company-pilot) | Isolate jobs, verify identity and recovery, then measure a draft-PR trial. |
+| [16 · Delivery and scale](development-plan.md#phase-16--delivery-and-scale) | Connect verified releases to cases and test capacity before expanding. |
+
+### Evidence · 2026-12-12
+
+- **11.1** · The [baseline](usability.md) mounted 118 rows for 100 rules. The overview mounts zero. Browser coverage includes deep links, Back, cancel, read-only source, history, restores and stale data.
+- **11.2** · Postgres tests compare branch ratings with the evaluator, including current holds, custom targets and absent evidence. Checks leave usage, actions and audit untouched.
+- **11.3** · Agent access, Policy, incident follow-ups and restoration share the same in-memory draft. Browser checks cover unsaved navigation, invalid YAML and a concurrent activation. Postgres rejects stale bases.
+- **11.4–11.5** · Codec and browser checks cover a scoped mail exception, redundant changes, rule order, a daily spend limit and independent guardrail edits. Advanced YAML retains custom scanner definitions.
+- **11.6** · Migration 032 and [ADR 0038](decisions/0038-policy-review-and-replay.md) document replay coverage. Postgres fixtures exercise changed paths, missing checks, exhausted limits and redaction. Solo and team routes are tested. Participant timing and independent usability observations are pending.
+- **12.1–12.2** · Browser tests exercise Home, role-specific navigation, emergency control cancellation and a paused case with preserved search and filters. Case status tests cover stopped, active, finished, paused and waiting work. Postgres proves concurrent ticket reuse. Human case comprehension is pending.
+- **12.3** · The Postgres regression first returned no revision after an amendment. [Migration 033 and ADR 0039](decisions/0039-action-revisions.md) bind decisions to revisions. Tests cover a superseded verdict and a fresh review after 500 intervening actions.
+- **12.4–12.5** · The browser regression initially switched the selected mail recipient on refresh. Chrome now retains the exact revision and closes superseded decisions. Coverage includes four action types, read-only access, self-approval, a stopped run, rollback preview, event details and restart cancellation.
+- **13.1–13.3** · With two PRs the old pipeline queued #43 for a review of #42. The regression now checks repository, number, base and head. [ADR 0040](decisions/0040-reviewed-merge-targets.md) records the deployment setting and the legacy trigger behavior. A local GitHub fixture exercises all four decision channels, automatic policy approval, untracked PRs, late reviews, changed heads, failed checks after approval and comment fallback. No live merge was performed.
+- **13.4** · Browser fixtures exercise stale commits, failed checks, scope comparison, loading a patch and requesting changes. The independent usability study is still pending.
+
+- **14.1–14.2** · Browser tests exercise local practice without sending a request, setup resumption, role filtering and the full bulk-change scope. Token rotation and managed role changes have service coverage. The complete setup and improvement journey with a new operator is pending.
+- **14.3–14.4** · Missing required connectors hold work. Postgres and browser fixtures cover mode, event suppression, pipeline preview, unmatched conditions, disabled roles, ordered matches and active guideline versions. Editing a plan rule used to turn a string into a boolean and the API rejected the shipped merge proposal. Browser tests check the visual edit. The settings test saves the reference pipeline and reparses the stored YAML to compare every rule.
+- **14.5** · The keyboard regression initially left focus behind the account confirmation. Native dialogs now keep other controls inert and return focus on cancellation. At both widths and in both themes Chrome saved personal contact preferences, cancelled a tenant-specific disable and an all-tenant restart, and surfaced a permission denial without showing credentials.
+- **14.6** · Incident resolution leaves containment in place by default. Synthetic checks cover cancellation, incident follow-ups and breakers. The independent incident walkthrough remains open.
+- **14.7** · Ten concurrent reads share a check. A simulated clock advance exposed a historical edit in disposable Postgres. Chrome follows report evidence into Audit and requests a manual check only on demand. See [ADR 0041](decisions/0041-operational-safety.md).
+- **15.1** · A local, offline, digest-pinned container passed synthetic checkout, tests, draft metadata, timeout, cancellation and cleanup. An independent Git fixture verifies no shared Git directory or origin. End-to-end model access and export from the isolated checkout are pending.
+- **15.2–15.3** · A signed MFA fixture exercises tenant checks, nonce replay, disabled users, session invalidation, rejected chat mapping and mandatory independent policy review. The live provider, ownership verification for linked accounts, same-tenant project isolation and any required quorum remain open. Use separate tenants. [ADR 0042](decisions/0042-pilot-boundaries.md).
+- **15.4–15.6** · Synthetic tests cover audit credential redaction, transactional rotation across two tenants, server exclusion, interrupted delivery, SMTP reconciliation, failed approval mail and readiness. Verify all storage paths, provider-specific idempotency, other notifications and independent restore before operating a trial. The production dependency check identified two affected packages. Updating cross-spawn and minimatch within their existing ranges cleared the local audit. CI now specifies dependency checks, inventory generation and the Chrome regression suite. Hosted CI and a populated previous-release upgrade have not been run here.
+- **15.7** · Both internal dogfooding and the authorized comparison are pending. Keep final merges on GitHub and all production work in the existing delivery system.
+- **16.1–16.2** · A pinned CI credential can advance a single merged PR through ordered release events. Local n8n fixtures exercise staging promotion, approval, digest mismatch, a failed health check, rollback and a linked incident. Recovery is recorded from CI evidence. The real deployment provider and its separate review remain pending.
+- **16.3** · [Synthetic capacity profile](capacity.md) covers ten viewers, a long case and 100 queued actions. The console shares requests and loads history, logs, screenshots and editors on demand. Chrome transferred 130,307 bytes of JavaScript for Inbox versus 204,526 with both editors. Median approval-to-claim delay in five paired local bursts was 10 ms versus 81 ms. These measurements do not justify adding workers.
+
 ## Phase 0 – Foundation ✅ (2026-11-24)
 - Monorepo, Docker Compose (Postgres), CI with lint, typecheck and tests.
 - Domain model in `packages/core`: Action, Case, AuditEntry, risk tiers, action status transitions.

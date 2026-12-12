@@ -69,3 +69,13 @@ The first pipeline Trimtab is built against, and the one that shows all concepts
 | 12 | Report back to the customer, close the case | `intake` | mail (T2), close ticket (T1) |
 
 Every step writes to the audit log. At the end, the case shows on one page who decided what, under which policy.
+
+## What a review covers
+
+A decision belongs to the revision shown to the reviewer. Editing a queued plan creates a new revision. Previous decisions, links and automated reviews cannot authorize it. A merge also names the repository, PR, base and reviewed head commit. Check the current head and independent evidence again when authorizing the merge. A comment records feedback without granting formal approval.
+
+## What counts as delivered
+
+A simulated action records what would have happened in the Outbox. A required unavailable connector leaves the action waiting. A failed or interrupted real action may need reconciliation. Look up its effect ID before proposing a replacement.
+
+For a separate release project, a merge leaves the case awaiting CI evidence. The same artifact must pass testing, deployment and verification before delivery. A deployment rollback restores a previous build. Reverting source code is a separate action. [Release contract](reference.md#release-evidence).

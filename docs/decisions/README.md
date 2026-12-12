@@ -41,6 +41,11 @@ One short record per decision a newcomer would otherwise question. Records are n
 | [0035](0035-in-app-policy-editor-and-solo-admin-activation.md) | In-app policy editor and solo-admin activation | Accepted, extends 0018, 0019 |
 | [0036](0036-containerized-agent-sandbox.md) | Containerized agent sandbox | Accepted, extends 0010, 0028 |
 | [0037](0037-structured-plans-and-plan-review.md) | Structured implementation plans and automated plan-review gate | Accepted, extends 0011, 0012 |
+| [0038](0038-policy-review-and-replay.md) | Policy review and replay | Accepted |
+| [0039](0039-action-revisions.md) | Action revisions | Accepted |
+| [0040](0040-reviewed-merge-targets.md) | Reviewed merge targets and independent evidence | Accepted |
+| [0041](0041-operational-safety.md) | Audit verification, recovery and server ownership | Accepted |
+| [0042](0042-pilot-boundaries.md) | Pilot controls and release evidence | Provisional |
 
 ## Template
 
