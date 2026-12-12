@@ -9,7 +9,7 @@ import { SearchIcon } from '../components/ui/Icons.tsx';
 import { Disclosure, Tabs } from '../components/ui/Primitives.tsx';
 import { ActorName, Time } from '../components/values.tsx';
 import { useRefresh } from '../lib/refresh.ts';
-import { useResource } from '../lib/resource.ts';
+import { useResource, type Resource } from '../lib/resource.ts';
 
 type TierFilter = 'all' | 'T3' | 'T2';
 
@@ -86,16 +86,18 @@ function isEditableTarget(target: EventTarget | null): boolean {
  * Decision Workspace: split-pane triage inbox with filters, case context, and keyboard shortcuts
  * (j/k navigate, a approve, r reject, e edit, o open case).
  */
-export function InboxView() {
+export function InboxView({ queue }: { queue: Resource<Action[]> }) {
   const { version } = useRefresh();
-  const queue = useResource(`queue:${version}`, () => api.actions('queued'), 5000);
   const cases = useResource(`cases:${version}`, api.cases);
   const titles = useMemo(() => new Map((cases.data ?? []).map((c) => [c.id, c.title])), [cases.data]);
 
   const [tierFilter, setTierFilter] = useState<TierFilter>('all');
   const [agentFilter, setAgentFilter] = useState<string>('all');
   const [query, setQuery] = useState('');
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  // Only desktop selects the first item, once. Polling must never substitute a decision.
+  const [selection, select] = useState<Pick<Action, 'id' | 'revision'> | null | undefined>(
+    () => window.matchMedia('(max-width: 1023px)').matches ? null : undefined,
+  );
 
   const items = useMemo(() => queue.data ?? [], [queue.data]);
   const agents = useMemo(() => [...new Set(items.map((a) => a.agentId))].sort(), [items]);
@@ -115,33 +117,29 @@ export function InboxView() {
         action.reason.toLowerCase().includes(trimmed) ||
         caseTitle.toLowerCase().includes(trimmed)
       );
-    });
+    }).sort((a, b) => Number(!!a.waitingForReview) - Number(!!b.waitingForReview));
   }, [items, tierFilter, agentFilter, query, titles]);
 
-  const selectedIndex = useMemo(() => {
-    if (visible.length === 0) return -1;
-    const found = selectedId ? visible.findIndex((a) => a.id === selectedId) : 0;
-    return found >= 0 ? found : 0;
-  }, [visible, selectedId]);
-
-  const selected: Action | null = selectedIndex >= 0 ? (visible[selectedIndex] ?? null) : null;
+  if (selection === undefined && visible[0]) select(visible[0]);
+  const selectedIndex = visible.findIndex(item => item.id === selection?.id && item.revision === selection.revision);
+  const selected = visible[selectedIndex];
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.metaKey || event.ctrlKey || event.altKey) return;
       if (isEditableTarget(event.target)) return;
-      if (visible.length === 0 || !selected) return;
+      if (visible.length === 0 || event.repeat || document.querySelector('[aria-modal="true"]')) return;
 
       const key = event.key.toLowerCase();
       if (key === 'j' || event.key === 'ArrowDown') {
         event.preventDefault();
         const next = visible[Math.min(selectedIndex + 1, visible.length - 1)];
-        if (next) setSelectedId(next.id);
+        if (next) select(next);
       } else if (key === 'k' || event.key === 'ArrowUp') {
         event.preventDefault();
         const prev = visible[Math.max(selectedIndex - 1, 0)];
-        if (prev) setSelectedId(prev.id);
-      } else if (key === 'o') {
+        if (prev) select(prev);
+      } else if (key === 'o' && selected) {
         event.preventDefault();
         window.location.hash = `#/cases/${selected.caseId}`;
       }
@@ -159,6 +157,7 @@ export function InboxView() {
 
       {queue.error && <ErrorNote error={queue.error} />}
 
+      {queue.loading && !queue.data && <p role="status">Loading decisions…</p>}
       {items.length > 0 && (
         <div className="toolbar" style={{ marginBottom: 16 }}>
           <div className="search-box" style={{ flex: '1 1 220px', maxWidth: 340 }}>
@@ -209,49 +208,62 @@ export function InboxView() {
         <Empty title="No matching queued actions.">Try clearing your search or switching filter tabs.</Empty>
       )}
 
-      {selected && (
+      {visible.length > 0 && (
         <>
-          <div className="inbox-workspace">
+          <div className={selected ? 'inbox-workspace has-selection' : 'inbox-workspace'}>
             <nav className="inbox-list" aria-label="Queued actions">
-              {visible.map((action) => {
-                const isSelected = action.id === selected.id;
+              {visible.map((action, index) => {
+                const isSelected = selectedIndex === index;
+                const startGroup = index === 0 || !!visible[index - 1]?.waitingForReview !== !!action.waitingForReview;
                 const caseTitle = titles.get(action.caseId) ?? 'Unknown case';
                 return (
-                  <button
-                    key={action.id}
-                    type="button"
-                    className={isSelected ? `inbox-row active tier-edge-${(action.riskTier ?? 't3').toLowerCase()}` : `inbox-row tier-edge-${(action.riskTier ?? 't3').toLowerCase()}`}
-                    aria-current={isSelected ? 'true' : undefined}
-                    onClick={() => setSelectedId(action.id)}
-                  >
-                    <div className="inbox-row-top">
-                      <TierBadge tier={action.riskTier} />
-                      <code className="inbox-row-type">{action.type}</code>
-                      <span className="spacer" />
-                      <span className="muted small">
-                        <Time iso={action.createdAt} />
-                      </span>
-                    </div>
-                    <div className="inbox-row-title">{caseTitle}</div>
-                    <div className="inbox-row-meta muted small">
-                      <span>by {action.agentId}</span>
-                      <span>·</span>
-                      <span className="inbox-row-reason">{action.reason}</span>
-                    </div>
-                  </button>
+                  <div key={action.id}>
+                    {startGroup && <h2 className="inbox-group">{action.waitingForReview ? 'Waiting for review' : 'Ready for decision'}</h2>}
+                    <button
+                      id={'queue-' + action.id}
+                      type="button"
+                      className={isSelected ? `inbox-row active tier-edge-${(action.riskTier ?? 't3').toLowerCase()}` : `inbox-row tier-edge-${(action.riskTier ?? 't3').toLowerCase()}`}
+                      aria-current={isSelected ? 'true' : undefined}
+                      onClick={() => {
+                        select(action);
+                        requestAnimationFrame(() => document.getElementById('decision-detail')?.focus());
+                      }}
+                    >
+                      <div className="inbox-row-top">
+                        <TierBadge tier={action.riskTier} />
+                        <code className="inbox-row-type">{action.type}</code>
+                        <span className="spacer" />
+                        <span className="muted small">
+                          <Time iso={action.createdAt} />
+                        </span>
+                      </div>
+                      <div className="inbox-row-title">{caseTitle}</div>
+                      <div className="inbox-row-meta muted small">
+                        <span>by {action.agentId}</span>
+                        <span>·</span>
+                        <span className="inbox-row-reason">{action.reason}</span>
+                      </div>
+                    </button>
+                  </div>
                 );
               })}
             </nav>
 
-            <div className="inbox-detail stack">
-              <ActionCard
-                key={selected.id}
-                action={selected}
-                caseTitle={titles.get(selected.caseId) ?? 'Unknown case'}
-                enableShortcuts
-              />
-              <CaseContextPanel caseId={selected.caseId} currentActionId={selected.id} />
-            </div>
+            {selected ? (
+              <div id="decision-detail" tabIndex={-1} className="inbox-detail stack">
+                <button type="button" className="button inbox-back" onClick={() => {
+                  select(null);
+                  requestAnimationFrame(() => document.getElementById('queue-' + selected.id)?.focus());
+                }}>Back to decisions</button>
+                <ActionCard
+                  key={selected.id + '-' + selected.revision}
+                  action={selected}
+                  caseTitle={titles.get(selected.caseId) ?? 'Unknown case'}
+                  enableShortcuts
+                />
+                <CaseContextPanel caseId={selected.caseId} currentActionId={selected.id} />
+              </div>
+            ) : <p role="status">Select an action to review its current revision.</p>}
           </div>
 
           <p className="inbox-shortcuts-bar muted small" aria-label="Keyboard shortcuts">

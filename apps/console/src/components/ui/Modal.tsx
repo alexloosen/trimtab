@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
+import { useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { XIcon } from './Icons.tsx';
 
 export interface ModalProps {
@@ -13,22 +13,29 @@ export interface ModalProps {
 
 /** Accessible centered modal dialog replacing browser-native confirm/prompt popups. */
 export function Modal({ open, title, subtitle, wide, onClose, footer, children }: ModalProps) {
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose();
+  const ref = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const dialog = ref.current;
+    if (!open || !dialog) return;
+    // React can detach the dialog before close() restores the trigger.
+    const trigger = document.activeElement;
+    dialog.showModal();
+    return () => {
+      dialog.close();
+      if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus({ preventScroll: true });
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose]);
+  }, [open]);
 
   if (!open) return null;
   return (
-    <div
+    <dialog
+      ref={ref}
       className="overlay-backdrop"
-      role="dialog"
-      aria-modal="true"
       aria-label={title}
+      onCancel={event => {
+        event.preventDefault();
+        onClose();
+      }}
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) onClose();
       }}
@@ -46,7 +53,7 @@ export function Modal({ open, title, subtitle, wide, onClose, footer, children }
         <div className="modal-body">{children}</div>
         {footer && <footer className="modal-foot">{footer}</footer>}
       </div>
-    </div>
+    </dialog>
   );
 }
 

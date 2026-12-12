@@ -358,6 +358,8 @@ export function externalLinkLabel(url: string | null, externalRef: string | null
 }
 
 export interface CaseSummary extends Case {
+  latestRun: Pick<AgentRun, 'agentId' | 'status'> | null;
+  failedCount: number;
   actionCount: number;
   queuedCount: number;
   lastActivityAt: string;

@@ -374,7 +374,7 @@
   }
 
   .topbar {
-    position: static;
+    top: 55px;
     justify-content: flex-start;
     padding: 10px 16px;
   }

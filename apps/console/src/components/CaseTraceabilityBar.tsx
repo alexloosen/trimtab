@@ -141,6 +141,31 @@ export function CaseTraceabilityBar({
         );
       })}
 
+      {prs.map((pr) => {
+        const state = metaText(pr, 'state') ?? 'open';
+        const content = (
+          <>
+            <span className="trace-chip-kind">PR</span>
+            <span>{pr.label}</span>
+            <span className={`badge status pr-${state}`}>{state}</span>
+            {pr.url && <span aria-hidden="true">↗</span>}
+          </>
+        );
+        return pr.url ? (
+          <a key={pr.id} className="trace-chip" href={pr.url} target="_blank" rel="noreferrer">
+            {content}
+          </a>
+        ) : (
+          <span key={pr.id} className="trace-chip">
+            {content}
+          </span>
+        );
+      })}
+
+      {repos.length + branches.length + commits.length + reviews.length > 0 && (
+        <details>
+          <summary>Branches, commits and reviews</summary>
+          <div className="row">
       {repos.map((repo) =>
         repo.url ? (
           <a key={repo.id} className="trace-chip" href={repo.url} target="_blank" rel="noreferrer">
@@ -173,27 +198,6 @@ export function CaseTraceabilityBar({
                 compare ↗
               </a>
             )}
-          </span>
-        );
-      })}
-
-      {prs.map((pr) => {
-        const state = metaText(pr, 'state') ?? 'open';
-        const content = (
-          <>
-            <span className="trace-chip-kind">PR</span>
-            <span>{pr.label}</span>
-            <span className={`badge status pr-${state}`}>{state}</span>
-            {pr.url && <span aria-hidden="true">↗</span>}
-          </>
-        );
-        return pr.url ? (
-          <a key={pr.id} className="trace-chip" href={pr.url} target="_blank" rel="noreferrer">
-            {content}
-          </a>
-        ) : (
-          <span key={pr.id} className="trace-chip">
-            {content}
           </span>
         );
       })}
@@ -236,6 +240,10 @@ export function CaseTraceabilityBar({
             <span>{metaText(review, 'author') ?? review.label} ↗</span>
           </a>
         ) : null,
+      )}
+
+          </div>
+        </details>
       )}
 
       {mayEdit && (

@@ -46,7 +46,16 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
+      - run: npm audit --omit=dev --audit-level=high
+      - run: npm sbom --sbom-format=cyclonedx > dependencies.cdx.json
       - run: npm run lint
       - run: npm run typecheck
       - run: npm test
-      - run: npm run build
+      # Builds the same console uploaded below and exercises it in headless Chrome.
+      - run: npm run test:browser
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trimtab-${{ github.sha }}
+          path: |
+            dependencies.cdx.json
+            apps/console/dist/

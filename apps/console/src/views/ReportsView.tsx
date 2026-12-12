@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { api } from '../api.ts';
+import { useSession } from '../lib/session.ts';
 import { PageHeader } from '../components/page.tsx';
 
 const isoDate = (date: Date) => date.toISOString().slice(0, 10);
@@ -15,6 +16,7 @@ function thisMonth(): { from: string; to: string } {
  * HTML or PDF. Each report made is recorded in the audit log with its hash.
  */
 export function ReportsView() {
+  const { tenant } = useSession();
   const [period, setPeriod] = useState(thisMonth);
   const [preview, setPreview] = useState<{ url: string; sha256: string } | null>(null);
   const [busy, setBusy] = useState<'html' | 'pdf' | 'show' | null>(null);
@@ -49,7 +51,8 @@ export function ReportsView() {
 
   return (
     <>
-      <PageHeader title="Reports" />
+      <PageHeader title="Reports" subtitle={tenant.name + ' · ' + period.from + ' to ' + period.to + ' UTC'} />
+      <a href="#/audit?event=report.generated">Find report hashes in Audit</a> · <a href="#/audit">Look up an entry by number</a>
       <p className="lead">
         Evidence for a period: the agents and what they may do, the policy's versions with who proposed and approved them, how decisions went, the
         incidents and their postmortems, and whether the audit log is intact. Every figure names the audit entries it counts.

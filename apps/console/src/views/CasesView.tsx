@@ -1,11 +1,10 @@
-import type { CaseSummary } from '@trimtab/core';
+import { caseProgress } from '../lib/case-progress.ts';
 import { caseReference } from '@trimtab/core/domain';
 import { useState, type FormEvent } from 'react';
 import { api, type RunnerInfo } from '../api.ts';
 import { Empty, ErrorNote, PageHeader } from '../components/page.tsx';
 import { Drawer } from '../components/ui/Drawer.tsx';
-import { PlusIcon, SearchIcon, TrashIcon } from '../components/ui/Icons.tsx';
-import { ConfirmDialog } from '../components/ui/Modal.tsx';
+import { PlusIcon, SearchIcon } from '../components/ui/Icons.tsx';
 import { Disclosure, Tabs } from '../components/ui/Primitives.tsx';
 import { useToast } from '../components/ui/Toast.tsx';
 import { Time } from '../components/values.tsx';
@@ -23,7 +22,7 @@ function NewCaseDrawer({
 }: {
   open: boolean;
   runner: RunnerInfo | undefined;
-  onCreated: (caseId: string, startedRole: string | null, runError?: string) => void;
+  onCreated: (caseId: string, startedRole: string | null, runError?: string, reused?: boolean) => void;
   onClose: () => void;
 }) {
   const [title, setTitle] = useState('');
@@ -51,7 +50,7 @@ function NewCaseDrawer({
       const trimmedDescription = description.trim();
       const trimmedRef = externalRef.trim();
       const trimmedUrl = url.trim();
-      const opened = await api.openCase({
+      const { data: opened, status } = await api.openCase({
         title: trimmedTitle,
         source: 'console',
         ...(trimmedDescription ? { description: trimmedDescription } : {}),
@@ -59,7 +58,7 @@ function NewCaseDrawer({
         ...(trimmedUrl ? { url: trimmedUrl } : {}),
       });
       let runError: string | undefined;
-      if (selectedRole) {
+      if (selectedRole && status === 201) {
         try {
           await api.startRun(opened.id, {
             agentId: selectedRole.id,
@@ -76,7 +75,7 @@ function NewCaseDrawer({
       setUrl('');
       setStartRole('');
       setRepo('');
-      onCreated(opened.id, runError ? null : (selectedRole?.id ?? null), runError);
+      onCreated(opened.id, runError || status === 200 ? null : (selectedRole?.id ?? null), runError, status === 200);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -87,7 +86,7 @@ function NewCaseDrawer({
   return (
     <Drawer
       open={open}
-      title="New case"
+      title="Open or link a case"
       subtitle="Start a task directly in Trimtab without waiting for inbound mail or an external webhook."
       onClose={busy ? () => undefined : onClose}
       footer={
@@ -155,7 +154,7 @@ function NewCaseDrawer({
           </div>
         )}
 
-        <Disclosure title="Link to external issue or ticket (optional)">
+        <Disclosure title="Open or link an existing ticket by reference">
           <div className="stack">
             <label className="field">
               <span>External reference</span>
@@ -166,7 +165,7 @@ function NewCaseDrawer({
                 maxLength={300}
                 disabled={busy}
               />
-              <span className="field-help">If a case already has this reference, Trimtab reuses it instead of creating a duplicate.</span>
+              <span className="field-help">An existing reference opens its case without changing the brief or starting another agent.</span>
             </label>
             <label className="field">
               <span>Link URL</span>
@@ -193,39 +192,19 @@ function NewCaseDrawer({
 }
 
 /** All cases, most recently active first, with search and status filters. */
-export function CasesView() {
+export function CasesView({ create = false }: { create?: boolean }) {
   const { version, bump } = useRefresh();
   const { user } = useSession();
   const toast = useToast();
   const casesRes = useResource(`cases:${version}`, api.cases, 10000);
   const runnerRes = useResource('runner', api.runner);
-  const [filter, setFilter] = useState<CaseFilter>('all');
-  const [query, setQuery] = useState('');
-  const [drawerOpen, setDrawerOpen] = useState(false);
-  const [deleteTarget, setDeleteTarget] = useState<CaseSummary | null>(null);
-  const [deleting, setDeleting] = useState(false);
-
+  const [filter, setFilter] = useState<CaseFilter>(() => history.state?.filter ?? 'all');
+  const [query, setQuery] = useState<string>(() => history.state?.query ?? '');
+  const [drawerOpen, setDrawerOpen] = useState(create);
   const cases = casesRes.data ?? [];
   const waitingCount = cases.filter((c) => c.queuedCount > 0).length;
   const pausedCount = cases.filter((c) => c.pipelinePaused).length;
   const mayCreate = can(user, 'approver');
-  const isAdmin = can(user, 'admin');
-
-  async function confirmDeleteCase() {
-    if (!deleteTarget) return;
-    setDeleting(true);
-    try {
-      await api.deleteCase(deleteTarget.id);
-      toast.success(`Case ${caseReference(deleteTarget.number)} deleted.`);
-      setDeleteTarget(null);
-      bump();
-    } catch (e) {
-      toast.error(e instanceof Error ? e.message : String(e));
-    } finally {
-      setDeleting(false);
-    }
-  }
-
   const trimmed = query.trim().toLowerCase();
   const visible = cases.filter((c) => {
     if (filter === 'waiting' && c.queuedCount === 0) return false;
@@ -240,11 +219,13 @@ export function CasesView() {
     );
   });
 
-  function handleCreated(caseId: string, startedRole: string | null, runError?: string) {
+  function handleCreated(caseId: string, startedRole: string | null, runError?: string, reused?: boolean) {
     setDrawerOpen(false);
     bump();
-    if (runError) toast.error(`Case created, but starting the agent failed: ${runError}`);
+    if (reused) toast.info('Opened the existing case for this reference. No new run started.');
+    else if (runError) toast.error(`Case created, but starting the agent failed: ${runError}`);
     else toast.success(startedRole ? `Case created and ${startedRole} run started.` : 'Case created.');
+    if (create) history.replaceState(null, '', '#/cases');
     window.location.hash = `#/cases/${caseId}`;
   }
 
@@ -273,18 +254,25 @@ export function CasesView() {
               type="search"
               className="search-input"
               value={query}
-              onChange={(e) => setQuery(e.target.value)}
+              onChange={event => {
+                const value = event.target.value;
+                setQuery(value);
+                history.replaceState({ filter, query: value }, '');
+              }}
               placeholder="Search by title, TT-number, reference, stage…"
               aria-label="Search cases"
             />
           </div>
           <Tabs
             active={filter}
-            onChange={setFilter}
+            onChange={next => {
+              setFilter(next);
+              history.replaceState({ filter: next, query }, '');
+            }}
             tabs={[
               { id: 'all', label: 'All', count: cases.length },
               { id: 'waiting', label: 'Waiting for approval', count: waitingCount },
-              ...(pausedCount > 0 ? [{ id: 'paused' as const, label: 'Paused', count: pausedCount }] : []),
+              ...(pausedCount > 0 || filter === 'paused' ? [{ id: 'paused' as const, label: 'Paused', count: pausedCount }] : []),
             ]}
           />
         </div>
@@ -306,12 +294,11 @@ export function CasesView() {
             <thead>
               <tr>
                 <th>Case</th>
-                <th>Stage</th>
+                <th>Next step and stage</th>
                 <th>Source</th>
                 <th className="num">Actions</th>
                 <th className="num">Waiting</th>
                 <th>Last activity</th>
-                {isAdmin && <th aria-label="Admin actions" />}
               </tr>
             </thead>
             <tbody>
@@ -330,7 +317,8 @@ export function CasesView() {
                       </p>
                     )}
                   </td>
-                  <td className="nowrap">
+                  <td>
+                    <p>{caseProgress(c)}</p>
                     {c.stage ?? <span className="muted">—</span>}
                     {c.pipelinePaused && <span className="badge status status-queued"> paused</span>}
                   </td>
@@ -340,19 +328,6 @@ export function CasesView() {
                   <td className="muted nowrap">
                     <Time iso={c.lastActivityAt} />
                   </td>
-                  {isAdmin && (
-                    <td className="num nowrap">
-                      <button
-                        type="button"
-                        className="icon-btn"
-                        title={`Delete ${caseReference(c.number)}`}
-                        aria-label={`Delete ${caseReference(c.number)}`}
-                        onClick={() => setDeleteTarget(c)}
-                      >
-                        <TrashIcon size={14} />
-                      </button>
-                    </td>
-                  )}
                 </tr>
               ))}
             </tbody>
@@ -365,26 +340,13 @@ export function CasesView() {
           open={drawerOpen}
           runner={runnerRes.data}
           onCreated={handleCreated}
-          onClose={() => setDrawerOpen(false)}
+          onClose={() => {
+            setDrawerOpen(false);
+            if (create) history.replaceState(null, '', '#/cases');
+          }}
         />
       )}
 
-      {isAdmin && (
-        <ConfirmDialog
-          open={deleteTarget !== null}
-          title={deleteTarget ? `Delete ${caseReference(deleteTarget.number)}?` : 'Delete case?'}
-          message={
-            deleteTarget
-              ? `Removes "${deleteTarget.title}" along with its messages, actions, and runs. The append-only audit log stays intact and records case.deleted.`
-              : ''
-          }
-          confirmLabel="Delete case"
-          danger
-          busy={deleting}
-          onConfirm={() => void confirmDeleteCase()}
-          onCancel={() => setDeleteTarget(null)}
-        />
-      )}
     </>
   );
 }

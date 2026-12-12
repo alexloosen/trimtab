@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import { api } from '../api.ts';
+import { useAuditStatus } from '../lib/audit-status.ts';
 import { useResource } from '../lib/resource.ts';
 import type { Route } from '../lib/router.ts';
 import { can, useSession } from '../lib/session.ts';
@@ -24,24 +25,28 @@ import {
 } from './ui/Icons.tsx';
 import { Hash } from './values.tsx';
 
-function ChainBadge({ version }: { version: number }) {
-  const chain = useResource(`chain:${version}`, api.verify, 10000);
-  if (!chain.data) return <span className="chain-badge">Checking chain…</span>;
-  if (chain.data.ok) {
-    const anchor = chain.data.latestAnchor;
+function ChainBadge() {
+  const { data, error } = useAuditStatus();
+  if (error || data?.state === 'unavailable' || data?.state === 'stale') {
+    return <a className="chain-badge broken" href="#/audit">Verification {error ? 'unavailable' : data?.state}</a>;
+  }
+  const chain = data?.chain;
+  if (!chain) return <span className="chain-badge">Checking chain…</span>;
+  if (chain.ok) {
+    const anchor = chain.latestAnchor;
     const anchored = anchor ? `anchored #${anchor.seq}` : 'unanchored';
     return (
-      <a className="chain-badge ok" href="#/audit" title={`${chain.data.checked} entries verified; latest hash ${chain.data.lastHash}`}>
+      <a className="chain-badge ok" href="#/audit" title={`${chain.checked} entries verified at ${data?.checkedAt}, latest hash ${chain.lastHash}`}>
         <span className="dot" aria-hidden="true" />
         <span>
-          Chain intact · {chain.data.checked} · {anchored} · <Hash value={chain.data.lastHash} length={8} />
+          Chain intact · {chain.checked} · {anchored} · <Hash value={chain.lastHash} length={8} />
         </span>
       </a>
     );
   }
   return (
     <a className="chain-badge broken" href="#/audit">
-      <span className="dot" aria-hidden="true" /> Chain broken at #{chain.data.seq}
+      <span className="dot" aria-hidden="true" /> Chain broken at #{chain.seq}
     </a>
   );
 }
@@ -136,7 +141,7 @@ export interface ShellProps {
 
 /** The frame around every page: grouped sidebar navigation, theme & tenant switcher, topbar switches & audit status. */
 export function Shell({ route, version, queuedCount, incidentCount, children }: ShellProps) {
-  const { user, logout } = useSession();
+  const { user, logout, tenant } = useSession();
   const [menuOpen, setMenuOpen] = useState(false);
   const switches = useResource(`switches:${version}`, api.switches, 5000);
   const closeMenu = () => setMenuOpen(false);
@@ -163,10 +168,19 @@ export function Shell({ route, version, queuedCount, incidentCount, children }: 
         <div className="sidebar-body">
           <nav className="nav" aria-label="Primary">
             <div className="nav-group">
-              <span className="nav-group-label">Operations</span>
-              <NavLink href="#/" label="Cockpit" icon={<MonitorIcon />} active={route.name === 'cockpit'} onNavigate={closeMenu} />
+              <span className="nav-group-label">Work</span>
+              <NavLink href="#/" label="Home" icon={<MonitorIcon />} active={route.name === 'cockpit'} onNavigate={closeMenu} />
               <NavLink href="#/inbox" label="Inbox" icon={<InboxIcon />} active={route.name === 'inbox'} count={queuedCount} onNavigate={closeMenu} />
               <NavLink href="#/cases" label="Cases" icon={<CasesIcon />} active={route.name === 'cases' || route.name === 'case'} onNavigate={closeMenu} />
+            </div>
+            <div className="nav-group">
+              <span className="nav-group-label">Configuration</span>
+              <NavLink href="#/agents" label="Agents" icon={<AgentsIcon />} active={route.name === 'agents' || route.name === 'agent'} onNavigate={closeMenu} />
+              <NavLink href="#/policy" label="Policy" icon={<PolicyIcon />} active={route.name === 'policy'} onNavigate={closeMenu} />
+              <NavLink href="#/settings" label="Settings" icon={<SettingsIcon />} active={route.name === 'settings'} onNavigate={closeMenu} />
+            </div>
+            <div className="nav-group">
+              <span className="nav-group-label">Operations</span>
               <NavLink
                 href="#/incidents"
                 label="Incidents"
@@ -176,21 +190,13 @@ export function Shell({ route, version, queuedCount, incidentCount, children }: 
                 onNavigate={closeMenu}
               />
               <NavLink href="#/outbox" label="Outbox" icon={<OutboxIcon />} active={route.name === 'outbox'} onNavigate={closeMenu} />
-            </div>
-
-            <div className="nav-group">
-              <span className="nav-group-label">Governance</span>
-              <NavLink href="#/policy" label="Policy" icon={<PolicyIcon />} active={route.name === 'policy'} onNavigate={closeMenu} />
               <NavLink href="#/audit" label="Audit log" icon={<AuditIcon />} active={route.name === 'audit'} onNavigate={closeMenu} />
               <NavLink href="#/reports" label="Reports" icon={<ReportsIcon />} active={route.name === 'reports'} onNavigate={closeMenu} />
             </div>
-
-            <div className="nav-group">
-              <span className="nav-group-label">Configuration</span>
-              <NavLink href="#/agents" label="Agents" icon={<AgentsIcon />} active={route.name === 'agents' || route.name === 'agent'} onNavigate={closeMenu} />
-              {can(user, 'admin') && <NavLink href="#/users" label="Users" icon={<UsersIcon />} active={route.name === 'users'} onNavigate={closeMenu} />}
-              <NavLink href="#/settings" label="Settings" icon={<SettingsIcon />} active={route.name === 'settings'} onNavigate={closeMenu} />
-            </div>
+            {can(user, 'admin') && <div className="nav-group">
+              <span className="nav-group-label">Administration</span>
+              <NavLink href="#/users" label="Users" icon={<UsersIcon />} active={route.name === 'users'} onNavigate={closeMenu} />
+            </div>}
           </nav>
 
           <div className="sidebar-foot">
@@ -213,8 +219,12 @@ export function Shell({ route, version, queuedCount, incidentCount, children }: 
 
       <div className="main">
         <div className="topbar">
+          <strong className="small">{tenant.name}</strong>
+          {incidentCount ? <a href="#/incidents" className="small">{incidentCount} open {incidentCount === 1 ? 'incident' : 'incidents'}</a> : null}
+          <span className="spacer" />
+          {switches.error && <span role="alert">Stop controls unavailable</span>}
           <KillSwitchButtons switches={switches} />
-          <ChainBadge version={version} />
+          <ChainBadge />
         </div>
         <KillSwitchBanner switches={switches} />
         <main className="content">{children}</main>

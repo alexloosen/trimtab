@@ -28,6 +28,7 @@
     "typecheck": "tsc -p tsconfig.json && tsc -p apps/console/tsconfig.json",
     "lint": "eslint .",
     "test": "node --env-file-if-exists=.env --test --test-concurrency=1 --test-timeout=60000 \"packages/*/test/**/*.test.ts\" \"apps/server/test/**/*.test.ts\"",
+    "test:browser": "npm run build && node --test apps/console/test/*.browser.ts",
     "check": "npm run lint && npm run typecheck && npm test"
   },
   "devDependencies": {
@@ -37,6 +38,7 @@
     "eslint": "^10.15.0",
     "eslint-plugin-react-hooks": "^7.1.1",
     "globals": "^17.14.0",
+    "playwright-core": "^1.66.0",
     "typescript": "~6.0.0",
     "typescript-eslint": "^8.74.0"
   }

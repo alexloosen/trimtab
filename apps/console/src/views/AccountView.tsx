@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { api } from '../api.ts';
 import { ContactForm } from '../components/ContactForm.tsx';
-import { PageHeader } from '../components/page.tsx';
+import { ErrorNote, PageHeader } from '../components/page.tsx';
 import { useResource } from '../lib/resource.ts';
 import { useSession } from '../lib/session.ts';
 
@@ -9,7 +9,7 @@ const MIN_PASSWORD_LENGTH = 12;
 
 /** The logged-in user's own account: who they are, where they get mail and changing their password. */
 export function AccountView() {
-  const { user } = useSession();
+  const { user, tenant } = useSession();
   const account = useResource('account', api.session);
   const [current, setCurrent] = useState('');
   const [next, setNext] = useState('');
@@ -38,11 +38,13 @@ export function AccountView() {
     <>
       <PageHeader title="Account">
         <span className="muted">
-          {user.displayName} · <code>{user.id}</code> · {user.role}
+          {user.displayName} · <code>{user.id}</code> · {user.role} in {tenant.name}
         </span>
       </PageHeader>
       <section className="section">
-        <h2>Email</h2>
+        <h2>My contact preferences</h2>
+        <p>These preferences affect only your account in {tenant.name}.</p>
+        {account.error && <ErrorNote error={account.error} />}
         {/* The session's copy of the user predates any change made here, so read the current one. */}
         {account.data && <ContactForm user={account.data.user} onSave={api.setOwnContact} />}
       </section>

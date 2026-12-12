@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { readFileSync } from 'node:fs';
+import { parsePipeline } from '@trimtab/pipeline';
 import { DEFAULT_TENANT_ID } from '@trimtab/core';
 import { listSettings } from '@trimtab/db';
 import type { SettingsOverview } from '../src/services/index.ts';
@@ -171,4 +173,21 @@ test('admins restart the server to apply changes, audited with how many were wai
     [entry?.eventType, entry?.actor, entry?.subject, entry?.payload],
     ['server.restart_requested', { type: 'human', id: 'admin' }, { type: 'server', id: 'trimtab' }, { pendingChanges: 1 }],
   );
+});
+
+test('editing the shipped plan rule preserves deterministic proposals and untouched YAML rules', async () => {
+  const source = readFileSync(new URL('../../../pipelines/customer-request.yaml', import.meta.url), 'utf8');
+  const { id, description, rules, maxRunsPerCase, maxUsdPerDay } = parsePipeline(source);
+  const review = rules.find(rule => rule.name === 'review-proposed-plan');
+  const merge = rules.find(rule => rule.propose);
+  assert.ok(review && merge?.propose);
+  review.stage = 'Reviewing the revised plan';
+  merge.propose.method = 'rebase';
+  const save = await api.inject({ method: 'PUT', url: '/api/config/pipeline', payload: {
+    id, description, maxRunsPerCase, maxUsdPerDay, rules,
+  } });
+  assert.equal(save.statusCode, 200, save.body.slice(0, 400));
+  const yaml = (await stored()).documents.pipeline;
+  assert.ok(yaml);
+  assert.deepEqual(parsePipeline(yaml).rules, rules);
 });

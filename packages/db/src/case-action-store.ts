@@ -312,6 +312,8 @@ export async function deleteCase(pool: Pool, id: string, by: Actor): Promise<Del
 
 interface CaseSummaryRow extends CaseRow {
   action_count: string;
+  failed_count: string;
+  latest_run: CaseSummary['latestRun'];
   queued_count: string;
   last_activity_at: Date;
   stage: string | null;
@@ -323,6 +325,9 @@ export async function listCases(pool: Pool, limit = 100): Promise<CaseSummary[]>
   const result = await pool.query<CaseSummaryRow>(
     `SELECT c.*,
             count(a.id) AS action_count,
+            count(a.id) FILTER (WHERE a.status = 'failed') AS failed_count,
+            (SELECT json_build_object('agentId', r.agent_id, 'status', r.status)
+             FROM agent_runs r WHERE r.case_id = c.id ORDER BY r.created_at DESC, r.id LIMIT 1) AS latest_run,
             count(a.id) FILTER (WHERE a.status = 'queued') AS queued_count,
             greatest(c.created_at, max(a.updated_at)) AS last_activity_at,
             (SELECT t.stage FROM pipeline_triggers t
@@ -337,6 +342,8 @@ export async function listCases(pool: Pool, limit = 100): Promise<CaseSummary[]>
   return result.rows.map((row) => ({
     ...toCase(row),
     actionCount: Number(row.action_count),
+    latestRun: row.latest_run,
+    failedCount: Number(row.failed_count),
     queuedCount: Number(row.queued_count),
     lastActivityAt: row.last_activity_at.toISOString(),
     stage: row.stage,

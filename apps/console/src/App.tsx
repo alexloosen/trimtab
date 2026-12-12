@@ -1,11 +1,12 @@
-import type { User } from '@trimtab/core';
+import type { Action, User } from '@trimtab/core';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ApiError, api, setActiveTenant, setUnauthorizedHandler, type TenantRef } from './api.ts';
 import { ErrorNote } from './components/page.tsx';
 import { PageErrorBoundary } from './components/PageErrorBoundary.tsx';
 import { Shell } from './components/Shell.tsx';
+import { AuditContext } from './lib/audit-status.ts';
 import { RefreshContext } from './lib/refresh.ts';
-import { useResource } from './lib/resource.ts';
+import { useResource, type Resource } from './lib/resource.ts';
 import { useRoute, type Route } from './lib/router.ts';
 import { can, SessionContext, type SessionState } from './lib/session.ts';
 import { AccountView } from './views/AccountView.tsx';
@@ -20,19 +21,21 @@ import { IncidentsView } from './views/IncidentsView.tsx';
 import { IncidentView } from './views/IncidentView.tsx';
 import { LoginView } from './views/LoginView.tsx';
 import { OutboxView } from './views/OutboxView.tsx';
-import { PolicyView } from './views/PolicyView.tsx';
+import { lazy, Suspense } from 'react';
 import { ReportsView } from './views/ReportsView.tsx';
-import { SettingsView } from './views/SettingsView.tsx';
 import { UsersView } from './views/UsersView.tsx';
 
-function Page({ route, user }: { route: Route; user: User }) {
+const PolicyView = lazy(async () => ({ default: (await import('./views/PolicyView.tsx')).PolicyView }));
+const SettingsView = lazy(async () => ({ default: (await import('./views/SettingsView.tsx')).SettingsView }));
+
+function Page({ route, user, queue }: { route: Route; user: User; queue: Resource<Action[]> }) {
   switch (route.name) {
     case 'cockpit':
-      return <CockpitView />;
+      return <CockpitView queueRes={queue} />;
     case 'inbox':
-      return <InboxView />;
+      return <InboxView queue={queue} />;
     case 'cases':
-      return <CasesView />;
+      return <CasesView create={route.create} />;
     case 'case':
       return <CaseView id={route.id} />;
     case 'outbox':
@@ -50,7 +53,7 @@ function Page({ route, user }: { route: Route; user: User }) {
     case 'account':
       return <AccountView />;
     case 'audit':
-      return <AuditView />;
+      return <AuditView initialEvent={route.event} />;
     case 'policy':
       return <PolicyView route={route} />;
     case 'reports':
@@ -63,9 +66,15 @@ function Page({ route, user }: { route: Route; user: User }) {
 /** Everything behind the login: the shell with the current page. */
 function LoggedIn({ session }: { session: SessionState }) {
   const route = useRoute();
+  useEffect(() => {
+    const key = 'setup-resume:' + session.tenant.id + ':' + session.user.id;
+    if (route.name === 'settings') sessionStorage.setItem(key, '#/settings/' + route.section);
+    else sessionStorage.removeItem(key);
+  }, [route, session.tenant.id, session.user.id]);
   const [version, setVersion] = useState(0);
   const bump = useCallback(() => setVersion((n) => n + 1), []);
   const refresh = useMemo(() => ({ version, bump }), [version, bump]);
+  const audit = useResource('audit-status:' + session.tenant.id, api.auditStatus, 30000);
   const queue = useResource(`nav-queue:${version}`, () => api.actions('queued'), 5000);
   const incidents = useResource(`nav-incidents:${version}`, () => api.incidents(true), 10000);
   const apiDown = queue.error !== undefined && !(queue.error instanceof ApiError) && queue.data === undefined;
@@ -73,17 +82,21 @@ function LoggedIn({ session }: { session: SessionState }) {
   return (
     <SessionContext.Provider value={session}>
       <RefreshContext.Provider value={refresh}>
-        <Shell route={route} version={version} queuedCount={queue.data?.length} incidentCount={incidents.data?.length}>
-          {apiDown ? (
-            <div className="error-note" role="alert">
-              Unable to reach the Trimtab server. Check that the server is running and try refreshing the page.
-            </div>
-          ) : (
-            <PageErrorBoundary key={JSON.stringify(route)}>
-              <Page route={route} user={session.user} />
-            </PageErrorBoundary>
-          )}
-        </Shell>
+        <AuditContext.Provider value={audit}>
+          <Shell route={route} version={version} queuedCount={queue.data?.length} incidentCount={incidents.data?.length}>
+            {apiDown ? (
+              <div className="error-note" role="alert">
+                Unable to reach the Trimtab server. Check that the server is running and try refreshing the page.
+              </div>
+            ) : (
+              <PageErrorBoundary key={JSON.stringify(route)}>
+                <Suspense fallback={<p role="status">Loading page…</p>}>
+                  <Page route={route} user={session.user} queue={queue} />
+                </Suspense>
+              </PageErrorBoundary>
+            )}
+          </Shell>
+        </AuditContext.Provider>
       </RefreshContext.Provider>
     </SessionContext.Provider>
   );
@@ -141,9 +154,10 @@ export function App() {
   if (!session) {
     return (
       <LoginView
-        onLogin={(user, tenant) => {
+        onLogin={(user, tenant, firstAdmin) => {
           setActiveTenant(tenant.id);
-          window.location.hash = '#/';
+          const resume = sessionStorage.getItem('setup-resume:' + tenant.id + ':' + user.id);
+          window.location.hash = firstAdmin ? '#/settings/overview' : resume?.startsWith('#/settings/') ? resume : '#/';
           setAuth({ state: 'logged-in', user, tenant });
         }}
       />

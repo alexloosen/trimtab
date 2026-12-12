@@ -1,11 +1,13 @@
+import type { Action } from '@trimtab/core';
 import { caseReference } from '@trimtab/core/domain';
 import { api } from '../api.ts';
 import { TierBadge } from '../components/badges.tsx';
 import { Empty, ErrorNote, PageHeader } from '../components/page.tsx';
 import { PlusIcon } from '../components/ui/Icons.tsx';
 import { Time } from '../components/values.tsx';
+import { caseProgress } from '../lib/case-progress.ts';
 import { useRefresh } from '../lib/refresh.ts';
-import { useResource } from '../lib/resource.ts';
+import { useResource, type Resource } from '../lib/resource.ts';
 import { can, useSession } from '../lib/session.ts';
 
 function formatCycleTime(minutes: number | null): string {
@@ -17,16 +19,17 @@ function formatCycleTime(minutes: number | null): string {
 }
 
 /** Operational command center: active runs, queued decisions, spend, incidents, and delivery health. */
-export function CockpitView() {
+export function CockpitView({ queueRes }: { queueRes: Resource<Action[]> }) {
   const { version } = useRefresh();
   const { user } = useSession();
   const overviewRes = useResource(`cockpit:${version}`, api.cockpit, 4000);
-  const queueRes = useResource(`cockpit-queue:${version}`, () => api.actions('queued'), 5000);
   const casesRes = useResource(`cockpit-cases:${version}`, api.cases, 10000);
 
   const overview = overviewRes.data;
   const queued = queueRes.data ?? [];
   const cases = casesRes.data ?? [];
+  const blocked = cases.filter(item => item.status !== 'closed' && !item.queuedCount &&
+    (item.pipelinePaused || item.failedCount || (item.latestRun && ['failed', 'timed_out', 'interrupted'].includes(item.latestRun.status))));
   const caseTitles = new Map(cases.map((c) => [c.id, c.title]));
 
   const spendPct =
@@ -37,8 +40,8 @@ export function CockpitView() {
   return (
     <>
       <PageHeader
-        title="Cockpit"
-        subtitle="Live operational overview — active agent runs, waiting decisions, spend, and delivery health."
+        title="Home"
+        subtitle={queued.length ? 'Review waiting work and resolve blockers.' : 'Start a case or check work in progress.'}
         actions={
           <div className="row" style={{ gap: 8 }}>
             {queued.length > 0 && (
@@ -47,15 +50,22 @@ export function CockpitView() {
               </a>
             )}
             {can(user, 'approver') && (
-              <a href="#/cases" className={queued.length > 0 ? 'button' : 'button primary'}>
+              <a href="#/cases?new" className={queued.length > 0 ? 'button' : 'button primary'}>
                 <PlusIcon size={15} />
-                Cases &amp; new task
+                New case
               </a>
             )}
           </div>
         }
       />
 
+      {queueRes.error && <ErrorNote error={queueRes.error} />}
+      {casesRes.error && <ErrorNote error={casesRes.error} />}
+      {casesRes.data?.length === 0 && (
+        <Empty title="Set up your first case">
+          <a href="#/settings">Check setup and simulated integrations</a> before starting a test case.
+        </Empty>
+      )}
       {overviewRes.error && <ErrorNote error={overviewRes.error} />}
 
       {overview && (overview.openIncidentsCount > 0 || overview.pausedAgents.length > 0) && (
@@ -90,6 +100,78 @@ export function CockpitView() {
 
       {overview && (
         <>
+          <div className="stack">
+            <div className="stack">
+              <section className="card cockpit-panel">
+                <div className="row-between" style={{ marginBottom: 10 }}>
+                  <h2>Waiting for review ({queued.length})</h2>
+                  {queued.length > 0 && (
+                    <a className="small" href="#/inbox">
+                      Open Decision Inbox →
+                    </a>
+                  )}
+                </div>
+                {!queueRes.data ? <p>Loading decisions…</p> : queued.length === 0 ? (
+                  <p className="muted small">All clear — no actions are waiting for approval.</p>
+                ) : (
+                  <ul className="cockpit-list">
+                    {queued.slice(0, 6).map((action) => (
+                      <li key={action.id} className="cockpit-list-item">
+                        <a href={`#/cases/${action.caseId}`} className="cockpit-item-link">
+                          <div className="row" style={{ gap: 8 }}>
+                            <TierBadge tier={action.riskTier} />
+                            <code>{action.type}</code>
+                            <span className="muted small">by {action.agentId}</span>
+                            <span className="spacer" />
+                            <span className="muted small">
+                              <Time iso={action.createdAt} />
+                            </span>
+                          </div>
+                          <div className="small">{caseTitles.get(action.caseId) ?? 'Case'}</div>
+                        </a>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
+
+              {blocked.length > 0 && <section className="card cockpit-panel stack-sm">
+                <h2>Needs attention</h2>
+                {blocked.slice(0, 5).map(item => (
+                  <a key={item.id} href={`#/cases/${item.id}`}>{item.title} · {caseProgress(item)}</a>
+                ))}
+              </section>}
+              <details className="card cockpit-panel">
+                <summary>Active runs ({overview.activeRuns.length})</summary>
+                {overview.activeRuns.length === 0 ? (
+                  <p className="muted small">No agents are running right now.</p>
+                ) : (
+                  <ul className="cockpit-list">
+                    {overview.activeRuns.map((run) => (
+                      <li key={run.id} className="cockpit-list-item">
+                        <a href={`#/cases/${run.caseId}`} className="cockpit-item-link">
+                          <div className="row" style={{ gap: 8 }}>
+                            <span className="run-stream-dot live" aria-hidden="true" />
+                            <strong>{run.agentId}</strong>
+                            <span className="badge status status-queued">{run.status}</span>
+                            <span className="spacer" />
+                            <span className="muted small">
+                              <Time iso={run.startedAt ?? run.createdAt} />
+                            </span>
+                          </div>
+                          <div className="small muted">
+                            <code>{caseReference(run.caseNumber)}</code> · {run.caseTitle}
+                          </div>
+                        </a>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </details>
+            </div>
+
+            <details className="stack">
+              <summary>Recent work, spend and trends</summary>
           <div className="cockpit-stats">
             <a href="#/inbox" className="card cockpit-stat">
               <span className="cockpit-stat-label">Waiting for decision</span>
@@ -134,76 +216,12 @@ export function CockpitView() {
                   ? `${overview.metrics.decidedLast30Days} decisions · ${overview.metrics.mergedPrsLast30Days} merged PRs`
                   : `${overview.metrics.mergedPrsLast30Days} merged PRs in last 30 days`}
                 {overview.metrics.avgCycleTimeMinutes !== null && ` · avg ${formatCycleTime(overview.metrics.avgCycleTimeMinutes)}`}
-                {overview.metrics.avgCostPerMergedPrUsd !== null && ` · $${overview.metrics.avgCostPerMergedPrUsd.toFixed(2)}/PR`}
+                {overview.metrics.avgCostPerMergedPrUsd !== null && ` · ${overview.metrics.avgCostPerMergedPrUsd.toFixed(2)}/PR`}
               </span>
             </div>
           </div>
 
-          <div className="cockpit-grid">
-            <div className="stack">
-              <section className="card cockpit-panel">
-                <div className="row-between" style={{ marginBottom: 10 }}>
-                  <h2>Needs your decision ({queued.length})</h2>
-                  {queued.length > 0 && (
-                    <a className="small" href="#/inbox">
-                      Open Decision Inbox →
-                    </a>
-                  )}
-                </div>
-                {queued.length === 0 ? (
-                  <p className="muted small">All clear — no actions are waiting for approval.</p>
-                ) : (
-                  <ul className="cockpit-list">
-                    {queued.slice(0, 6).map((action) => (
-                      <li key={action.id} className="cockpit-list-item">
-                        <a href={`#/cases/${action.caseId}`} className="cockpit-item-link">
-                          <div className="row" style={{ gap: 8 }}>
-                            <TierBadge tier={action.riskTier} />
-                            <code>{action.type}</code>
-                            <span className="muted small">by {action.agentId}</span>
-                            <span className="spacer" />
-                            <span className="muted small">
-                              <Time iso={action.createdAt} />
-                            </span>
-                          </div>
-                          <div className="small">{caseTitles.get(action.caseId) ?? 'Case'}</div>
-                        </a>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </section>
 
-              <section className="card cockpit-panel">
-                <h2 style={{ marginBottom: 10 }}>Active runs ({overview.activeRuns.length})</h2>
-                {overview.activeRuns.length === 0 ? (
-                  <p className="muted small">No agents are running right now.</p>
-                ) : (
-                  <ul className="cockpit-list">
-                    {overview.activeRuns.map((run) => (
-                      <li key={run.id} className="cockpit-list-item">
-                        <a href={`#/cases/${run.caseId}`} className="cockpit-item-link">
-                          <div className="row" style={{ gap: 8 }}>
-                            <span className="run-stream-dot live" aria-hidden="true" />
-                            <strong>{run.agentId}</strong>
-                            <span className="badge status status-queued">{run.status}</span>
-                            <span className="spacer" />
-                            <span className="muted small">
-                              <Time iso={run.startedAt ?? run.createdAt} />
-                            </span>
-                          </div>
-                          <div className="small muted">
-                            <code>{caseReference(run.caseNumber)}</code> · {run.caseTitle}
-                          </div>
-                        </a>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </section>
-            </div>
-
-            <div className="stack">
               <section className="card cockpit-panel">
                 <div className="row-between" style={{ marginBottom: 10 }}>
                   <h2>Recent cases ({cases.length})</h2>
@@ -263,7 +281,7 @@ export function CockpitView() {
                   </ul>
                 )}
               </section>
-            </div>
+            </details>
           </div>
         </>
       )}

@@ -22,7 +22,10 @@ export function useResource<T>(key: string, load: () => Promise<T>, pollMs?: num
 
   useEffect(() => {
     let cancelled = false;
+    let pending = false;
     const run = () => {
+      if (pending) return;
+      pending = true;
       loadRef.current().then(
         (data) => !cancelled && setState({ data, loadedKey: key }),
         (error: unknown) =>
@@ -32,7 +35,7 @@ export function useResource<T>(key: string, load: () => Promise<T>, pollMs?: num
             error: error instanceof Error ? error : new Error(String(error)),
             loadedKey: key,
           })),
-      );
+      ).finally(() => { pending = false; });
     };
     run();
     const timer = pollMs ? setInterval(run, pollMs) : undefined;

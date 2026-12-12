@@ -166,13 +166,28 @@ const RUNTIMES_CONFIG_BODY = {
 
 const PIPELINE_RULE_SCHEMA = {
   type: 'object',
-  required: ['name', 'stage', 'on', 'run', 'task'],
+  required: ['name', 'stage', 'on'],
+  oneOf: [
+    { required: ['run', 'task'], not: { required: ['propose'] } },
+    { required: ['propose'], not: { anyOf: [{ required: ['run'] }, { required: ['task'] }] } },
+  ],
   additionalProperties: false,
   properties: {
     name: { type: 'string', minLength: 1, maxLength: 120 },
     stage: { type: 'string', minLength: 1, maxLength: 120 },
     on: { type: 'string', minLength: 1, maxLength: 120 },
     when: { type: 'object' },
+    propose: {
+      type: 'object',
+      required: ['type', 'agent', 'reason'],
+      additionalProperties: false,
+      properties: {
+        type: { const: 'pr.merge' },
+        agent: { type: 'string', minLength: 1, maxLength: 120 },
+        reason: { type: 'string', minLength: 1, maxLength: 20_000 },
+        method: { enum: ['merge', 'squash', 'rebase'] },
+      },
+    },
     run: { type: 'string', minLength: 1, maxLength: 120 },
     task: { type: 'string', minLength: 1, maxLength: 20_000 },
   },

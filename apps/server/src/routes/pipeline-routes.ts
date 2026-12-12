@@ -1,5 +1,6 @@
 import { actorOf } from '@trimtab/core';
 import type { FastifyPluginAsync } from 'fastify';
+import { PIPELINE_EVENTS } from '@trimtab/pipeline';
 import { humanOf, requireRole, servicesOf } from './auth.ts';
 import { ID_PARAMS, type IdParams } from './schemas.ts';
 
@@ -7,6 +8,19 @@ import { ID_PARAMS, type IdParams } from './schemas.ts';
 export const pipelineRoutes: FastifyPluginAsync = async (api) => {
   const read = { onRequest: requireRole('auditor') };
   const approver = { onRequest: requireRole('approver') };
+
+  api.get('/pipeline/catalog', read, async () => PIPELINE_EVENTS);
+  api.post<{ Body: { name: string; attributes: Record<string, string | boolean>; repo?: string } }>(
+    '/pipeline/preview',
+    { ...read, schema: { body: {
+      type: 'object', additionalProperties: false, required: ['name', 'attributes'],
+      properties: {
+        name: { type: 'string', maxLength: 100 }, repo: { type: 'string', maxLength: 200 },
+        attributes: { type: 'object', maxProperties: 16 },
+      },
+    } } },
+    async request => servicesOf(request).pipeline.preview(request.body.name, request.body.attributes, request.body.repo),
+  );
 
   api.get('/pipeline', read, async (request) => ({ enabled: servicesOf(request).pipeline.enabled, pipeline: servicesOf(request).pipeline.pipeline }));
 

@@ -142,7 +142,7 @@ export function SystemTab({
             <div>
               <h3>Restart server</h3>
               <p className="muted small">
-                Tenant settings reload automatically without downtime. Restart the server only if you changed host-level environment variables or files.
+                A server restart affects every tenant on this installation. Tenant settings reload automatically. Restart the server only if you changed host-level environment variables or files.
               </p>
             </div>
             <button
@@ -251,7 +251,7 @@ export function SystemTab({
       <ConfirmDialog
         open={restartOpen}
         title="Restart the Trimtab server?"
-        message="Active in-flight requests and agent runs may be interrupted while the server restarts. This page will reload automatically once it is back online."
+        message="This interrupts service for every tenant on this installation. Active requests and agent runs may stop. This page will reload automatically once it is back online."
         confirmLabel="Restart server"
         danger
         onConfirm={performRestart}

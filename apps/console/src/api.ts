@@ -14,6 +14,7 @@ import type {
   CaseSummary,
   ChainStatus,
   DeliveryEvent,
+  AuditStatus,
   CockpitOverview,
   ConnectionTestResult,
   ConnectorActionTypeView,
@@ -122,7 +123,13 @@ export function setUnauthorizedHandler(handler: () => void): void {
   onUnauthorized = handler;
 }
 
-async function request<T>(method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE', path: string, body?: unknown): Promise<T> {
+type Method = 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
+
+async function request<T>(method: Method, path: string, body?: unknown): Promise<T> {
+  return (await requestWithStatus<T>(method, path, body)).data;
+}
+
+async function requestWithStatus<T>(method: Method, path: string, body?: unknown) {
   const response = await fetch(`/api${path}`, {
     method,
     headers: {
@@ -139,12 +146,13 @@ async function request<T>(method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE', p
   } catch {
     throw new ApiError(response.status, `Unexpected response from the server (${response.status})`);
   }
-  if (!response.ok) {
+  const readinessHold = path === '/ready' && response.status === 503 && Array.isArray((data as { issues?: unknown } | null)?.issues);
+  if (!response.ok && !readinessHold) {
     if (response.status === 401 && path !== '/auth/login') onUnauthorized();
     const message = (data as { error?: string } | null)?.error ?? response.statusText;
     throw new ApiError(response.status, message);
   }
-  return data as T;
+  return { data: data as T, status: response.status };
 }
 
 async function reportFile(from: string, to: string, format: 'html' | 'pdf'): Promise<{ blob: Blob; sha256: string }> {
@@ -289,7 +297,7 @@ export const api = {
   outbox: () => request<OutboxEntry[]>('GET', '/outbox'),
   cases: () => request<CaseSummary[]>('GET', '/cases'),
   openCase: (body: { title: string; source?: string; externalRef?: string; url?: string; description?: string }) =>
-    request<Case>('POST', '/cases', body),
+    requestWithStatus<Case>('POST', '/cases', body),
   restartCase: (id: string, body: { agentId?: string; task?: string; repo?: string; clearQueued?: boolean } = {}) =>
     request<{ case: Case; rejectedQueuedCount: number; skippedTriggersCount: number; run: AgentRun | null }>('POST', `/cases/${id}/restart`, body),
   deleteCase: (id: string) =>
@@ -407,6 +415,11 @@ export const api = {
   pausePipeline: (reason: string) => request<Switches>('POST', '/switches/pipeline', { reason }),
   resumePipeline: () => request<Switches>('POST', '/switches/pipeline/release'),
   pipeline: () => request<{ enabled: boolean; pipeline: Pipeline | null }>('GET', '/pipeline'),
+  pipelineCatalog: () => request<Record<string, Record<string, 'string' | 'boolean'>>>('GET', '/pipeline/catalog'),
+  previewPipeline: (name: string, attributes: Record<string, string | boolean>, repo?: string) =>
+    request<{ rule: string; agent: string; action?: string; disabled: boolean; context: { name: string; version: number; sha256: string }[] }[]>(
+      'POST', '/pipeline/preview', { name, attributes, repo },
+    ),
   casePullRequests: (id: string) => request<PullRequestWithEvents[]>('GET', `/cases/${id}/pull-requests`),
   inspectPullRequest: (id: string, patches = false) => request<PullRequestInspection>('GET', `/pull-requests/${id}/inspect?patches=${patches}`),
   submitPullRequestReview: (id: string, review: { verdict: PullRequestReviewVerdict; body: string; headSha?: string }) =>
@@ -422,6 +435,8 @@ export const api = {
     for (const [key, value] of Object.entries(query)) if (value !== undefined && value !== '') params.set(key, String(value));
     return request<AuditPage>('GET', `/audit?${params}`);
   },
+  readiness: () => request<{ ready: boolean; issues: string[] }>('GET', '/ready'),
+  auditStatus: () => request<AuditStatus>('GET', '/audit/status'),
   verify: () => request<ChainStatus>('GET', '/audit/verify'),
   anchor: () => request<{ anchor: AuditAnchor | null }>('POST', '/audit/anchor'),
 };

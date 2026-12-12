@@ -1,6 +1,8 @@
-import { ConflictError, PIPELINE, type Actor, type AuditEntry, type CasePipeline, type PipelineTrigger } from '@trimtab/core';
+import { ConflictError, ValidationError, PIPELINE, type Actor, type AuditEntry, type CasePipeline, type PipelineTrigger } from '@trimtab/core';
 import {
+  activeContextPacksForRepo,
   advancePipeline,
+  listAgents,
   countRunsOfCase,
   getCasePipeline,
   getSwitches,
@@ -18,7 +20,7 @@ import {
   type FiredRule,
   type Pool,
 } from '@trimtab/db';
-import { rulesFor, type Pipeline } from '@trimtab/pipeline';
+import { PIPELINE_EVENTS, isPipelineEventName, rulesFor, type Pipeline } from '@trimtab/pipeline';
 import type { ActionService } from './action-service.ts';
 import type { AgentRunService } from './agent-run-service.ts';
 import type { SwitchService } from './switch-service.ts';
@@ -69,6 +71,30 @@ export class PipelineService {
 
   get pipeline(): Pipeline | null {
     return this.#options.pipeline;
+  }
+
+  /** Match an example against the loaded pipeline without touching cursors or registering roles. */
+  async preview(name: string, attributes: Record<string, string | boolean>, repo?: string) {
+    if (!isPipelineEventName(name)) throw new ValidationError('Unknown pipeline event');
+    const fields: Record<string, string> = PIPELINE_EVENTS[name];
+    for (const [key, value] of Object.entries(attributes)) {
+      if (!Object.hasOwn(fields, key) || typeof value !== fields[key]) throw new ValidationError('Invalid event condition ' + key);
+    }
+    if (!this.pipeline) return [];
+    const rules = rulesFor(this.pipeline, { name, attributes, caseId: '', seq: 0 });
+    const packs = await activeContextPacksForRepo(this.#pool, repo ?? null);
+    const agents = await listAgents(this.#pool);
+    return rules.map(rule => {
+      const agent = rule.run ?? rule.propose?.agent;
+      const role = this.#runs.roles().find(candidate => candidate.id === agent);
+      const paused = agents.some(candidate => candidate.id === agent && candidate.status !== 'active');
+      return {
+        rule: rule.name, agent, action: rule.propose?.type,
+        disabled: paused || (!!rule.run && (!role || !this.#runs.enabled)),
+        context: rule.run ? packs.filter(pack => !pack.repo || role?.workspace)
+          .map(({ name, version, sha256 }) => ({ name, version, sha256 })) : [],
+      };
+    });
   }
 
   /** Whether the engine starts runs or proposes actions: active when a pipeline is configured and the runner (or action service) is available. */

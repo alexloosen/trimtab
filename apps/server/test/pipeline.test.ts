@@ -388,3 +388,31 @@ test('review-before-human gate blocks PR approval and pr.merge until reviewer fi
   const approved = await gated.actions.decide(queuedMerges[0]!.id, { revision: queuedMerges[0]!.revision, approve: true, by: { type: 'human', id: 'approver' } });
   assert.equal(approved.status, 'approved');
 });
+
+test('previewing a plan review exposes missing roles without starting work or changing history', async () => {
+  const rule = SHIPPED.rules.find(candidate => candidate.name === 'review-proposed-plan');
+  assert.ok(rule);
+  services = engine({ ...SHIPPED, rules: [
+    ...SHIPPED.rules,
+    { ...rule, name: 'review-with-planner', run: 'planner' },
+  ] });
+  const by = { type: 'human', id: 'admin' } as const;
+  await services.contextPacks.publish({ name: 'guidelines', content: 'First version', by });
+  const active = await services.contextPacks.publish({ name: 'guidelines', content: 'Current version', by });
+  await services.contextPacks.publish({ name: 'private', repo: 'other/app', content: 'Other project', by });
+  const before = await api.auditEntries();
+  const catalog = await api.inject({ method: 'GET', url: '/api/pipeline/catalog' }, 'auditor');
+  assert.equal(catalog.statusCode, 200);
+  assert.deepEqual(catalog.json()['action.queued'], { type: 'string', agent: 'string', tier: 'string' });
+  assert.equal(catalog.json()['action.approved'], undefined);
+  assert.ok(catalog.json()['plan.reviewed']);
+  const result = await services.pipeline.preview('action.queued', { type: 'plan.propose' });
+  assert.deepEqual(result.map(match => [match.rule, match.disabled]), [
+    ['review-proposed-plan', true], ['review-with-planner', false],
+  ]);
+  assert.deepEqual(result[1]?.context, [{ name: 'guidelines', version: 2, sha256: active.sha256 }]);
+  assert.deepEqual(await services.pipeline.preview('action.queued', { type: 'other' }), []);
+  await assert.rejects(services.pipeline.preview('action.queued', { missing: 'value' }), /condition/);
+  assert.equal(launcher.launches.length, 0);
+  assert.deepEqual(await api.auditEntries(), before);
+});

@@ -1,5 +1,6 @@
 import type { ConnectorOverviewView, TenantConfigOverview } from '@trimtab/core';
-import { CheckIcon, CpuIcon, GithubIcon, MailIcon, PipelineIcon, PlugIcon, WorkflowIcon } from '../../components/ui/Icons.tsx';
+import { CpuIcon, GithubIcon, MailIcon, PipelineIcon, PlugIcon, WorkflowIcon } from '../../components/ui/Icons.tsx';
+import { GettingStarted } from './GettingStarted.tsx';
 import { StatusPill } from '../../components/ui/Primitives.tsx';
 
 export function OverviewTab({
@@ -15,66 +16,9 @@ export function OverviewTab({
   const simulatedCount = connectors.filter((c) => !c.real).reduce((sum, c) => sum + c.types.length, 0);
   const realActionCount = realConnectors.reduce((sum, c) => sum + c.types.length, 0);
   const readyRuntimes = config?.runtimes.providers.filter((p) => p.enabled && p.available) ?? [];
-  const hasMail = Boolean(config?.mail.smtp.enabled || config?.mail.imap.enabled);
-  const hasGithubOrN8n = Boolean(config?.github.enabled || config?.n8n.enabled);
-
-  const checklist = config
-    ? [
-        {
-          id: 'mail',
-          done: hasMail,
-          title: 'Connect email (notifications & replies)',
-          detail: hasMail
-            ? `${config.mail.smtp.enabled ? `SMTP ${config.mail.smtp.host}` : 'SMTP off'} · ${config.mail.imap.enabled ? `IMAP ${config.mail.imap.host}` : 'IMAP off'}`
-            : 'Configure SMTP to notify approvers and send agent mail, plus IMAP for inbound replies.',
-          href: '#/settings/integrations',
-          action: hasMail ? 'Edit email' : 'Set up email',
-        },
-        {
-          id: 'systems',
-          done: hasGithubOrN8n,
-          title: 'Connect GitHub or n8n workflows',
-          detail: hasGithubOrN8n
-            ? [
-                config.github.enabled ? `GitHub (${config.github.repos.length} repo${config.github.repos.length === 1 ? '' : 's'})` : null,
-                config.n8n.enabled ? `n8n (${config.n8n.types.length} action type${config.n8n.types.length === 1 ? '' : 's'})` : null,
-              ]
-                .filter(Boolean)
-                .join(' · ')
-            : 'Connect GitHub for pushes and pull requests, or n8n to govern existing automation workflows.',
-          href: '#/settings/integrations',
-          action: hasGithubOrN8n ? 'Manage' : 'Connect',
-        },
-        {
-          id: 'runtimes',
-          done: readyRuntimes.length > 0,
-          title: 'Enable at least one AI runtime (optional)',
-          detail:
-            readyRuntimes.length > 0
-              ? `Ready: ${readyRuntimes.map((p) => p.name).join(', ')}`
-              : 'Enable Claude Code, Codex CLI, or Gemini CLI with an API key so Trimtab can start agent runs.',
-          href: '#/settings/runtimes',
-          action: readyRuntimes.length > 0 ? 'Manage runtimes' : 'Configure runtimes',
-        },
-        {
-          id: 'pipeline',
-          done: config.pipeline.active,
-          title: 'Review automatic pipeline rules (optional)',
-          detail: config.pipeline.active
-            ? `${config.pipeline.rules.length} active rules in ${config.pipeline.id ?? 'pipeline'}`
-            : config.pipeline.runnerRequired
-              ? 'Pipeline is enabled but waiting for an available AI runtime.'
-              : 'Map case events (new mail, approved specs, opened PRs) to automatic agent runs.',
-          href: '#/settings/pipeline',
-          action: 'Open pipeline',
-        },
-      ]
-    : [];
-
-  const completedSteps = checklist.filter((step) => step.done).length;
-
   return (
     <div className="stack">
+      {isAdmin && config && <GettingStarted config={config} />}
       <div className="stat-grid">
         <div className="card stat-card">
           <span className="stat-label">Live integrations</span>
@@ -105,35 +49,6 @@ export function OverviewTab({
           </span>
         </div>
       </div>
-
-      {isAdmin && config && (
-        <section className="section" style={{ marginTop: 8 }}>
-          <div className="section-head">
-            <h2>Setup checklist</h2>
-            <span className="muted small">
-              {completedSteps} of {checklist.length} configured
-            </span>
-          </div>
-          <div className="card checklist">
-            {checklist.map((step) => (
-              <div key={step.id} className="checklist-item">
-                <div className="checklist-left">
-                  <span className={step.done ? 'checklist-dot done' : 'checklist-dot'} aria-hidden="true">
-                    {step.done && <CheckIcon size={13} />}
-                  </span>
-                  <div className="stack-sm" style={{ gap: 2 }}>
-                    <strong>{step.title}</strong>
-                    <span className="muted small">{step.detail}</span>
-                  </div>
-                </div>
-                <a className="button small" href={step.href}>
-                  {step.action}
-                </a>
-              </div>
-            ))}
-          </div>
-        </section>
-      )}
 
       <section className="section" style={{ marginTop: 8 }}>
         <div className="section-head">

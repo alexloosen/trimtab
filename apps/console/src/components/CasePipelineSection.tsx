@@ -12,6 +12,8 @@ export function CasePipelineSection({ caseId, state, mayDecide }: { caseId: stri
   const { bump } = useRefresh();
   const [error, setError] = useState<string | null>(null);
 
+  const pending = state.triggers.filter(trigger => trigger.status === 'pending');
+
   async function toggle() {
     try {
       await (state.paused ? api.resumeCasePipeline(caseId) : api.pauseCasePipeline(caseId));
@@ -44,38 +46,45 @@ export function CasePipelineSection({ caseId, state, mayDecide }: { caseId: stri
           {error}
         </p>
       )}
+      <p>{state.paused
+        ? 'Current runs continue. Resuming permits new work. Skipped triggers stay skipped.'
+        : pending.length ? 'Waiting for a worker or the current run to finish.' : 'Waiting for the next matching event.'}</p>
+      {pending.map(trigger => <p key={trigger.id}>Next · {trigger.rule} → {trigger.proposeType ?? trigger.agentId}</p>)}
       {state.triggers.length === 0 && <p className="muted small">No rule has fired for this case yet.</p>}
       {state.triggers.length > 0 && (
-        <ol className="pr-events">
-          {state.triggers.map((trigger) => (
-            <li key={trigger.id}>
-              <p className="small">
-                <code>{trigger.event}</code> → rule <code>{trigger.rule}</code> →{' '}
-                {trigger.proposeType ? (
-                  <>
-                    propose <code>{trigger.proposeType}</code> as {trigger.agentId}
-                  </>
-                ) : (
-                  trigger.agentId
-                )}
-                :{' '}
-                <span
-                  className={`badge status ${trigger.status === 'started' ? 'status-executed' : trigger.status === 'pending' ? 'status-queued' : ''}`}
-                >
-                  {trigger.status === 'pending'
-                    ? 'waits for the current run'
-                    : trigger.status === 'started' && trigger.proposeType
-                      ? 'proposed'
-                      : trigger.status}
-                </span>{' '}
-                <span className="muted">
-                  <Time iso={trigger.createdAt} />
-                </span>
-              </p>
-              {trigger.reason && <p className="muted small">{trigger.reason}</p>}
-            </li>
-          ))}
-        </ol>
+        <details>
+          <summary>Pipeline history ({state.triggers.length})</summary>
+          <ol className="pr-events">
+            {state.triggers.map((trigger) => (
+              <li key={trigger.id}>
+                <p className="small">
+                  <code>{trigger.event}</code> → rule <code>{trigger.rule}</code> →{' '}
+                  {trigger.proposeType ? (
+                    <>
+                      propose <code>{trigger.proposeType}</code> as {trigger.agentId}
+                    </>
+                  ) : (
+                    trigger.agentId
+                  )}
+                  :{' '}
+                  <span
+                    className={`badge status ${trigger.status === 'started' ? 'status-executed' : trigger.status === 'pending' ? 'status-queued' : ''}`}
+                  >
+                    {trigger.status === 'pending'
+                      ? 'waits for the current run'
+                      : trigger.status === 'started' && trigger.proposeType
+                        ? 'proposed'
+                        : trigger.status}
+                  </span>{' '}
+                  <span className="muted">
+                    <Time iso={trigger.createdAt} />
+                  </span>
+                </p>
+                {trigger.reason && <p className="muted small">{trigger.reason}</p>}
+              </li>
+            ))}
+          </ol>
+        </details>
       )}
     </div>
   );

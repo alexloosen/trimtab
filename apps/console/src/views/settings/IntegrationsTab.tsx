@@ -1020,8 +1020,8 @@ export function IntegrationsTab({
   return (
     <div className="stack">
       <p className="muted">
-        Connect external systems to execute approved actions for real. Anything without a real connector stays safely simulated in the{' '}
-        <a href="#/outbox">Outbox</a>. Every change validates and applies immediately.
+        Test a connection before saving. Saving applies the configuration immediately. Required unavailable connectors hold work.
+        Check each effect in the <a href="#/settings/actions">Action Catalog</a> and simulations in the <a href="#/outbox">Outbox</a>.
       </p>
 
       <div className="card-grid">
@@ -1036,9 +1036,10 @@ export function IntegrationsTab({
                 <span className="muted small">Customer mail, drafts & approval replies</span>
               </div>
             </div>
-            <StatusPill tone={mailReal ? 'connected' : 'simulated'} label={mailReal ? 'Connected' : 'Simulated'} />
+            <StatusPill tone={mailReal ? 'connected' : 'simulated'} label={mailReal ? 'Configured' : 'Simulated'} />
           </div>
           <div className="integration-meta">
+            <p>SMTP receives recipients, message content and approval notices. IMAP reads the selected mailbox and stores drafts when enabled.</p>
             <span>
               <strong>Outgoing:</strong>{' '}
               {config.mail.smtp.enabled
@@ -1071,9 +1072,10 @@ export function IntegrationsTab({
                 <span className="muted small">Branches, pull requests & review tracking</span>
               </div>
             </div>
-            <StatusPill tone={config.github.enabled ? 'connected' : 'simulated'} label={config.github.enabled ? 'Connected' : 'Simulated'} />
+            <StatusPill tone={config.github.enabled ? 'connected' : 'simulated'} label={config.github.enabled ? 'Configured' : 'Simulated'} />
           </div>
           <div className="integration-meta">
+            <p>GitHub receives pushed code, branch names, PR descriptions, reviews and issue updates for these repositories.</p>
             <span>
               <strong>Repositories:</strong>{' '}
               {config.github.repos.length > 0 ? config.github.repos.join(', ') : <span className="muted">none configured</span>}
@@ -1104,9 +1106,10 @@ export function IntegrationsTab({
                 <span className="muted small">Govern any external automation via webhooks</span>
               </div>
             </div>
-            <StatusPill tone={config.n8n.enabled ? 'connected' : 'off'} label={config.n8n.enabled ? 'Connected' : 'Off'} />
+            <StatusPill tone={config.n8n.enabled ? 'connected' : 'off'} label={config.n8n.enabled ? 'Configured' : 'Off'} />
           </div>
           <div className="integration-meta">
+            <p>n8n receives the action ID, target, payload, case reference and approval details at the configured webhook.</p>
             <span>
               <strong>Instance:</strong> {config.n8n.baseUrl || <span className="muted">not configured</span>}
             </span>

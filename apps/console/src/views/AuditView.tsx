@@ -2,6 +2,8 @@ import type { AuditEntry, ChainStatus } from '@trimtab/core';
 import { useState } from 'react';
 import { api } from '../api.ts';
 import { Empty, ErrorNote, PageHeader } from '../components/page.tsx';
+import { describeEntry } from '../components/Timeline.tsx';
+import { useAuditStatus } from '../lib/audit-status.ts';
 import { SearchIcon } from '../components/ui/Icons.tsx';
 import { ActorName, Hash, Time } from '../components/values.tsx';
 import { useRefresh } from '../lib/refresh.ts';
@@ -93,12 +95,13 @@ function ChainPanel({ status, isAdmin }: { status: ChainStatus; isAdmin: boolean
 }
 
 /** The audit log, newest first with true cursor pagination and event/actor filters. */
-export function AuditView() {
+export function AuditView({ initialEvent = '' }: { initialEvent?: string }) {
   const { user } = useSession();
   const { version } = useRefresh();
-  const [eventType, setEventType] = useState('');
+  const [eventType, setEventType] = useState(initialEvent);
   const [actorId, setActorId] = useState('');
-  const filterKey = `${version}:${eventType.trim()}:${actorId.trim()}`;
+  const [sequence, setSequence] = useState('');
+  const filterKey = `${sequence}:${version}:${eventType.trim()}:${actorId.trim()}`;
 
   const firstPage = useResource(
     `audit:${filterKey}`,
@@ -106,12 +109,27 @@ export function AuditView() {
       api.audit({
         order: 'desc',
         limit: PAGE_SIZE,
+        ...(sequence ? { afterSeq: Number(sequence) - 1, beforeSeq: Number(sequence) + 1 } : {}),
         ...(eventType.trim() ? { eventType: eventType.trim() } : {}),
         ...(actorId.trim() ? { actorId: actorId.trim() } : {}),
       }),
     10000,
   );
-  const chain = useResource(`verify:${version}`, api.verify, 10000);
+  const audit = useAuditStatus();
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState<string>();
+  async function verify() {
+    setBusy(true);
+    setFailure(undefined);
+    try {
+      await api.verify();
+    } catch (error) {
+      setFailure(error instanceof Error ? error.message : String(error));
+    } finally {
+      audit.reload();
+      setBusy(false);
+    }
+  }
 
   const [older, setOlder] = useState<{ key: string; entries: AuditEntry[]; hasMore: boolean; nextBeforeSeq?: number } | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -151,7 +169,7 @@ export function AuditView() {
     }
   }
 
-  const hasFilters = Boolean(eventType.trim() || actorId.trim());
+  const hasFilters = Boolean(sequence || eventType.trim() || actorId.trim());
 
   return (
     <>
@@ -160,9 +178,20 @@ export function AuditView() {
         subtitle="Append-only, hash-chained, and anchored outside the database. Newest entries first."
       />
 
-      {chain.data && <ChainPanel status={chain.data} isAdmin={can(user, 'admin')} />}
+      <div className="toolbar">
+        <button className="button" disabled={busy} onClick={verify}>{busy ? 'Checking…' : 'Verify full history'}</button>
+        {audit.error || audit.data?.state === 'unavailable' ? <strong role="alert">Verification unavailable</strong> :
+          audit.data?.state === 'stale' && <strong role="alert">Verification stale</strong>}
+        {audit.data?.checkedAt && <span>Last check <Time iso={audit.data.checkedAt} /></span>}
+        {audit.data?.fullAt && <span>Full check <Time iso={audit.data.fullAt} /></span>}
+        {failure && <span role="alert">{failure}</span>}
+      </div>
+      {!audit.error && (audit.data?.state === 'current' || audit.data?.state === 'broken') && audit.data.chain &&
+        <ChainPanel status={audit.data.chain} isAdmin={can(user, 'admin')} />}
 
       <div className="toolbar" style={{ marginBottom: 16 }}>
+        <input aria-label="Entry number" placeholder="Entry number" value={sequence} inputMode="numeric"
+          onChange={event => { if (/^(?:[1-9]\d{0,14})?$/.test(event.target.value)) setSequence(event.target.value); }} />
         <div className="search-box" style={{ flex: '1 1 200px', maxWidth: 280 }}>
           <SearchIcon size={15} />
           <input
@@ -200,6 +229,7 @@ export function AuditView() {
             onClick={() => {
               setEventType('');
               setActorId('');
+                setSequence('');
             }}
           >
             Clear filters
@@ -248,7 +278,9 @@ export function AuditView() {
                         <ActorName actor={entry.actor} />
                       </td>
                       <td>
-                        <code>{entry.eventType}</code>
+                        <details><summary>{describeEntry(entry, new Map())} <code>{entry.eventType}</code></summary>
+                          <pre>{JSON.stringify(entry, null, 2)}</pre>
+                        </details>
                       </td>
                       <td>{entry.caseId ? <a href={`#/cases/${entry.caseId}`}>{subject}</a> : subject}</td>
                       <td className="muted">{entry.policyVersion ? <code>{entry.policyVersion}</code> : '—'}</td>

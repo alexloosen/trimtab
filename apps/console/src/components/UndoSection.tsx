@@ -13,6 +13,13 @@ const STATE_CLASSES: Record<RollbackItem['undo']['state'], string> = {
   'nothing to undo': '',
 };
 
+function recoveryOutcome({ state, restores }: RollbackItem['undo']): string {
+  if (state === 'not possible') return 'Manual follow-up';
+  if (state === 'undone') return restores ? 'Restored' : 'Compensated';
+  if (state === 'possible') return restores ? 'Restore' : 'Compensate';
+  return state;
+}
+
 /** How undoing goes, in the person's terms: back as it was, or answered with a counter-action (ADR 0027). */
 function HowUndone({ undo }: { undo: RollbackItem['undo'] }) {
   if (!undo.how) return null;
@@ -60,6 +67,18 @@ export function UndoSection({ caseId, items, mayDecide }: { caseId: string; item
 
   return (
     <div className="stack">
+      <div>
+        <h3>Rollback preview</h3>
+        <p>Rollback pauses the pipeline and proposes each available step, newest first. Policy applies to each proposal.</p>
+        <ol>
+          {items.map(({ action, undo }) => (
+            <li key={action.id}>
+              <strong>{recoveryOutcome(undo)}</strong> · <code>{action.type}</code>
+              {action.type === 'mail.send' && undo.restores === false && ' · A retraction sends another message. The original mail stays delivered.'}
+            </li>
+          ))}
+        </ol>
+      </div>
       <div className="table-wrap">
         <table className="table">
           <thead>
@@ -153,7 +172,7 @@ export function UndoSection({ caseId, items, mayDecide }: { caseId: string; item
               Roll back the case
             </button>
             <span className="muted small">
-              Pauses the case's pipeline and undoes {possible.length === 1 ? 'the one action' : `all ${possible.length} actions`} that can be undone,
+              Pauses the case's pipeline and proposes undoing {possible.length === 1 ? 'the one action' : `all ${possible.length} actions`} that can be undone,
               newest first. “Roll back to here” stops at one step.
             </span>
           </div>

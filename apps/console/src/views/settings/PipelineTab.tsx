@@ -6,23 +6,13 @@ import { Drawer } from '../../components/ui/Drawer.tsx';
 import { PlusIcon, TrashIcon } from '../../components/ui/Icons.tsx';
 import { ConfirmDialog } from '../../components/ui/Modal.tsx';
 import { StatusPill, Switch, Tabs, type PillTone } from '../../components/ui/Primitives.tsx';
+import { useResource } from '../../lib/resource.ts';
+import { EventPreview, type EventCatalog } from './EventPreview.tsx';
 import { useToast } from '../../components/ui/Toast.tsx';
 
 function toError(err: unknown): Error {
   return err instanceof Error ? err : new Error(String(err));
 }
-
-const KNOWN_EVENTS = [
-  { value: 'message.received', label: 'Message received (inbound mail)' },
-  { value: 'action.approved', label: 'Action approved' },
-  { value: 'action.executed', label: 'Action executed' },
-  { value: 'action.rejected', label: 'Action rejected' },
-  { value: 'pr.opened', label: 'Pull request opened' },
-  { value: 'pr.updated', label: 'Pull request updated (new commits)' },
-  { value: 'pr.reviewed', label: 'Pull request reviewed' },
-  { value: 'pr.merged', label: 'Pull request merged' },
-  { value: 'case.opened', label: 'Case opened' },
-];
 
 interface ConditionRow {
   key: string;
@@ -37,24 +27,21 @@ function conditionRowsFrom(when?: PipelineRuleConfig['when']): ConditionRow[] {
   }));
 }
 
-function whenFromRows(rows: ConditionRow[]): PipelineRuleConfig['when'] | undefined {
-  const entries = rows.filter((r) => r.key.trim() && r.value.trim());
-  if (entries.length === 0) return undefined;
-  const out: Record<string, string | boolean | string[]> = {};
-  for (const row of entries) {
-    const raw = row.value.trim();
-    if (raw === 'true') out[row.key.trim()] = true;
-    else if (raw === 'false') out[row.key.trim()] = false;
-    else if (raw.includes(',')) {
-      out[row.key.trim()] = raw
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean);
-    } else {
-      out[row.key.trim()] = raw;
-    }
+function whenFromRows(rows: ConditionRow[], fields: EventCatalog[string]): PipelineRuleConfig['when'] {
+  if (!rows.length) return undefined;
+  const when: NonNullable<PipelineRuleConfig['when']> = {};
+  for (const { key, value } of rows) {
+    if (!Object.hasOwn(fields, key) || Object.hasOwn(when, key)) throw new Error('Choose a distinct condition field.');
+    const values = value.split(',').map(part => part.trim());
+    if (values.some(part => !part)) throw new Error('Enter each condition value.');
+    const parsed = values.map(part => {
+      if (fields[key] === 'string') return part;
+      if (part !== 'true' && part !== 'false') throw new Error('Use true or false for ' + key);
+      return part === 'true';
+    });
+    when[key] = parsed.length === 1 ? parsed[0] ?? '' : parsed;
   }
-  return out;
+  return when;
 }
 
 function formatWhen(when?: PipelineRuleConfig['when']): string {
@@ -68,12 +55,14 @@ function RuleEditorDrawer({
   open,
   rule,
   roles,
+  events,
   onClose,
   onSave,
 }: {
   open: boolean;
   rule: PipelineRuleConfig | null;
   roles: string[];
+  events: EventCatalog;
   onClose: () => void;
   onSave: (next: PipelineRuleConfig) => Promise<void>;
 }) {
@@ -88,21 +77,22 @@ function RuleEditorDrawer({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<Error | null>(null);
 
-  const isCustomEvent = !KNOWN_EVENTS.some((e) => e.value === on);
+  const fields = events[on] ?? {};
 
   async function submit(event: FormEvent) {
     event.preventDefault();
     setBusy(true);
     setError(null);
     try {
-      const when = whenFromRows(conditions);
+      if (conditions.some(row => !row.key || !row.value.trim())) throw new Error('Complete or remove each condition.');
+      const when = whenFromRows(conditions, fields);
       await onSave({
         name: name.trim(),
         stage: stage.trim(),
         on: on.trim(),
         ...(when ? { when } : {}),
         ...(mode === 'propose'
-          ? { propose: { type: proposeType, agent: run.trim(), reason: task.trim() } }
+          ? { propose: { ...rule?.propose, type: proposeType, agent: run.trim(), reason: task.trim() } }
           : { run: run.trim(), task: task.trim() }),
       });
       onClose();
@@ -144,24 +134,9 @@ function RuleEditorDrawer({
 
         <label className="field">
           <span className="field-label">When event occurs</span>
-          <select
-            value={isCustomEvent ? '__custom__' : on}
-            onChange={(e) => {
-              if (e.target.value !== '__custom__') setOn(e.target.value);
-            }}
-          >
-            {KNOWN_EVENTS.map((ev) => (
-              <option key={ev.value} value={ev.value}>
-                {ev.label} ({ev.value})
-              </option>
-            ))}
-            {isCustomEvent && <option value="__custom__">Custom ({on})</option>}
+          <select value={on} onChange={event => { setOn(event.target.value); setConditions([]); }}>
+            {Object.keys(events).map(key => <option key={key}>{key}</option>)}
           </select>
-        </label>
-
-        <label className="field">
-          <span className="field-label">Event identifier</span>
-          <input value={on} onChange={(e) => setOn(e.target.value)} className="mono" required />
         </label>
 
         <label className="field">
@@ -204,6 +179,7 @@ function RuleEditorDrawer({
             <button
               type="button"
               className="button small"
+              disabled={conditions.length >= Object.keys(fields).length}
               onClick={() => setConditions((prev) => [...prev, { key: '', value: '' }])}
             >
               <PlusIcon size={13} /> Add condition
@@ -214,21 +190,19 @@ function RuleEditorDrawer({
           ) : (
             conditions.map((row, index) => (
               <div key={index} className="row" style={{ flexWrap: 'nowrap' }}>
-                <input
-                  value={row.key}
-                  onChange={(e) =>
-                    setConditions((prev) => prev.map((c, i) => (i === index ? { ...c, key: e.target.value } : c)))
-                  }
-                  placeholder="action.type"
-                  className="mono"
-                  style={{ flex: 1, minWidth: 0 }}
-                />
+                <select aria-label="Condition field" value={row.key} required
+                  onChange={e => setConditions(prev => prev.map((c, i) => i === index ? { key: e.target.value, value: '' } : c))}>
+                  <option value="">Select a field</option>
+                  {Object.keys(fields).map(field => <option key={field} disabled={conditions.some(c => c !== row && c.key === field)}>{field}</option>)}
+                </select>
                 <input
                   value={row.value}
                   onChange={(e) =>
                     setConditions((prev) => prev.map((c, i) => (i === index ? { ...c, value: e.target.value } : c)))
                   }
-                  placeholder="spec.publish"
+                  aria-label="Condition value"
+                  pattern={fields[row.key] === 'boolean' ? '(true|false)(, *(true|false))*' : undefined}
+                  placeholder={fields[row.key] === 'boolean' ? 'true or false' : 'One or more values'}
                   className="mono"
                   style={{ flex: 1, minWidth: 0 }}
                 />
@@ -283,6 +257,7 @@ export function PipelineTab({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<Error | null>(null);
 
+  const catalog = useResource('pipeline-events', api.pipelineCatalog);
   const roleIds = config.roles.map((r) => r.id);
 
   async function toggleEnabled(enabled: boolean) {
@@ -431,6 +406,8 @@ export function PipelineTab({
 
       {error && <ErrorNote error={error} />}
 
+      {catalog.error && <ErrorNote error={catalog.error} />}
+      {catalog.data && <EventPreview events={catalog.data} repos={config.github.repos} />}
       <Tabs
         active={mode}
         onChange={setMode}
@@ -607,12 +584,13 @@ export function PipelineTab({
         </form>
       )}
 
-      {editingIndex !== null && (
+      {editingIndex !== null && catalog.data && (
         <RuleEditorDrawer
           key={editingIndex === 'new' ? 'new' : `${editingIndex}-${config.pipeline.rules[editingIndex]?.name ?? ''}`}
           open
           rule={editingIndex === 'new' ? null : (config.pipeline.rules[editingIndex] ?? null)}
           roles={roleIds}
+          events={catalog.data}
           onClose={() => setEditingIndex(null)}
           onSave={async (nextRule) => {
             const nextRules =

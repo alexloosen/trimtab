@@ -1,7 +1,7 @@
 import type { Action, AuditEntry, JsonObject } from '@trimtab/core';
 import { commitsIn, isAgentRuntime, RUNTIME_NAMES } from '@trimtab/core/domain';
 import { Commits } from './Commits.tsx';
-import { ActorName, Hash, Time } from './values.tsx';
+import { ActorName, Hash, Json, Time } from './values.tsx';
 
 /** The commits an executed step made, from the result it recorded (ADR 0027). */
 function commitsOf(entry: AuditEntry) {
@@ -98,7 +98,7 @@ export function describeEntry(entry: AuditEntry, actions: Map<string, Action>): 
   }
 }
 
-/** A case's history straight from the audit log, oldest first, with the commits each step made. */
+/** A case's history straight from the audit log, newest first, with the commits each step made. */
 export function Timeline({ entries, actions }: { entries: AuditEntry[]; actions: Map<string, Action> }) {
   return (
     <ol className="timeline">
@@ -113,7 +113,11 @@ export function Timeline({ entries, actions }: { entries: AuditEntry[]; actions:
               )}
               {typeof entry.payload.comment === 'string' && <span className="muted"> — “{entry.payload.comment}”</span>}
             </p>
-            <Commits commits={commitsOf(entry)} />
+            <details>
+              <summary>Event details</summary>
+              <Commits commits={commitsOf(entry)} />
+              <Json value={entry.payload} />
+            </details>
             <p className="muted small">
               <Time iso={entry.occurredAt} /> · #{entry.seq}
               {entry.policyVersion && (

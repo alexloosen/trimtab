@@ -177,6 +177,7 @@ function AddAgentDrawer({
 
             <div className="stack-sm">
               <span className="field-label">Allowed local tools</span>
+              <p className="hint">These tools run inside the workspace. Review external action permissions separately after saving.</p>
               <div className="tool-grid">
                 {STANDARD_TOOLS.map((tool) => (
                   <label key={tool} className="tool-option">
@@ -251,15 +252,15 @@ function runtimeStatus(runner: RunnerInfo | null, runtime: AgentRuntime): boolea
 function AssignAllModal({
   open,
   runner,
-  managedCount,
-  allCount,
+  managedIds,
+  allIds,
   onApplied,
   onClose,
 }: {
   open: boolean;
   runner: RunnerInfo | null;
-  managedCount: number;
-  allCount: number;
+  managedIds: string[];
+  allIds: string[];
   onApplied: (count: number, runtime: AgentRuntime, model: string | null) => void;
   onClose: () => void;
 }) {
@@ -267,6 +268,8 @@ function AssignAllModal({
   const firstAvailable = choices.find((c) => c.available)?.id ?? choices[0]?.id ?? 'claude-code';
   const [runtime, setRuntime] = useState<AgentRuntime>(firstAvailable);
   const [model, setModel] = useState('');
+  const managedCount = managedIds.length;
+  const allCount = allIds.length;
   const [scope, setScope] = useState<'managed' | 'all'>(managedCount > 0 ? 'managed' : 'all');
   const [inputPrice, setInputPrice] = useState('');
   const [outputPrice, setOutputPrice] = useState('');
@@ -323,6 +326,8 @@ function AssignAllModal({
       }
     >
       <form id="assign-all-form" className="stack" onSubmit={submit}>
+        <p>Changes the runtime, model and pricing for future runs. The directory filter does not limit this change.</p>
+        <p>Affected agents · <strong>{(scope === 'managed' ? managedIds : allIds).join(', ') || 'None'}</strong></p>
         <label className="field">
           <span>Apply to</span>
           <select value={scope} onChange={(e) => setScope(e.target.value as 'managed' | 'all')} disabled={busy}>
@@ -384,6 +389,7 @@ export function AgentsView() {
   const { version, bump } = useRefresh();
   const agentsRes = useResource(`agents:${version}`, api.agents, 10000);
   const runnerRes = useResource(`runner:${version}`, api.runner);
+  const policyRes = useResource(`grants:${version}`, api.policy);
 
   const [filter, setFilter] = useState<AgentFilter>('all');
   const [query, setQuery] = useState('');
@@ -484,7 +490,7 @@ export function AgentsView() {
         actions={
           isAdmin && (
             <div className="row" style={{ gap: 8 }}>
-              <button type="button" className="button" onClick={() => setAssignAllOpen(true)}>
+              <button type="button" className="button" disabled={!runner || !agentsRes.data || !!agentsRes.error || !!runnerRes.error} onClick={() => setAssignAllOpen(true)}>
                 Set model for all
               </button>
               <button type="button" className="button primary" onClick={() => setAddOpen(true)}>
@@ -495,6 +501,7 @@ export function AgentsView() {
         }
       />
 
+      {policyRes.error && <ErrorNote error={policyRes.error} />}
       {secret && (
         <div className="stack-sm" style={{ marginBottom: 18 }}>
           <SecretNotice title={secret.title} secret={secret.value} onDone={() => setSecret(null)} />
@@ -580,6 +587,9 @@ export function AgentsView() {
                         </strong>
                       </a>
                       {agent.description && <p className="muted small">{agent.description}</p>}
+                      {policyRes.data?.agents && !policyRes.data.agents[agent.id]?.may?.length && (
+                        <a className="small" href={`#/agents/${encodeURIComponent(agent.id)}/access`}>Missing permissions</a>
+                      )}
                     </td>
                     <td className="nowrap">
                       <StatusPill
@@ -593,7 +603,7 @@ export function AgentsView() {
                           <WorksWith runtime={works.runtime} model={works.model} />
                           {unavailable && (
                             <p className="muted small">
-                              Runtime unavailable — <a href="#/settings/runtimes">enable in Settings</a>
+                              Runtime unavailable · {isAdmin ? <a href="#/settings/runtimes">enable in Settings</a> : 'ask an administrator'}
                             </p>
                           )}
                         </>
@@ -654,7 +664,8 @@ export function AgentsView() {
           open
           onClose={() => setAddOpen(false)}
           onRoleCreated={(createdId) => {
-            toast.success(`Managed role ${createdId} created and ready.`);
+            toast.success(`Created ${createdId}. Check its permissions before starting a run.`);
+            window.location.hash = `#/agents/${encodeURIComponent(createdId)}/access`;
             bump();
           }}
           onExternalRegistered={(registered) => {
@@ -669,8 +680,8 @@ export function AgentsView() {
         <AssignAllModal
           open={assignAllOpen}
           runner={runner}
-          managedCount={counts.managed}
-          allCount={agents.filter((a) => a.id !== 'trimtab').length}
+          managedIds={[...roleIds].sort()}
+          allIds={[...new Set([...roleIds, ...agents.map(agent => agent.id)])].filter(id => id !== 'trimtab').sort()}
           onApplied={(updatedCount, rt, mdl) => {
             setAssignAllOpen(false);
             toast.success(`Updated ${updatedCount} ${updatedCount === 1 ? 'agent' : 'agents'} to ${RUNTIME_NAMES[rt]}${mdl ? ` (${mdl})` : ''}.`);

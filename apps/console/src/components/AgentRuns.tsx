@@ -3,6 +3,7 @@ import { githubBranchUrl, githubRepoUrl, isRunActive } from '@trimtab/core/domai
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { api, type RunnerInfo } from '../api.ts';
 import { useRefresh } from '../lib/refresh.ts';
+import { useResource } from '../lib/resource.ts';
 import { WorksWith } from './AgentAssignments.tsx';
 import { ConfirmDialog } from './ui/Modal.tsx';
 import { useToast } from './ui/Toast.tsx';
@@ -28,7 +29,7 @@ function RunLiveStream({ run }: { run: AgentRun }) {
   const active = isRunActive(run.status);
   const [chunks, setChunks] = useState<RunOutputChunk[]>([]);
   const [streaming, setStreaming] = useState(active);
-  const [expanded, setExpanded] = useState(active);
+  const [expanded, setExpanded] = useState(false);
   const preRef = useRef<HTMLPreElement | null>(null);
 
   useEffect(() => {
@@ -52,7 +53,7 @@ function RunLiveStream({ run }: { run: AgentRun }) {
     if (preRef.current) preRef.current.scrollTop = preRef.current.scrollHeight;
   }, [chunks.length]);
 
-  if (!active && !expanded) {
+  if (!expanded) {
     return (
       <div className="row" style={{ marginTop: 4 }}>
         <button type="button" className="link-button small" onClick={() => setExpanded(true)}>
@@ -71,11 +72,9 @@ function RunLiveStream({ run }: { run: AgentRun }) {
           {chunks.length > 0 && <span className="muted"> · {chunks.length} {chunks.length === 1 ? 'chunk' : 'chunks'}</span>}
         </span>
         <span className="spacer" />
-        {!active && (
-          <button type="button" className="link-button small" onClick={() => setExpanded(false)}>
-            Hide
-          </button>
-        )}
+        <button type="button" className="link-button small" onClick={() => setExpanded(false)}>
+          Hide
+        </button>
       </div>
       <pre ref={preRef} className="run-stream-log">
         {chunks.length === 0 ? (
@@ -244,6 +243,13 @@ function StartRunForm({ caseId, runner, onStarted }: { caseId: string; runner: R
   const [task, setTask] = useState('');
   const [state, setState] = useState<{ busy: boolean; error: string | null }>({ busy: false, error: null });
   const role = runner.roles.find((r) => r.id === agentId);
+  const policy = useResource('run-policy', api.policy);
+  const agents = useResource('run-agents', api.agents);
+  const paused = agents.data?.some(agent => agent.id === agentId && agent.status !== 'active');
+  const grants = policy.data?.agents;
+  const runtimeReady = runner.runtimes.some(runtime => runtime.id === role?.assignment.runtime && runtime.available);
+  const blocker = paused ? 'This agent is paused.' : !runtimeReady ? 'The assigned runtime is unavailable.'
+    : role?.workspace && !repo ? 'This role needs a configured repository.' : null;
   const needsRepoPicker = Boolean(role?.workspace && runner.repos.length > 1);
 
   async function submit(event: FormEvent) {
@@ -290,7 +296,12 @@ function StartRunForm({ caseId, runner, onStarted }: { caseId: string; runner: R
           Works with <WorksWith runtime={role.assignment.runtime} model={role.assignment.model} />
         </p>
       )}
-      {role?.workspace && <p className="hint">This role writes code in its own git worktree on the case's branch.</p>}
+      {role?.workspace && repo && <p className="hint">Workspace · {repo} on the case branch</p>}
+      {blocker && <p role="status">{blocker} <a href={`#/agents/${encodeURIComponent(agentId)}`}>Review agent setup</a></p>}
+      {policy.error || agents.error ? <p role="alert">Could not verify the current agent or policy. Refresh before starting work.</p>
+        : grants && !grants[agentId]?.may?.length
+          ? <p className="callout warn">No action permissions. This agent can only advise. <a href={`#/agents/${encodeURIComponent(agentId)}/access`}>Review access</a></p>
+          : <a className="small" href={`#/policy/check?agent=${encodeURIComponent(agentId)}`}>Check permission for a target</a>}
       <label className="field">
         <span>Task</span>
         <textarea
@@ -308,7 +319,7 @@ function StartRunForm({ caseId, runner, onStarted }: { caseId: string; runner: R
         </p>
       )}
       <div className="row">
-        <button type="submit" className="button primary" disabled={state.busy || !agentId}>
+        <button type="submit" className="button primary" disabled={state.busy || !agentId || !!blocker || !policy.data || !agents.data || !!agents.error || !!policy.error}>
           {state.busy ? 'Starting…' : 'Start run'}
         </button>
         <span className="muted small">Every external effect goes through the active policy.</span>
@@ -330,9 +341,20 @@ export function AgentRuns({
   mayDecide: boolean;
 }) {
   const { bump } = useRefresh();
-  const busy = runs.some((run) => isRunActive(run.status));
+  const latest = runs.find(run => isRunActive(run.status)) ?? runs[0];
+  const busy = latest && isRunActive(latest.status);
+  const result = runs.find(run => run.status === 'succeeded' && run.result?.trim());
   return (
     <div className="stack">
+      {latest && (
+        <div className="card">
+          <strong>{latest.agentId} · {latest.status.replace('_', ' ')}</strong>
+          <p>{busy ? 'Follow the active run below.' : latest.status === 'succeeded'
+            ? 'Review the result and check for pending decisions.'
+            : 'Inspect the stopped run and its effects before starting another run.'}</p>
+          {result?.result && <p>Last useful result from {result.agentId} · {result.result.slice(0, 240)}</p>}
+        </div>
+      )}
       {mayDecide && runner?.enabled && !busy && <StartRunForm caseId={caseId} runner={runner} onStarted={bump} />}
       {mayDecide && runner && !runner.enabled && runs.length === 0 && (
         <p className="muted small">
@@ -344,7 +366,7 @@ export function AgentRuns({
           key={run.id}
           run={run}
           mayDecide={mayDecide}
-          defaultCollapsed={index > 0 || run.status === 'failed' || run.status === 'cancelled' || run.status === 'timed_out' || run.status === 'interrupted'}
+          defaultCollapsed={index > 0}
         />
       ))}
     </div>

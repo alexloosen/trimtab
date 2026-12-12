@@ -26,7 +26,7 @@ function IncidentActions({ incident }: { incident: IncidentDetail }) {
   const { bump } = useRefresh();
   const [note, setNote] = useState('');
   const [resolution, setResolution] = useState('');
-  const [release, setRelease] = useState(true);
+  const [release, setRelease] = useState(false);
   const [state, setState] = useState<{ busy: boolean; error: string | null }>({ busy: false, error: null });
   // Lifting a halt is an admin's call (ADR 0014).
   const mayRelease = incident.switch !== null && (incident.switch.kind !== 'halt' || can(user, 'admin'));
@@ -97,9 +97,15 @@ function IncidentActions({ incident }: { incident: IncidentDetail }) {
           }}
         >
           <label className="field">
-            <span>Resolve: what was done</span>
+            <span>What did you do to resolve this incident?</span>
             <textarea rows={3} value={resolution} onChange={(e) => setResolution(e.target.value)} required disabled={state.busy} />
           </label>
+          {incident.switch && (
+            <p className="hint">
+              {mayRelease && release ? 'Resuming permits new work. Held approved actions can run again. Skipped triggers stay skipped.'
+                : 'Resolving leaves the current controls unchanged. Review held actions before resuming.'}
+            </p>
+          )}
           {incident.switch && mayRelease && (
             <label className="check">
               <input type="checkbox" checked={release} onChange={(e) => setRelease(e.target.checked)} disabled={state.busy} />
@@ -141,7 +147,11 @@ export function IncidentView({ id }: { id: string }) {
       </PageHeader>
 
       <section className="section">
+        <h2>{data.resolved ? 'Review recovery' : data.containedAt ? 'Check the impact before resuming' : 'Contain the incident'}</h2>
         <div className="card message">
+          {data.switch && <p><ActorName actor={data.openedBy} /> {switchLabel(data.switch)} when this incident opened.</p>}
+          {data.switch?.kind === 'agent' && <a href={`#/agents/${encodeURIComponent(data.switch.agentId)}`}>Check current agent status</a>}
+          {data.switch && data.switch.kind !== 'agent' && <p>Check the global controls for the current state. Skipped triggers remain skipped.</p>}
           {data.summary ? <p className="mail-body">{data.summary}</p> : <p className="muted small">No summary.</p>}
           <p className="small">
             {data.agentId && (
@@ -149,7 +159,7 @@ export function IncidentView({ id }: { id: string }) {
                 Agent <code>{data.agentId}</code> ·{' '}
               </>
             )}
-            {data.switch ? `It ${switchLabel(data.switch)}.` : 'It flipped no kill switch.'}
+            {!data.switch && 'No control was engaged by this incident.'}
             {data.containedAt && (
               <>
                 {' '}
@@ -168,7 +178,7 @@ export function IncidentView({ id }: { id: string }) {
 
       {data.links.length > 0 && (
         <section className="section">
-          <h2>What it is about</h2>
+          <h2>Affected work</h2>
           <ul className="link-list">
             {data.links.map((link) => (
               <li key={`${link.type}:${link.id}`}>

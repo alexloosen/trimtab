@@ -99,6 +99,8 @@ interface UserRowProps {
 function UserRow({ user, isSelf, onEditContact, onAskReset, onError }: UserRowProps) {
   const { bump } = useRefresh();
   const toast = useToast();
+  const { tenant } = useSession();
+  const [confirmDisable, setConfirmDisable] = useState(false);
   const [busy, setBusy] = useState(false);
 
   async function run(task: () => Promise<unknown>, successMessage: string) {
@@ -153,15 +155,22 @@ function UserRow({ user, isSelf, onEditContact, onAskReset, onError }: UserRowPr
             className="button small"
             disabled={busy || isSelf}
             title={isSelf ? 'You cannot disable yourself' : undefined}
-            onClick={() =>
-              void run(
-                () => api.updateUser(user.id, { status: user.status === 'active' ? 'disabled' : 'active' }),
-                user.status === 'active' ? `Disabled ${user.id}.` : `Enabled ${user.id}.`,
-              )
-            }
+            onClick={() => user.status === 'active' ? setConfirmDisable(true)
+              : void run(() => api.updateUser(user.id, { status: 'active' }), `Enabled ${user.id}.`)}
           >
             {user.status === 'active' ? 'Disable' : 'Enable'}
           </button>
+          <ConfirmDialog
+            open={confirmDisable}
+            title={`Disable ${user.displayName}?`}
+            message={`This ends all sessions for ${user.id} in ${tenant.name} and prevents new sign-ins here. Other tenants keep their own accounts.`}
+            confirmLabel="Disable account"
+            danger
+            busy={busy}
+            onCancel={() => setConfirmDisable(false)}
+            onConfirm={() => void run(() => api.updateUser(user.id, { status: 'disabled' }), `Disabled ${user.id}.`)
+              .finally(() => setConfirmDisable(false))}
+          />
           <button type="button" className="button small" disabled={busy} onClick={onEditContact}>
             Email
           </button>
@@ -176,7 +185,7 @@ function UserRow({ user, isSelf, onEditContact, onAskReset, onError }: UserRowPr
 
 /** People and their roles. Admins only; the server refuses everyone else. */
 export function UsersView() {
-  const { user: me } = useSession();
+  const { user: me, tenant } = useSession();
   const toast = useToast();
   const { version, bump } = useRefresh();
   const users = useResource(`users:${version}`, api.users);
@@ -208,7 +217,7 @@ export function UsersView() {
     <>
       <PageHeader
         title="Users"
-        subtitle="Manage people, roles, and email notification addresses. Every change is recorded in the audit log."
+        subtitle={`Manage access in ${tenant.name}. Auditors can read, approvers also decide and admins manage settings and people.`}
         actions={
           <button type="button" className="button primary" onClick={() => setAddOpen(true)}>
             <PlusIcon size={15} />

@@ -853,6 +853,15 @@ details[open] > summary {
   font-size: 13px;
 }
 
+.inbox-group {
+  margin: 12px;
+  font-size: 14px;
+}
+
+.inbox-back {
+  display: none;
+}
+
 .inbox-workspace {
   display: grid;
   grid-template-columns: minmax(270px, 340px) minmax(0, 1fr);
@@ -977,9 +986,14 @@ details[open] > summary {
 
   .inbox-list {
     position: static;
-    max-height: 260px;
+    max-height: none;
   }
 
+  .inbox-back {
+    display: block;
+  }
+
+  .has-selection .inbox-list,
   .inbox-shortcuts-bar {
     display: none;
   }

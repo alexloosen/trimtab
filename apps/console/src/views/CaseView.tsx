@@ -1,11 +1,12 @@
 ﻿import type { Action, AgentRun } from '@trimtab/core';
-import { caseReference, commitsIn, githubBranchUrl, shortSha } from '@trimtab/core/domain';
+import { caseReference, commitsIn, githubBranchUrl, isRunActive, shortSha } from '@trimtab/core/domain';
 import { useState, type FormEvent } from 'react';
 import { api, type RunnerInfo } from '../api.ts';
 import { ActionCard } from '../components/ActionCard.tsx';
 import { AgentRuns } from '../components/AgentRuns.tsx';
 import { CasePipelineSection } from '../components/CasePipelineSection.tsx';
 import { CaseTraceabilityBar } from '../components/CaseTraceabilityBar.tsx';
+import { ExecutionHolds } from '../components/ExecutionHolds.tsx';
 import { Conversation } from '../components/Conversation.tsx';
 import { PullRequests } from '../components/PullRequests.tsx';
 import { Timeline } from '../components/Timeline.tsx';
@@ -18,6 +19,7 @@ import { ConfirmDialog, Modal } from '../components/ui/Modal.tsx';
 import { Switch, Tabs } from '../components/ui/Primitives.tsx';
 import { useToast } from '../components/ui/Toast.tsx';
 import { ActorName, Time } from '../components/values.tsx';
+import { caseProgress } from '../lib/case-progress.ts';
 import { useRefresh } from '../lib/refresh.ts';
 import { useResource } from '../lib/resource.ts';
 import { can, useSession } from '../lib/session.ts';
@@ -59,6 +61,9 @@ function RestartCaseModal({
   caseId,
   caseTitle,
   lastRun,
+  activeRuns,
+  pendingRules,
+  queued,
   defaultTask,
   runner,
   onRestarted,
@@ -68,6 +73,9 @@ function RestartCaseModal({
   caseId: string;
   caseTitle: string;
   lastRun: AgentRun | undefined;
+  activeRuns: AgentRun[];
+  pendingRules: string[];
+  queued: Action[];
   defaultTask: string;
   runner: RunnerInfo | undefined;
   onRestarted: (startedRole: string | null) => void;
@@ -123,11 +131,16 @@ function RestartCaseModal({
       }
     >
       <form id="restart-case-form" className="stack" onSubmit={submit}>
+        <ul>
+          <li>Cancel {activeRuns.length} active runs{activeRuns.length > 0 && ' · ' + activeRuns.map(run => run.agentId).join(', ')}</li>
+          <li>Skip {pendingRules.length} pending trigger{pendingRules.length === 1 ? '' : 's'}{pendingRules.length > 0 && ' · ' + pendingRules.join(', ')}</li>
+          <li>{clearQueued ? 'Reject' : 'Keep'} {queued.length} queued actions{queued.length > 0 && ' · ' + queued.map(action => action.type).join(', ')}</li>
+        </ul>
         <Switch
           checked={clearQueued}
           onChange={setClearQueued}
-          label="Reject queued actions & skip pending triggers"
-          description="Clears stale actions waiting in the inbox so the case starts cleanly."
+          label="Reject queued actions"
+          description="Turn this off to keep pending decisions. Restart always skips pending triggers and resumes the case pipeline."
           disabled={busy}
         />
 
@@ -266,7 +279,11 @@ export function CaseView({ id }: { id: string }) {
   const toast = useToast();
   const detail = useResource(`case:${id}:${version}`, () => api.case(id));
   const actions = useResource(`case-actions:${id}:${version}`, () => api.caseActions(id), 5000);
-  const audit = useResource(`case-audit:${id}:${version}`, () => api.audit({ caseId: id, limit: 1000 }), 5000);
+  const [moreHistory, setMoreHistory] = useState(true);
+  const [history, setHistory] = useState<import('@trimtab/core').AuditEntry[]>([]);
+  const [loadingHistory, setLoadingHistory] = useState(false);
+  const [historyError, setHistoryError] = useState<Error>();
+  const audit = useResource(`case-audit:${id}:${version}`, () => api.audit({ caseId: id, order: 'desc', limit: 50 }), 10000);
   const messages = useResource(`case-messages:${id}:${version}`, () => api.caseMessages(id), 10000);
   const runs = useResource(`case-runs:${id}:${version}`, () => api.caseRuns(id), 3000);
   const runner = useResource('runner', api.runner);
@@ -299,7 +316,22 @@ export function CaseView({ id }: { id: string }) {
   // Deduplicate: PRs already shown inside a unified queued pr.merge decision card aren't repeated below.
   const standalonePrs = prList.filter((pr) => !queuedMergeKeys.has(`${pr.repo}#${pr.number}`));
   const runList = runs.data ?? [];
-  const auditEntries = audit.data?.entries ?? [];
+  const recent = audit.data?.entries ?? [];
+  const auditEntries = [...new Map([...recent, ...history].map(entry => [entry.seq, entry])).values()];
+  const cursor = auditEntries.at(-1)?.seq;
+  async function olderEvents() {
+    setLoadingHistory(true);
+    setHistoryError(undefined);
+    try {
+      const page = await api.audit({ caseId: id, order: 'desc', beforeSeq: cursor, limit: 50 });
+      setHistory([...auditEntries, ...page.entries]);
+      setMoreHistory(page.entries.length === 50);
+    } catch (error) {
+      setHistoryError(error instanceof Error ? error : new Error(String(error)));
+    } finally {
+      setLoadingHistory(false);
+    }
+  }
   const showPipeline = Boolean(casePipeline.data && (pipelineInfo.data?.enabled || casePipeline.data.triggers.length > 0));
   const conversationCount = messageList.length + decisionCommentCount;
   const verificationList = verifications.data ?? [];
@@ -330,15 +362,16 @@ export function CaseView({ id }: { id: string }) {
         title={detail.data.title}
         actions={
           isAdmin ? (
-            <div className="row" style={{ gap: 8 }}>
-              <button type="button" className="button small" onClick={() => setRestartOpen(true)}>
+            <details>
+              <summary>Restart or delete</summary>
+              <button type="button" className="button small" disabled={!actions.data || !runs.data || !casePipeline.data || !!actions.error || !!runs.error || !!casePipeline.error} onClick={() => setRestartOpen(true)}>
                 Restart case
               </button>
               <button type="button" className="button small danger" onClick={() => setDeleteOpen(true)}>
                 <TrashIcon size={14} />
                 Delete
               </button>
-            </div>
+            </details>
           ) : undefined
         }
         subtitle={
@@ -359,6 +392,22 @@ export function CaseView({ id }: { id: string }) {
           </span>
         }
       />
+
+      {actions.error || runs.error || casePipeline.error ? (
+        <p className="callout warn">Case status unavailable. Refresh before deciding.</p>
+      ) : actions.data && runs.data && casePipeline.data ? (
+        <div className="card card-pad stack-sm" style={{ marginBottom: 12 }}>
+          <strong>{casePipeline.data.stage ?? 'Case progress'}</strong>
+          <p>{caseProgress({
+            status: detail.data.status, pipelinePaused: !!casePipeline.data.paused, queuedCount: queued.length,
+            failedCount: allActions.filter(action => action.status === 'failed').length, latestRun: runList[0] ?? null,
+          })}</p>
+          <div className="row">
+            {runList.length > 0 && <button className="button small" type="button" onClick={() => setTab('runs')}>Inspect runs</button>}
+            {queued.length > 0 && <button className="button small" type="button" onClick={() => setTab('overview')}>Review decisions</button>}
+          </div>
+        </div>
+      ) : <p>Loading case progress…</p>}
 
       {delivery.error && <ErrorNote error={delivery.error} />}
       {delivery.data?.separate && (
@@ -384,6 +433,7 @@ export function CaseView({ id }: { id: string }) {
         onUpdated={bump}
       />
 
+      {allActions.some(action => action.status === 'approved') && <ExecutionHolds />}
       {queued.length > 0 && tab !== 'overview' && (
         <div className="callout warn" style={{ marginBottom: 16 }}>
           <div className="row-between">
@@ -415,22 +465,25 @@ export function CaseView({ id }: { id: string }) {
 
       {tab === 'overview' && (
         <div className="stack">
-          {queued.length > 0 && (
-            <section className="section" style={{ marginTop: 0 }}>
-              <h2>Waiting for a decision ({queued.length})</h2>
-              <div className="stack">
-                {queued.map((action) => (
-                  <ActionCard key={action.id} action={action} pullRequests={prList} unifiedPr={action.type === 'pr.merge'} />
-                ))}
-              </div>
-            </section>
-          )}
+          {[false, true].map(waiting => {
+            const group = queued.filter(action => Boolean(action.waitingForReview) === waiting);
+            return group.length > 0 && (
+              <section key={String(waiting)} className="section" style={{ marginTop: 0 }}>
+                <h2>{waiting ? 'Waiting for review' : 'Ready for decision'} ({group.length})</h2>
+                <div className="stack">
+                  {group.map(action => (
+                    <ActionCard key={action.id + '-' + action.revision} action={action} pullRequests={prList} unifiedPr={action.type === 'pr.merge'} />
+                  ))}
+                </div>
+              </section>
+            );
+          })}
 
           {conversationCount > 0 && (
-            <section className="section" style={{ marginTop: queued.length > 0 ? undefined : 0 }}>
-              <h2>Conversation ({conversationCount})</h2>
+            <details className="card card-pad">
+              <summary>Conversation and past decisions ({conversationCount})</summary>
               <Conversation messages={messageList} actions={allActions} />
-            </section>
+            </details>
           )}
 
           {can(user, 'approver') && (
@@ -496,6 +549,7 @@ export function CaseView({ id }: { id: string }) {
                         </td>
                         <td>
                           <StatusBadge status={a.status} />
+                          {a.execution?.result?.simulated === true && <span className="badge">Simulated</span>}
                         </td>
                         <td>{a.decision ? <ActorName actor={a.decision.by} /> : <span className="muted">—</span>}</td>
                         <td>
@@ -540,6 +594,8 @@ export function CaseView({ id }: { id: string }) {
           <p className="muted small">Straight from the audit log: who did what, under which policy version.</p>
           {audit.error && <ErrorNote error={audit.error} />}
           {audit.data && <Timeline entries={auditEntries} actions={byId} />}
+          {historyError && <ErrorNote error={historyError} />}
+          {moreHistory && recent.length === 50 && <button className="button" disabled={loadingHistory} onClick={olderEvents}>Load older events</button>}
         </section>
       )}
 
@@ -548,7 +604,10 @@ export function CaseView({ id }: { id: string }) {
           open={restartOpen}
           caseId={id}
           caseTitle={detail.data.title}
-          lastRun={runList.at(-1)}
+          lastRun={runList[0]}
+          activeRuns={runList.filter(run => isRunActive(run.status))}
+          pendingRules={casePipeline.data?.triggers.filter(trigger => trigger.status === 'pending').map(trigger => trigger.rule) ?? []}
+          queued={queued}
           defaultTask={messageList[0]?.text ?? detail.data.title}
           runner={runner.data}
           onRestarted={(startedRole) => {
