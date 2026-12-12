@@ -26,6 +26,7 @@ import { pipelineEventOf } from './pipeline-events.ts';
 
 export interface PipelineOptions {
   allowSimulated?: boolean;
+  separateRelease?: boolean;
   /** The pipeline to follow; null turns the engine off. */
   pipeline: Pipeline | null;
   pollMs: number;
@@ -127,7 +128,7 @@ export class PipelineService {
     const fired: FiredRule[] = [];
     for (const entry of entries) {
       const event = await pipelineEventOf(this.#pool, entry, this.#options.allowSimulated);
-      if (!event) continue;
+      if (!event || (event.name === 'pr.merged' && this.#options.separateRelease)) continue;
       for (const rule of rulesFor(pipeline, event)) {
         if (rule.propose) {
           fired.push({

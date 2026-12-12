@@ -6,6 +6,7 @@ import { buildApp, type TenantOptions } from './app.ts';
 import { anchorFileFor, describePolicyFile, loadInstallationConfig } from './config.ts';
 import { consoleBuildWarning } from './console-build.ts';
 import { FileAnchorSink, PolicyService, StoredPolicy, type Services } from './services/index.ts';
+import { releaseFeeds } from './services/delivery-service.ts';
 import { identityGateway } from './services/identity-gateway.ts';
 import { SecretBox } from './settings/secret-box.ts';
 import { RESTART_EXIT_CODE, SUPERVISED_VARIABLE } from './supervisor.ts';
@@ -16,6 +17,7 @@ import { tenantsDirOf } from './tenant-config.ts';
 // the database (e.g. a mail sender or GitHub repos set in the console) never block startup.
 const config = loadInstallationConfig();
 const gateway = identityGateway(process.env);
+const feeds = releaseFeeds(process.env.TRIMTAB_RELEASE_FEEDS);
 const installation = new Installation(config.databaseUrl);
 // Acquire before migrations, tenant construction and any attempt to recover abandoned runs.
 await installation.acquireOwnership(() => {
@@ -138,6 +140,7 @@ const app = buildApp({
   secureCookies: config.secureCookies,
   sessionHours: config.sessionHours,
   gateway,
+  releaseFeeds: feeds,
   consoleDir: config.consoleDir,
   anchorIntervalMs: config.anchorMinutes * 60_000,
   runBackgroundJobs: true,

@@ -58,6 +58,8 @@ export async function pipelineEventOf(pool: Pool, entry: AuditEntry, allowSimula
   if (pullRequestEvent) return event(pullRequestEvent, { repo: text(payload.repo) });
 
   switch (entry.eventType) {
+    case 'delivery.delivered':
+      return event('delivery.delivered', { repo: text(payload.repo), environment: text(payload.environment) });
     case 'case.opened':
       return event('case.opened', { source: text(payload.source) });
     case 'message.received':

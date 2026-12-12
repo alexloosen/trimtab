@@ -33,6 +33,7 @@ export const PIPELINE_EVENTS = {
   'pr.commented': { repo: 'string', author: 'string', fromTrimtab: 'boolean', agent: 'string' },
   /** A review was submitted: approved, changes_requested, commented or dismissed. */
   'pr.reviewed': { repo: 'string', author: 'string', verdict: 'string', fromTrimtab: 'boolean' },
+  'delivery.delivered': { repo: 'string', environment: 'string' },
   'pr.merged': { repo: 'string' },
   'pr.closed': { repo: 'string' },
   /** Someone commented on a synced GitHub issue. */

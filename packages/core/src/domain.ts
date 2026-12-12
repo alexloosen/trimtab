@@ -872,3 +872,25 @@ export function normalizeRepoPaths(paths: readonly string[]): string[] {
   }
   return result;
 }
+
+export const DELIVERY_STAGES = ['tested', 'deployed', 'verified', 'delivered', 'failed', 'rolled_back'] as const;
+export type DeliveryStage = (typeof DELIVERY_STAGES)[number];
+
+export interface DeliveryEvent {
+  stage: DeliveryStage;
+  repo: string;
+  pr: number;
+  commit: string;
+  artifact: string;
+  environment: string;
+  restoredArtifact?: string;
+  incidentId?: string;
+}
+
+export function acceptsDeliveryStage(previous: DeliveryStage | undefined, next: DeliveryStage): boolean {
+  if (previous === undefined) return next === 'tested';
+  if (previous === 'tested') return next === 'deployed';
+  if (previous === 'deployed') return next === 'verified' || next === 'failed';
+  if (previous === 'verified') return next === 'delivered' || next === 'failed';
+  return previous === 'failed' && next === 'rolled_back';
+}

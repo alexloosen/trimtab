@@ -49,6 +49,7 @@ export interface AmendActionCommand {
  */
 export interface ActionEvents {
   consoleOnly?: boolean;
+  checkDelivery?: (action: ProposeActionCommand) => Promise<void>;
   approved?: (action: Action) => void;
   queued?: (action: Action) => void;
   /** Optional gate before notifying approvers of a queued action (e.g. hold `pr.merge` notice until automated review finishes). */
@@ -167,13 +168,16 @@ export class ActionService {
    */
   async propose(command: ProposeActionCommand): Promise<Action> {
     this.#catalog.validate(command);
+    await this.#events.checkDelivery?.(command);
     // Trimtab calls only its tenant's own n8n back, never an address a proposal names (ADR 0024).
     if (command.callbackUrl && !this.#events.acceptsCallback?.(command.callbackUrl)) {
       throw new ValidationError('callbackUrl must be a resume URL of this tenant’s n8n instance');
     }
     const evidence = this.#events.resolveEvidence ? await this.#events.resolveEvidence(command) : undefined;
     const proposal = { ...command, reversible: this.reversible(command.type), ...(evidence ? { evidence } : {}) };
-    const blocker = command.type === 'pr.merge' ? await this.#events.mergeBlocker?.(command) : null;
+    const deployment = command.type === 'deployment.promote' || command.type === 'deployment.rollback';
+    const blocker = deployment ? 'Staging changes require human authorization'
+      : command.type === 'pr.merge' ? await this.#events.mergeBlocker?.(command) : null;
     const shadow = !blocker && this.#shadows(command.type);
 
     const { action, tripped } = await proposeAction(this.#pool, command, async (client) => {

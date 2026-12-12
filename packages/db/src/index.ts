@@ -27,3 +27,4 @@ export * from './context-pack-store.ts';
 export * from './role-improvement-store.ts';
 export * from './shadow-store.ts';
 export * from './followup-store.ts';
+export * from './delivery-store.ts';

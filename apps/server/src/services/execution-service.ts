@@ -57,6 +57,7 @@ export const DEFAULT_EXECUTION_OPTIONS: ExecutionOptions = {
  */
 /** What other services hear about from execution. */
 export interface ExecutionHooks {
+  checkDelivery?: (action: Action) => Promise<void>;
   retryNotice?: (action: Action, recipient: string) => Promise<boolean>;
   requiredRealActions?: readonly string[];
   beforeMerge?: (action: Action) => Promise<void>;
@@ -116,6 +117,7 @@ export class ExecutionService {
     const mode = this.modeFor(action.type);
     let result: ConnectorResult | null | undefined;
     try {
+      if (!reconcile) await this.#hooks.checkDelivery?.(action);
       if (!reconcile && action.type === 'pr.merge') await this.#hooks.beforeMerge?.(action);
       if (mode === 'unavailable') throw new Error('Connector unavailable for ' + action.type);
       const connector = this.#catalog.connectorFor(action.type);

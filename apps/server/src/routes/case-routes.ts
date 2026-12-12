@@ -2,6 +2,8 @@ import {
   actorOf,
   AGENT_ID_PATTERN_SOURCE,
   isRunActive,
+  DELIVERY_STAGES,
+  type DeliveryEvent,
   VERIFICATION_KINDS,
   VERIFICATION_STATUSES,
   type PullRequestReviewVerdict,
@@ -13,7 +15,7 @@ import {
 } from '@trimtab/core';
 import type { FastifyPluginAsync } from 'fastify';
 import { assertMayOpenCase, assertRunScope } from '../services/index.ts';
-import { actorOfCaller, callerOf, humanOf, requireAgentOrRole, requireRole, servicesOf } from './auth.ts';
+import { actorOfCaller, callerOf, humanOf, agentCallerOf, requireAgent, requireAgentOrRole, requireRole, servicesOf } from './auth.ts';
 import { ID_PARAMS, UUID, type IdParams } from './schemas.ts';
 
 interface AddNoteBody {
@@ -180,6 +182,27 @@ const OPEN_CASE_BODY = {
  */
 export const caseRoutes: FastifyPluginAsync = async (api) => {
   const read = { onRequest: requireRole('auditor') };
+
+  api.get<{ Params: IdParams }>('/cases/:id/delivery', { ...read, schema: { params: ID_PARAMS } },
+    request => servicesOf(request).delivery.history(request.params.id));
+
+  const digest = { type: 'string', pattern: '^sha256:[a-f0-9]{64}$' };
+  api.post<{ Params: IdParams; Body: DeliveryEvent }>('/cases/:id/delivery', {
+    onRequest: requireAgent(),
+    schema: { params: ID_PARAMS, body: {
+      type: 'object', additionalProperties: false, required: ['stage', 'repo', 'pr', 'commit', 'artifact', 'environment'],
+      properties: {
+        stage: { enum: DELIVERY_STAGES }, repo: { type: 'string', maxLength: 200 }, pr: { type: 'integer', minimum: 1 },
+        commit: { type: 'string', pattern: '^[a-f0-9]{40}([a-f0-9]{24})?$' }, artifact: digest,
+        environment: { type: 'string', maxLength: 60 }, restoredArtifact: digest, incidentId: UUID,
+      },
+    } },
+  }, async request => {
+    const { services, agent, run } = agentCallerOf(request);
+    assertRunScope(run, request.params.id);
+    const token = request.headers.authorization?.replace(/^Bearer\s+/i, '') ?? '';
+    return services.delivery.record(request.params.id, request.body, agent.id, token);
+  });
 
   api.get('/cases', read, async (request) => servicesOf(request).cases.list());
 

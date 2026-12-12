@@ -13,6 +13,7 @@ import type {
   CasePipeline,
   CaseSummary,
   ChainStatus,
+  DeliveryEvent,
   CockpitOverview,
   ConnectionTestResult,
   ConnectorActionTypeView,
@@ -297,6 +298,7 @@ export const api = {
   updateCaseLink: (id: string, body: { externalRef?: string | null; url?: string | null }) =>
     request<Case>('PATCH', `/cases/${id}`, body),
   caseArtifacts: (id: string) => request<CaseArtifact[]>('GET', `/cases/${id}/artifacts`),
+  delivery: (id: string) => request<{ separate: boolean; events: DeliveryEvent[] }>('GET', `/cases/${id}/delivery`),
   caseVerifications: (id: string) => request<VerificationArtifact[]>('GET', `/cases/${id}/verifications?summary=true`),
   verificationDetail: (id: string, artifact: string) => request<VerificationArtifact[]>('GET', `/cases/${id}/verifications?artifact=${artifact}`),
   caseActions: (id: string) => request<Action[]>('GET', `/cases/${id}/actions`),

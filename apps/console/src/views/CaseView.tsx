@@ -275,6 +275,7 @@ export function CaseView({ id }: { id: string }) {
   const casePipeline = useResource(`case-pipeline:${id}:${version}`, () => api.casePipeline(id), 3000);
   const pullRequests = useResource(`case-pull-requests:${id}:${version}`, () => api.casePullRequests(id), 10000);
   const artifacts = useResource(`case-artifacts:${id}:${version}`, () => api.caseArtifacts(id), 10000);
+  const delivery = useResource('delivery:' + id, () => api.delivery(id), 15000);
   const verifications = useResource(`case-verifications:${id}:${version}`, () => api.caseVerifications(id), 10000);
   const [tab, setTab] = useState<CaseTab>('overview');
   const [restartOpen, setRestartOpen] = useState(false);
@@ -358,6 +359,23 @@ export function CaseView({ id }: { id: string }) {
           </span>
         }
       />
+
+      {delivery.error && <ErrorNote error={delivery.error} />}
+      {delivery.data?.separate && (
+        <section className="card card-pad stack-sm">
+          <h2>Release progress</h2>
+          <p>{prList.some(pr => pr.state === 'merged') ? 'Implemented · Merged' : prList.length ? 'Implemented · Awaiting merge' : 'Awaiting implementation'}</p>
+          {!delivery.data.events.length && <p>Awaiting deployment. Reporting back and ticket closure require verified delivery.</p>}
+          {delivery.data.events.map(event => (
+            <details key={event.stage}>
+              <summary>{event.environment} · {event.stage === 'rolled_back' ? 'Deployment rolled back' : event.stage}</summary>
+              <p>{event.repo} #{event.pr} · <code>{event.commit}</code></p>
+              <p>Artifact <code>{event.restoredArtifact ?? event.artifact}</code></p>
+              {event.incidentId && <a href={'#/incidents/' + event.incidentId}>Recovery incident</a>}
+            </details>
+          ))}
+        </section>
+      )}
 
       <CaseTraceabilityBar
         caseRecord={detail.data}

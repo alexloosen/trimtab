@@ -11,6 +11,7 @@ import { actionRoutes } from './routes/action-routes.ts';
 import { agentRoutes } from './routes/agent-routes.ts';
 import { auditRoutes } from './routes/audit-routes.ts';
 import { identifyCaller } from './routes/auth.ts';
+import type { ReleaseFeed } from './services/delivery-service.ts';
 import type { IdentityGateway } from './services/identity-gateway.ts';
 import { authRoutes } from './routes/auth-routes.ts';
 import { caseRoutes } from './routes/case-routes.ts';
@@ -131,6 +132,7 @@ export interface AppOptions extends TenantOptions {
   secureCookies?: boolean;
   sessionHours?: number;
   gateway?: IdentityGateway;
+  releaseFeeds?: Map<string, ReleaseFeed>;
   /** Options of the MCP endpoint for agents at /mcp. */
   mcp?: McpOptions;
   /**
@@ -230,6 +232,7 @@ export function buildApp(options: AppOptions): FastifyInstance {
     const services = createServices(tenantPool, tenantPolicy, {
       tenantId,
       auth: { sessionHours, gateway: options.gateway },
+      releaseFeed: options.releaseFeeds?.get(tenantId),
       execution: { ...DEFAULT_EXECUTION_OPTIONS, onError: logged(`Executor error${label}`) },
       anchoring: { intervalMs: anchorIntervalMs, onError: logged(`Anchoring error${label}`) },
       breakers: { ...DEFAULT_BREAKER_OPTIONS, onError: logged(`Breaker error${label}`) },

@@ -14,6 +14,7 @@ import { CaseService } from './case-service.ts';
 import { ChatApprovalService, DEFAULT_CHAT_APPROVAL_OPTIONS, type ChatApprovalOptions } from './chat-approval-service.ts';
 import { ConfigService, type ConfigServiceOptions } from './config-service.ts';
 import { ContextPackService } from './context-pack-service.ts';
+import { DeliveryService, type ReleaseFeed } from './delivery-service.ts';
 import { DEFAULT_EXECUTION_OPTIONS, ExecutionService, type ExecutionOptions } from './execution-service.ts';
 import { FirstAdminService } from './first-admin-service.ts';
 import { MessageService } from './message-service.ts';
@@ -111,6 +112,7 @@ export interface Services {
   /** Interactive Slack & Microsoft Teams T2 approval cards and signed callbacks (Phase 9.2). */
   chatApprovals: ChatApprovalService;
   readiness: () => Promise<{ ready: boolean; issues: string[]; metrics: Awaited<ReturnType<ExecutionService['metrics']>> }>;
+  delivery: DeliveryService;
   execution: ExecutionService;
   audit: AuditService;
   /** What the tenant is connected to and how it is set up, for people to see. */
@@ -133,6 +135,7 @@ export interface ServiceOptions {
   /** The tenant these services work for; `pool` must be that tenant's (ADR 0021). Default: the default tenant. */
   tenantId: string;
   auth: AuthOptions;
+  releaseFeed?: ReleaseFeed;
   /** The connectors that carry out actions; everything simulated by default. */
   catalog: ConnectorCatalog;
   execution: ExecutionOptions;
@@ -185,7 +188,9 @@ export function createServices(pool: Pool, policy: PolicySource, options: Partia
   // Policy changes are carried out by Trimtab itself, whatever the other connectors are.
   const catalog = (options.catalog ?? defaultCatalog()).with(new PolicyConnector(policyVersions));
   const requiredRealActions = options.config?.config?.requiredRealActions ?? [];
+  const delivery = new DeliveryService(pool, options.releaseFeed);
   const pipelineOptions = {
+    separateRelease: Boolean(options.releaseFeed),
     ...(options.pipeline ?? DEFAULT_PIPELINE_OPTIONS),
     allowSimulated: !requiredRealActions.length && !catalog.connectors().some(({ connector }) => connector.id !== 'policy' && connector.describe().real),
   };
@@ -203,6 +208,7 @@ export function createServices(pool: Pool, policy: PolicySource, options: Partia
     hasActiveReviewer: (caseId) => runs.hasActiveRun(caseId, 'reviewer'),
   });
   const execution = new ExecutionService(pool, catalog, options.execution ?? DEFAULT_EXECUTION_OPTIONS, {
+    checkDelivery: action => delivery.assertAllowed(action),
     retryNotice: (action, recipient) => approvals.retry(action, recipient),
     requiredRealActions,
     beforeMerge: action => pullRequests.assertMergeAllowed(action),
@@ -246,6 +252,7 @@ export function createServices(pool: Pool, policy: PolicySource, options: Partia
   // breakers (a held proposal trips one, a trip pauses the agent); the callbacks run later.
   const actions: ActionService = new ActionService(pool, policy, catalog, {
     consoleOnly,
+    checkDelivery: action => delivery.assertAllowed(action),
     // The executor only acts if its loop was started (see buildApp's runBackgroundJobs).
     approved: () => execution.kick(),
     queued: (action) => {
@@ -263,6 +270,7 @@ export function createServices(pool: Pool, policy: PolicySource, options: Partia
     },
     mergeBlocker: command => pullRequests.protectedMergeBlocker(command),
     beforeApprove: async (action) => {
+      await delivery.assertAllowed(action);
       if (action.type === 'pr.merge' && typeof action.target.repo === 'string' && typeof action.target.pr === 'number') {
         await pullRequests.assertMergeAllowed(action);
       }
@@ -354,6 +362,7 @@ export function createServices(pool: Pool, policy: PolicySource, options: Partia
     reports: new ReportService(pool, tenantId, policy, audit),
     approvals,
     chatApprovals,
+    delivery,
     readiness: async () => {
       const [metrics, status] = await Promise.all([execution.metrics(), audit.status()]);
       const issues: string[] = [];
