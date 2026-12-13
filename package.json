@@ -23,6 +23,7 @@
     "dev:server": "node --env-file-if-exists=.env --watch apps/server/src/server.ts",
     "dev:console": "npm run dev -w @trimtab/console",
     "build": "npm run build -w @trimtab/console",
+    "package:windows": "npm run build && node distribution/package.ts",
     "start": "node --env-file-if-exists=.env apps/server/src/main.ts",
     "trimtab": "node --env-file-if-exists=.env apps/server/src/cli.ts",
     "typecheck": "tsc -p tsconfig.json && tsc -p apps/console/tsconfig.json",
@@ -30,6 +31,7 @@
     "test": "node --env-file-if-exists=.env --test --test-concurrency=1 --test-timeout=60000 \"packages/*/test/**/*.test.ts\" \"apps/server/test/**/*.test.ts\"",
     "test:browser": "npm run build && node --test apps/console/test/*.browser.ts",
     "test:activity": "npm run build && node --env-file-if-exists=.env --test apps/console/test/activity.integration.ts",
+    "test:package": "node --env-file-if-exists=.env --test distribution/package.integration.ts",
     "test:n8n": "node --test apps/console/test/workflow-n8n.integration.ts",
     "screenshots": "npm run build && node apps/console/test/screenshots.ts",
     "check": "npm run lint && npm run typecheck && npm test"

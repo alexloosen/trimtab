@@ -467,6 +467,18 @@ for (const width of [390, 1280]) {
   }
 }
 
+test('a read-only workstation can find the shared address but cannot configure a workflow', async t => {
+  const page = await browser.newPage();
+  t.after(() => page.close());
+  const { responses, writes } = await fixture(page, 'auditor');
+  responses['/setup'] = { connectors: [], areas: [] };
+  await page.goto(url + '/#/settings/workflows');
+  await page.getByText('Open Trimtab on another workstation').press('Enter');
+  await page.getByText(/This address works only/).waitFor();
+  assert.equal(await page.getByRole('button', { name: 'New connection' }).count(), 0);
+  assert.deepEqual(writes, []);
+});
+
 for (const colorScheme of ['light', 'dark'] as const) {
   for (const width of [390, 1280]) {
     test(`the right external attempt owns its proposal, evidence and PR at ${width}px in ${colorScheme}`, async t => {

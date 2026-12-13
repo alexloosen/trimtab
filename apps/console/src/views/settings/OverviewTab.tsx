@@ -2,6 +2,7 @@ import type { ConnectorOverviewView, TenantConfigOverview } from '@trimtab/core'
 import { CpuIcon, GithubIcon, MailIcon, PipelineIcon, PlugIcon, WorkflowIcon } from '../../components/ui/Icons.tsx';
 import { GettingStarted } from './GettingStarted.tsx';
 import { StatusPill } from '../../components/ui/Primitives.tsx';
+import { useSession } from '../../lib/session.ts';
 
 export function OverviewTab({
   config,
@@ -13,12 +14,24 @@ export function OverviewTab({
   isAdmin: boolean;
 }) {
   const realConnectors = connectors.filter((c) => c.real && c.id !== 'policy');
+  const { tenant } = useSession();
   const simulatedCount = connectors.filter((c) => !c.real).reduce((sum, c) => sum + c.types.length, 0);
   const realActionCount = realConnectors.reduce((sum, c) => sum + c.types.length, 0);
   const readyRuntimes = config?.runtimes.providers.filter((p) => p.enabled && p.available) ?? [];
   return (
     <div className="stack">
       {isAdmin && config && <GettingStarted config={config} />}
+      <details className="card card-pad">
+        <summary>Open Trimtab on another workstation</summary>
+        <ol>
+          <li>Open <a href={location.origin}>{location.origin}</a> on the company network. Select project <strong>{tenant.id}</strong>.</li>
+          <li>Sign in with your own account. Ask an administrator for the auditor role to follow cases without deciding actions.</li>
+          <li>Bookmark Home or choose Install app in your browser menu when available. On a phone, use Add to Home Screen.</li>
+        </ol>
+        <p>Keep agent tokens on the workflow server. Reports continue when you close the console.</p>
+        {['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname) &&
+          <p className="error-note">This address works only on this computer. Ask for the shared HTTPS address.</p>}
+      </details>
       <div className="stat-grid">
         <div className="card stat-card">
           <span className="stat-label">Live integrations</span>

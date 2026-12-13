@@ -1,5 +1,15 @@
 # Installing Trimtab on a server
 
+For a shared Windows host, follow the [packaged setup and handover guide](shared-setup.md).
+The administrator needs the ZIP, a Node runtime, Docker Compose and an HTTPS proxy. Colleagues sign in through their browsers.
+Keep workflow credentials on n8n and database access on the service host.
+
+Maintainers build the distribution on Windows after `npm ci` using `npm run package:windows`.
+The output is `dist/Trimtab-Windows.zip` and its SHA-256 file. Distribute the checksum over a trusted channel.
+Run `npm run test:package` against the disposable test database after packaging. This opens two browser sessions
+on the extracted server, restarts that server and verifies continued reporting after the clients close.
+Run it separately from other tests that reset Postgres. [ADR 0049](decisions/0049-shared-distribution.md) covers the packaging trade-offs.
+
 How to run Trimtab for a team, on a server of its own or next to the pipeline it governs. The [README](../README.md) covers development; this guide covers an installation people rely on. Attaching an n8n pipeline is described in [pipeline.md](pipeline.md).
 
 Review [controlled trials and recovery](pilot-runbook.md) before upgrading. Migrations 032–038 are additive. Plan reviews, approval links and unpinned merges created by earlier versions need fresh review. Stop the previous server before starting this version. The installation requires a direct Postgres session for the ownership lock.

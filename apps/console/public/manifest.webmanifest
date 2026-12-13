@@ -1,0 +1,8 @@
+{
+  "name": "Trimtab",
+  "short_name": "Trimtab",
+  "start_url": "/",
+  "display": "standalone",
+  "theme_color": "#2f5bd3",
+  "icons": [{ "src": "/trimtab.svg", "sizes": "any", "type": "image/svg+xml" }]
+}
