@@ -24,7 +24,13 @@ The name comes from the trim tab, the small flap on a rudder that keeps a large 
 | **Risk tier** | Computed per action, see below. It decides: execute automatically, queue for a human, or reject. |
 | **Policy** | A declarative rule, versioned as YAML, with an author and an approval. The policy version is recorded with every action, which shows where accountability moved to. |
 | **Pipeline** | A state machine over cases, e.g. "customer request → release". State lives in the database and survives any restart. There are no waiting processes. |
-| **Case** | One run through a pipeline, e.g. one customer request. All actions, artifacts and approvals hang off it. |
+| **Case** | One request or ticket, which can span several workflow executions. Its actions, artifacts, runs and approvals stay together. |
+| **External run** | An attempt reported by an external workflow. Its credential identifies the reporter, who can name an agent and stage, report measurements or explain a skip. Observations cannot approve work or supply verification evidence. [Separate proposals and checks](reference.md#external-run-reports) can identify the attempt that produced them. |
+| **Contact lost** | A running workflow missed the expected confirmations. Its last stage remains visible and the outcome is unknown. A declared wait can stay open through a long approval. Check the [source execution](reference.md#case-activity) before starting more work. |
+| **Console offline** | The browser cannot confirm the server's current state. Reconnecting refreshes the screen. Work may have continued while the browser was offline. |
+| **Workflow connection** | A verified reporting agent, a business key and a selection of public input fields. Observe groups runs into cases. [Adding approval](shared-setup.md#add-a-governed-test-step) puts only the selected write under policy. |
+| **Test ledger** | One authenticated entry per executing guided action. A receipt proves this test effect. No payment or external finance operation takes place. |
+| **Step claim** | A [reservation](reference.md#external-step-claims) for one external attempt to start a step on a case. Polls share a request revision until the source deliberately advances it. The claim grants no action approval. A merged implementation can still have a failed deployment. |
 | **Audit log** | Append-only and hash-chained (each entry contains the previous entry's hash), so it is tamper-evident. It records who did what, why, under which policy. |
 | **Incident** | A failure detected by a rule or a human. It goes through contain, fix, postmortem and policy adjustment. |
 

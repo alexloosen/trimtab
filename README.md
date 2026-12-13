@@ -4,18 +4,22 @@
 
 Trimtab sits between your agents and systems such as GitHub, email and ticket boards. An agent proposes a structured action. A versioned YAML policy decides whether to allow it, ask a person or block it. Trimtab records the proposal, decision and outcome in a tamper-evident audit log.
 
-[Try it locally](#try-it) · [Console tour](#a-tour) · [Configure a project](#make-it-yours) · [API and CLI](docs/reference.md) · [Roadmap](docs/roadmap.md)
+[Try it locally](#try-it) · [Console tour](#a-tour) · [Connect n8n](#connect-an-n8n-workflow) · [Configure a project](#make-it-yours) · [API and CLI](docs/reference.md) · [Roadmap](docs/roadmap.md)
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/inbox-dark.png">
-  <img alt="Decision Inbox with a revised customer email ready for review, a pending policy change and a merge waiting for a reviewer." src="docs/images/inbox-light.png">
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/external-activity-phone-dark.png">
+  <source media="(max-width: 600px)" srcset="docs/images/external-activity-phone-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/external-activity-dark.png">
+  <img alt="Case TT-43 shows an implementer editing, a reviewer waiting for approval, and one pending decision." src="docs/images/external-activity-light.png">
 </picture>
 
-*The clarifier wants to email a customer. A reviewer has already edited the question. Revision 2 shows the proposed message, who changed it and how it would run. This example goes to the simulated Outbox.*
+*One ticket, two workers. The implementer last checked in 12 seconds ago. The reviewer is waiting for a decision on an email about workouts that cross midnight.*
 
 ## Try it
 
-Use Node.js 24 or later and Docker with Compose. Start in a fresh checkout with the default local database and no live integrations. The seed command writes three sample cases to the configured database.
+For a team, follow the [shared Windows setup guide](docs/shared-setup.md). One server runs Trimtab. Colleagues sign in from a browser and n8n can keep reporting after everyone closes the console.
+
+For a local demo, use Node.js 24 or later and Docker with Compose. Start in a fresh checkout with the default local database and no live integrations. The seed command writes three sample cases to the configured database.
 
 ```powershell
 npm ci
@@ -50,6 +54,7 @@ The **Outbox** records simulated actions that went through the normal approval a
 
 ## Why Trimtab
 
+- **One case per request.** Follow an [external workflow](docs/pipeline.md#report-external-activity) from the first report through retries and review. See who is working, who is waiting and when they last checked in.
 - **One place to make decisions.** Managed roles and external MCP or REST clients propose the same action types. Keep credentials for external effects with the connectors. A person reviews the exact revision and target that would run.
 - **Rules you can inspect.** Check an agent's grant, the first matching rule, evidence requirements and limits. Configure rate and spend budgets, automatic pauses, payload scanning and earned trust. A language model does not decide which rule applies.
 - **Recovery you can inspect before acting.** Pause an agent, pause the pipeline or halt execution. Preview which steps can be restored, which need a compensating action and which require manual work. Every proposed undo goes through policy.
@@ -72,23 +77,43 @@ flowchart LR
 
 ## A tour
 
-The screenshots show the built console in light and dark mode. A fictional fitness project includes examples beyond the three seed cases, such as a changed pull request and a verified staging release. All data comes from [local fixtures](apps/console/test/tour-data.ts).
+The screenshots show the built console in light and dark mode. The fictional fitness project and invoice workflow show examples beyond the three seed cases. All data comes from [local fixtures](apps/console/test/tour-data.ts).
 
 ### Find the next decision
 
-**Home** puts waiting decisions and blocked cases first. Here, three actions need review and the mobile date picker case has a paused pipeline. Open a case to investigate or go straight to **Inbox**.
+**Home** shows open runs, blockers, pending decisions and recent outcomes. The date filter has two active workers. The mobile date picker needs an operator to resume its pipeline. Four proposals await review in **Inbox**.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/cockpit-dark.png">
-  <img alt="Home lists three waiting actions and a paused case above collapsed run and spending details." src="docs/images/cockpit-light.png">
+  <img alt="Home shows two concurrent workers, a paused case, four decisions and a recent triage result." src="docs/images/cockpit-light.png">
 </picture>
 
 **Inbox** separates decisions you can make now from actions waiting for review. Use `J` and `K` to navigate, `O` to open the case, and `A`, `R` or `E` to approve, reject or edit when available. A refresh keeps the selected action and revision. If another reviewer changes the proposal, reopen the current revision before deciding.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/inbox-dark.png">
+  <img alt="Decision Inbox with a revised customer email ready for review, a pending policy change and a merge waiting for a reviewer." src="docs/images/inbox-light.png">
+</picture>
+
+*The clarifier wants to email a customer. A reviewer has already edited the question. Revision 2 shows the proposed message, who changed it and how it would run. This example goes to the simulated Outbox.*
+
 <details>
 <summary>Follow a case from the ticket to the decision and audit entry</summary>
 
-**Cases** shows the stage, blocker and next step. For the CSV export, the pull request is open and a new commit needs review. **Runs & Pipeline** shows the latest result, with live output and trigger history available on demand.
+**Cases** moves a case up when its workers report progress. Search by agent, stage, reference or title. Open the case for decisions, then **Runs & Pipeline** for output and trigger history.
+
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/activity-phone-dark.png">
+  <source media="(max-width: 600px)" srcset="docs/images/activity-phone-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/live-cases-dark.png">
+  <img alt="Cases shows both workers on the date filter, their confirmation times and the remaining decision." src="docs/images/live-cases-light.png">
+</picture>
+
+Home, Cases, the case header and Agents show the [same activity](docs/reference.md#case-activity). **Inspect runs** shows earlier attempts and their evidence. **Contact lost** means the outcome is unknown. Follow the source execution link and [check what happened](docs/reference.md#workflow-recovery) before starting more work.
+
+Scheduled workflows can [claim a step before calling a worker](docs/pipeline.md#claim-a-step-before-starting-work). A later poll skips an implementation whose linked PR has merged, even if the ticket still looks open. A deliberate reopen starts a new revision on the same case and goes through policy again.
+
+For the CSV export, the pull request is open and a new commit needs review.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/case-overview-dark.png">
@@ -110,6 +135,33 @@ The screenshots show the built console in light and dark mode. A fictional fitne
 </picture>
 
 </details>
+
+### Connect an n8n workflow
+
+In **Settings → Workflows**, [connect a reporting agent](docs/shared-setup.md#workflow-owner) and choose a field that identifies the work across executions. In **Observe** mode, two runs for invoice `INV-42` share a case. The workflow retains control of each step.
+
+<details>
+<summary>Preview the invoice fields and approval threshold</summary>
+
+Use a synthetic sample to preview what Trimtab will store. This invoice totals 125, above the approval threshold of 100. The sample stays in the browser.
+
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/workflows-phone-dark.png">
+  <source media="(max-width: 600px)" srcset="docs/images/workflows-phone-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/workflows-dark.png">
+  <img alt="The invoice preview shows reference INV-42, region West, revision 1 and a total of 125 that requires approval." src="docs/images/workflows-light.png">
+</picture>
+
+</details>
+
+To [add approval to one step](docs/shared-setup.md#add-a-governed-test-step), check delivery, publish the test executor in n8n and verify the return path. Here, only **Post invoice** can be blocked. The included executor writes to a test ledger. Replaying a revision creates no second approval or write.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/workflow-status-dark.png">
+  <img alt="Invoice intake has approval enabled. The last report arrived two minutes ago, two actions are pending and Disconnect is disabled." src="docs/images/workflow-status-light.png">
+</picture>
+
+*The connection has received four of the five report types. No failure report has arrived yet. Finish the two pending actions and reconcile open runs before disconnecting.*
 
 ### Check a permission and review a change
 
@@ -185,7 +237,7 @@ Projects can finish at merge or use a [separate release feed](docs/reference.md#
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/agent-assignments-dark.png">
-  <img alt="Agents list with managed roles, assigned models, an external client and missing permission links." src="docs/images/agent-assignments-light.png">
+  <img alt="Agents shows open runs above registered roles, assigned models, external clients and access controls." src="docs/images/agent-assignments-light.png">
 </picture>
 
 Open a role to see its track record. Repeated amendments and rejections can become a proposed change to its instructions. Review the linked cases and Markdown diff before applying it.
@@ -244,6 +296,7 @@ Start with **Settings → Overview → Set up a project**. The checklist links t
 | Define permissions | Review [the default policy](policies/default.yaml). After initialization the active version lives in Postgres. Use **Policy** to propose changes. |
 | Add people | Assign [tenant roles](docs/reference.md#people-and-roles) in **Users**. Personal contact preferences live in **Account**. Optional email, Slack and Teams approvals cover eligible T2 actions. T3 decisions use the console. |
 | Connect systems | In **Settings → Integrations**, test and save separately. Configure GitHub, SMTP/IMAP or [n8n](docs/pipeline.md). Check the **Action Catalog** for each type's execution mode. |
+| Connect a workflow | In **Settings → Workflows**, map a sample, check delivery and download the [n8n templates](docs/shared-setup.md#workflow-owner). |
 | Require real effects | Set `TRIMTAB_REQUIRED_REAL_ACTIONS` to a comma-separated list such as `mail.send,git.push`. A missing required connector holds affected work. Internal plan actions remain available. |
 | Choose runtimes | Configure [managed runs](docs/reference.md#agent-runs) with Claude Code, Codex CLI or Gemini CLI. Assign models, set sandbox limits and publish versioned context packs. |
 | Connect an external agent | Register it in **Agents** and save its one-time token. Use [MCP](docs/agents/claude-code.md) at `http://127.0.0.1:4100/mcp` or the [REST API](docs/reference.md#api). |
@@ -259,5 +312,8 @@ Start with **Settings → Overview → Set up a project**. The checklist links t
 | `npm run build` then `npm start` | Serve the built console and API together on port 4100. Stop the development server first. |
 | `npm run check` | Run lint, type checks, unit tests and integration tests. Start Postgres and GreenMail first. Tests reset the disposable database named by `DATABASE_URL_TEST`, which must end in `_test`. |
 | `npm run test:browser` | Build and test the console in Chrome at desktop and phone widths in both themes. See [usability checks](docs/usability.md). |
+| `npm run test:activity` | Measure how fast open console views pick up worker reports using the disposable test database. |
+| `npm run test:n8n` | Exercise the workflow templates in a [network-isolated n8n container](docs/pipeline.md). |
+| `npm run package:windows` | Build the [shared server ZIP](docs/shared-setup.md#server-owner) on Windows. |
 | `npm run screenshots` | Build the console and regenerate the light and dark README screenshots using local fixtures. Both browser commands support `CHROME_PATH` for a custom Chromium executable. |
 | `npm run trimtab -- --help` | List [CLI commands](docs/reference.md#command-line) for agents, people, policy, audit and tenants. |

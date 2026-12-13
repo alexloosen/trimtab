@@ -46,6 +46,13 @@ One short record per decision a newcomer would otherwise question. Records are n
 | [0040](0040-reviewed-merge-targets.md) | Reviewed merge targets and independent evidence | Accepted |
 | [0041](0041-operational-safety.md) | Audit verification, recovery and server ownership | Accepted |
 | [0042](0042-pilot-boundaries.md) | Pilot controls and release evidence | Provisional |
+| [0043](0043-external-run-reports.md) | Observe external runs on a case | Accepted |
+| [0044](0044-external-attempt-evidence.md) | Bind evidence to an external attempt when it is created | Accepted |
+| [0045](0045-external-step-claims.md) | Reserve a workflow step once per request revision | Accepted |
+| [0046](0046-case-activity.md) | Show concurrent work and release evidence together | Accepted |
+| [0047](0047-workflow-recovery.md) | Reconcile attempts independently of notifications | Accepted |
+| [0048](0048-guided-workflows.md) | Bind a guided workflow to one reporter and one test write | Accepted |
+| [0049](0049-shared-distribution.md) | Distribute the shared server as a Windows ZIP | Accepted |
 
 ## Template
 

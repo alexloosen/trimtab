@@ -1,8 +1,8 @@
 # Trimtab development plan
 
-[Roadmap](roadmap.md) · [Policy](#phase-11--policy-management) · [Everyday work](#phase-12--everyday-work) · [Merges](#phase-13--merge-integrity) · [Setup](#phase-14--setup-and-operations) · [Pilot](#phase-15--company-pilot) · [Delivery](#phase-16--delivery-and-scale)
+[Roadmap](roadmap.md) · [Workflow cockpit](#phase-17--live-workflow-cockpit-and-no-code-n8n-setup) · [Policy](#phase-11--policy-management) · [Everyday work](#phase-12--everyday-work) · [Merges](#phase-13--merge-integrity) · [Setup](#phase-14--setup-and-operations) · [Pilot](#phase-15--company-pilot) · [Delivery](#phase-16--delivery-and-scale)
 
-**Start with 11.1.** Work in numerical order. Each checkbox describes a reviewable outcome and a check a reviewer can repeat. Keep the product usable after every package. A request to “implement the next package” means the first unchecked item, including its tests, documentation and evidence.
+**Next up is [the Phase 17 handover](shared-setup.md#handover-check).** The engineering work through 17.7 is in place. Record the participant timing in 17.3 and the separate-host and operator checks in [Milestone B](#milestone-b--connect-another-workflow-without-coding) before closing the phase. Earlier unchecked items remain open and their rollout limits still apply.
 
 **Rollout limit.** Keep final merges in GitHub and production deployments in existing CI/CD throughout the pilot. Use synthetic cases and isolated test integrations for development. A completed UI package never grants additional authority to an agent or a person. Keep current personal installations usable. Apply stricter company requirements through an explicit deployment configuration and document any necessary migration.
 
@@ -28,6 +28,9 @@ Use these rules across the console.
 | Find failed checks and request changes on the right PR | One decision view, no hunting through the audit log |
 | Connect a test repository and discover what is simulated | Identify the missing dependency and next step without documentation |
 | Pause work and investigate an incident | Find the stop control from any view and explain the scope before confirming |
+| Identify who is working on a case after an earlier agent stopped | Name the current agent, stage and last confirmation in ten seconds from the case header, without opening history |
+| Decide whether to retry after a merge | Explain why a later poll skipped implementation and identify any outstanding delivery failure without restarting the agent |
+| Connect an existing n8n workflow from a second machine | See a test run on both machines and explain which steps require approval without writing code |
 
 For a pilot, aim for four of five first-time participants to finish each applicable task without coaching. A mistaken live action, wrong target or misunderstood approval blocks rollout regardless of speed. These are proposed targets. No user study has been run.
 
@@ -154,6 +157,77 @@ For a change, select **Clarifier → Send email → Require approval**. If the c
 
 - [x] **16.3 Measure capacity and remove repeated work.** Benchmark realistic queue sizes, long cases and multiple viewers. Share navigation and page requests, prevent overlapping polls, paginate history and fetch verification summaries without full screenshots. Lazy-load large editors. Compare API latency, database reads, queue delay, browser transfer and verifier CPU against baseline.
   - **Pass** — Record a reproducible load profile and before/after results. A long case still finds its newest review. Polling does not duplicate work or reset user input. Introduce parallel workers only if justified by measured demand and tested ownership, ordering and recovery.
+
+## Phase 17 – Live workflow cockpit and no-code n8n setup
+
+**In progress · 2026-12-13.** An operator should be able to open Home in the morning and see what ran overnight, what is running now, what failed and what needs a decision. An automation engineer should be able to connect an existing n8n workflow to that same view using the two products' interfaces.
+
+The [n8n connector](decisions/0024-n8n-connector.md) already handles proposals, execution and callbacks. [External references](decisions/0026-cases-for-things-in-other-systems.md) already connect several workflows to one case. A case lookup, an approval or a scheduled trigger alone cannot confirm that an agent started. Show only the activity the workflow or worker can confirm.
+
+| What the operator sees on the same case | What justifies it |
+| --- | --- |
+| Implementation approved · Waiting for worker | The decision is recorded. No worker has confirmed a start. |
+| Workflow running · Agent status unknown | n8n confirmed an execution. The worker has yet to report which agent is active. |
+| Implementer is editing · Running for 16 min · Last update 12 s ago | The external worker identified the current stage and recently confirmed activity. The interrupted planner stays in history. |
+| Contact lost · Last confirmed editing at 10:42 | The expected update is overdue. The outcome is unknown. Check the linked execution before retrying. |
+| Review requested · Open the pull request | The worker finished and a specific decision is waiting. |
+| Merged · Awaiting deployment | The exact PR merged. A later poll found the same ticket. The project still requires separate delivery evidence under 16.1. |
+
+**Ownership.** Keep the reporting contract, shared console and reusable n8n templates in Trimtab. Keep project-specific mappings, worker instrumentation and executor workflows in the worker repository. Use the same public integration contract for both milestones. Defer a separately distributed n8n node until the templates demonstrate a need for one.
+
+**Three capabilities.** An installation can combine them on the same case.
+
+| Capability | Responsibility |
+| --- | --- |
+| Observe | Record what an external workflow reports. Reports confer no approval, execution authority or trusted verification status. |
+| Govern | Route a selected effect through the Action Gateway before it happens. Retain the policy version, any human decision and the executor's result. |
+| Manage | Use Trimtab's existing runner for roles it launches. Keep controls and budget enforcement specific to work Trimtab can actually control. |
+
+### Milestone A – See work as it happens
+
+- [x] **17.1 Show a confirmed external run on a case.** Start with a regression fixture containing an interrupted managed planner and a running external implementer. Add a guarded reporting API for start, progress, waiting and terminal outcomes. Bind the reporting identity and tenant to the credential. Keep the reported agent or step distinct from the authenticated sender. Associate each execution and attempt with its case. Audit changes in the same transaction. Show current activity and the age of the last confirmation in the case header.
+  - **Pass** — The open case updates within ten seconds of receiving the start report, before any proposal. Reloading preserves the status. A workflow start alone leaves the agent unknown. Reusing the ticket opens no second case. Replaying a report creates no duplicate. Reject forged identities, cross-tenant access and attempts to update another reporter's run. No managed job is launched.
+  - **Skipped work** — Accept a structured reason such as `already_completed` even when no agent started. A skip supplies no passing or failing check and cannot establish completion by itself.
+  - **Implemented 2026-12-13** — [Reporting contract](reference.md#external-run-reports), [pipeline examples](pipeline.md#report-external-activity) and [local evidence](roadmap.md#evidence--2026-12-13).
+
+- [x] **17.2 Instrument the existing ticket workflow and worker.** Rehearse on an isolated copy. Compare published workflow versions with the worker files and check API compatibility. Follow nightly findings, triage, planning, editing, verification, review, publication, revision and closure on one ticket. Report the actual active agent, stage, start, periodic confirmation and outcome, including failures before a proposal. Link the n8n execution, governed actions, checks and artifacts. Include runtime, model, duration and cost when available. Bound and redact summaries before storage.
+  - **Pass** — A nightly regression, failed triage, retry and implementation all appear automatically on one case. A long worker call updates while n8n waits. Checks and the PR link to the right attempt. Unknown cost stays unknown. Empty polls and busy responses create no cases or failures.
+  - **Rehearsed 2026-12-13** — [Six executions on one synthetic ticket](roadmap.md#evidence--2026-12-13), [reporting v2](reference.md#external-run-reports) and [attempt links](decisions/0044-external-attempt-evidence.md). The published installation still needs an upgrade. No live rollout or participant trial took place.
+
+- [x] **17.2a Prevent a second implementation after a merge.** Let a participating workflow claim a step in Trimtab before calling the worker. Bind the claim to the authenticated tenant and caller. Check for active or completed work by case, step and request revision across execution IDs. Record a new claim and its audit entry in the same transaction as the check. Return a clear outcome of start, already running, already completed or needs reconciliation. Keep Observe passive and all existing action approvals in force.
+  - **Evidence** — The source workflow filters out done and closed tickets. For a stale selection, Trimtab checks the merge linked to that implementation, even if ticket closure is delayed. Another PR on the case, a simulated action or a planner's text cannot prove completion. An explicit reopen or new request starts a new revision under the usual approval rules. Tag changes and repeated polls leave the revision unchanged.
+  - **Pass** — In the isolated workflow, merge the PR, remove the PR tag, leave approval in place and poll again with a fresh execution ID. Repeat with a stale open ticket. Expect no agent call, proposal, failed verification, error tag or failure email. Test two simultaneous claims in Postgres. Only one can start. Reopen the ticket deliberately and verify one new implementation can start on the same case.
+  - **Implemented and rehearsed 2026-12-13** — [Step claims](reference.md#external-step-claims), [source revision and rollout](pipeline.md#claim-a-step-before-starting-work), [Postgres and workflow evidence](roadmap.md#evidence--2026-12-13). The ticket source explicitly advances a numeric field on reopen. Claims never expire automatically. See 17.4 for recovery and delayed alerts. No live rollout took place.
+
+- [x] **17.3 Give Home, Cases, the case header and Agents the same live status.** Show concurrent work, who owns each run, elapsed time, last confirmation, blockers and next action. Include recent outcomes on Home and update case ordering when external work progresses. Keep the Timeline for detail. Distinguish a worker waiting for approval from a worker that stopped reporting. Explain the scope of pause, cancel and restart before offering them. Warn about possible duplicate work when a run is active or contact was lost.
+  - **Pass** — On desktop and phone, an operator can name the active agent, stage and last confirmation within ten seconds without opening history. Two active workers remain visible alongside a pending decision. A stopped planner cannot hide a live implementer. An observer can follow the source execution without being offered unsupported controls.
+  - **After a merge** — Show a reported skip and its reason in history. Keep the confirmed merge and any remaining delivery step visible. The skip creates no warning or retry prompt. A failed deployment still names the failed step and offers the appropriate recovery action.
+  - **Implemented 2026-12-13** — [Shared status](reference.md#case-activity) and [automated evidence](usability.md#shared-case-activity--2026-12-13). Eight open Chrome views picked up two workers and a decision in 4.8 seconds. The one-minute contact warning changes no persisted state. See 17.4 for the confirmation interval.
+  - [ ] **Participant timing** — Verify that a person can identify the agent, stage and last confirmation within ten seconds at both widths without opening history. Browser timing measures only the screen update.
+
+- [x] **17.4 Recover from missing updates and uncertain outcomes.** Define the expected update interval, mark overdue runs as contact lost and show when the console itself is offline. Reconcile on reconnect. Keep attempts distinct, ignore duplicate or late updates that would reopen finished work and recover missed approval callbacks by action ID. Make reporting failures visible at the source. Keep observation retries separate from execution retries.
+  - **Pass** — Interrupt reporting mid-job, restart Trimtab, reconnect and deliver a delayed start after completion. The correct result survives. Drop a callback after a successful test write. Recovery produces one effect and one decision record. An uncertain write requires reconciliation before retry. Record the end-to-end rehearsal and outstanding gaps.
+  - **Recovery** — Disconnect a worker after it claims a step. Reconcile the outcome before granting another claim. Missing contact alone proves neither failure nor completion.
+  - **Alerts** — Designate one sender for each failure notice. Recheck the step and attempt before tagging a ticket or sending a notice, including retries. A delayed failure from a superseded attempt stays in history without an alert. Replay a genuine failure on the reopened ticket and verify one actionable alert identifies the current attempt. Test both Trimtab and the worker's own error branch.
+  - **Implemented and rehearsed 2026-12-13** — [Recovery contract](reference.md#workflow-recovery), [ADR 0047](decisions/0047-workflow-recovery.md) and [isolated evidence](roadmap.md#evidence--2026-12-13). The console owns the current failure alert. Governed worker failures send no independent PR diagnostic, error tag or mail. Only the test ledger has automated receipt reconciliation in this step. Uncertain provider writes remain held.
+
+### Milestone B – Connect another workflow without coding
+
+- [ ] **17.5 Set up a shared cockpit across machines.** Provide a packaged setup for a shared Trimtab service and a guided way to open or install the web console on each workstation. Support a separate n8n server. Explain required network paths, sign-in, permissions and credential ownership. Keep workflow credentials on the servers.
+  - **Pass** — An administrator and a read-only colleague on different machines see the same test case with the right controls. Setup needs no source checkout, build tools, hand-edited configuration or per-workstation database. Closing both clients leaves reporting active.
+  - [x] **Implemented 2026-12-13** — [Windows ZIP and workstation setup](shared-setup.md). Two independent Chrome sessions on one host shared the extracted server across a restart. Closing both left reporting active.
+  - [ ] **Deployment check** — Verify installation, HTTPS, restart supervision and access from two physical workstations with n8n on its own host.
+
+- [ ] **17.6 Connect a workflow in Observe mode.** Provide a guided connection in Settings and importable n8n steps for reporting starts, progress, waits, results and errors. Let the engineer select a stable business reference, title, source link and safe fields from sample input. Preview what will be stored. Check authenticated delivery with a harmless sample and show the last successful report, partial coverage and connection errors.
+  - **Pass** — A new operator connects an existing invoice workflow on the other server using forms and field pickers. Two executions for one invoice share a case. A different invoice gets its own. Test missing keys, revoked credentials and an unreachable server. No custom scripts, manual JSON or YAML, database access or worker-specific code are needed.
+  - [x] **Implemented 2026-12-13** — Settings offers field selection, a local preview, a delivery check, stock n8n exports, last report and partial coverage. [Automated evidence](roadmap.md#evidence--2026-12-13) includes separate cases, revoked tokens, missing keys and a failed return check.
+  - [ ] **Participant check** — A new operator connects the existing workflow from the separate n8n host without developer assistance.
+
+- [ ] **17.7 Add approval to one step and verify handover.** Offer a guided proposal, wait and executor template for a selected write. Test the return path before enabling it. Explain which steps are observed, which Trimtab can block and how to disconnect safely with pending work. Provide a repeatable installation and troubleshooting guide.
+  - **Pass** — In the isolated invoice workflow, require approval above a chosen threshold. Verify automatic, approved, rejected and timed-out paths. Approval produces one test write, rejection produces none and timeout cannot bypass policy. Other steps remain visible. A second operator repeats setup and identifies the approval boundary without help from a developer.
+  - **Repeat protection** — Offer the check from 17.2a in the template. Let the operator select the fields that identify an invoice and its revision. Run the same revision again under a fresh execution ID. It creates no second approval, write or failure notice. A corrected revision goes through policy again.
+  - [x] **Implemented 2026-12-13** — [Guided approval and test ledger](shared-setup.md#add-a-governed-test-step). An idle Observe connection keeps its cases when upgraded. Automatic, approved, rejected, expired, repeated and corrected requests were exercised against disposable Postgres. A disconnected n8n instance ran the template and its authenticated executor.
+  - [ ] **Handover check** — A second operator follows the [guide](shared-setup.md#handover-check) independently, identifies the boundary and demonstrates a safe disconnect.
 
 ## Completion and handover
 

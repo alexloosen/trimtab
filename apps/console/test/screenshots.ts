@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
 import { chromium, type Page } from 'playwright-core';
 import { preview } from 'vite';
-import { now, tourResponses } from './tour-data.ts';
+import { concurrentCase, invoiceConnection, now, tourResponses } from './tour-data.ts';
+
+const requested = process.argv.slice(2);
 
 async function tour(page: Page, url: string, theme: string) {
-  const fixtures = tourResponses();
+  const live = concurrentCase();
+  const fixtures: Record<string, unknown> = { ...live, ...tourResponses() };
   const issues: string[] = [];
   page.on('pageerror', error => issues.push(error.message));
   page.setDefaultTimeout(4500);
@@ -24,13 +27,16 @@ async function tour(page: Page, url: string, theme: string) {
   }
 
   async function capture(name: string, heading?: string) {
+    if (requested.length && !requested.includes(name)) return;
     const height: Record<string, number> = {
-      cockpit: 750, inbox: 1160, 'policy-change': 960, 'pull-review': 960, 'permission-check': 1060,
+      cockpit: 1150, inbox: 1160, 'policy-change': 960, 'pull-review': 960, 'permission-check': 1060,
       'policy-overview': 720, 'case-actions': 750, 'case-undo': 900, 'role-improvements': 850,
       'settings-hub': 940, 'policy-editor': 712, 'pipeline-preview': 704, 'case-overview': 1150,
-      incident: 1170, delivery: 760, outbox: 810, 'project-checklist': 960,
+      incident: 1170, delivery: 810, outbox: 810, 'project-checklist': 960, 'external-activity': 820,
+      'agent-assignments': 1270, 'live-cases': 920, 'activity-phone': 750, 'external-activity-phone': 860,
+      workflows: 1510, 'workflow-status': 850,
     };
-    await page.setViewportSize({ width: 1360, height: height[name] ?? 900 });
+    await page.setViewportSize({ width: name.endsWith('-phone') ? 390 : 1360, height: height[name] ?? 900 });
     if (heading) {
       await page.getByText(heading, { exact: true }).first().evaluate(element => {
         window.scrollBy(0, element.getBoundingClientRect().top - (element.textContent === 'Actions' ? 152 : 92));
@@ -49,6 +55,11 @@ async function tour(page: Page, url: string, theme: string) {
     await open('home');
     await page.getByText('Needs attention').waitFor();
     await capture('cockpit');
+    await open('cases');
+    await page.getByText('reviewer · Approval').waitFor();
+    await capture('live-cases');
+    await capture('activity-phone');
+    await page.setViewportSize({ width: 1360, height: 900 });
     await open('inbox');
     await page.getByText('sam@example.com', { exact: true }).first().waitFor();
     await capture('inbox');
@@ -59,7 +70,7 @@ async function tour(page: Page, url: string, theme: string) {
     await page.getByText(/1 path outside scope/).waitFor();
     await capture('pull-review');
     await open('cases/export');
-    await page.getByText(/Awaiting deployment/).waitFor();
+    await page.getByText(/Implemented · Awaiting merge/).waitFor();
     await page.getByText(/1 path outside scope/).first().waitFor();
     await capture('case-overview');
     await page.getByRole('tab', { name: /Actions & Undo/ }).click();
@@ -69,6 +80,12 @@ async function tour(page: Page, url: string, theme: string) {
     await page.getByRole('tab', { name: /Timeline/ }).click();
     await page.getByText('Event details').first().click();
     await capture('case-timeline', 'Straight from the audit log: who did what, under which policy version.');
+    await open('cases/ticket');
+    await page.getByRole('region', { name: 'External activity' }).getByText(/implementer/).waitFor();
+    await page.getByRole('button', { name: 'Inspect runs' }).waitFor();
+    await capture('external-activity');
+    await capture('external-activity-phone');
+    await page.setViewportSize({ width: 1360, height: 900 });
     await open('cases/theme');
     await page.getByText('staging · verified').click();
     await capture('delivery');
@@ -91,6 +108,30 @@ async function tour(page: Page, url: string, theme: string) {
     await page.getByRole('button', { name: 'Set up a project' }).click();
     await page.getByText('Assign a workspace role').waitFor();
     await capture('project-checklist');
+    fixtures['/workflows'] = [];
+    fixtures['/agents'] = [{ id: 'invoices', status: 'active', hasToken: true }];
+    await open('settings/workflows');
+    await page.getByText('New connection').click();
+    await page.getByLabel('Reporting agent').selectOption(invoiceConnection.reporterId);
+    await page.getByLabel('Sample columns and one row').fill(
+      'number, label, link, region, total, revision\nINV-42, December supplies, https://example.org/invoices/42, West, 125, 1',
+    );
+    await page.getByLabel('Business reference').selectOption(invoiceConnection.reference);
+    await page.getByLabel('Case title').selectOption(invoiceConnection.title);
+    await page.getByLabel('Source link').selectOption('link');
+    await page.getByRole('checkbox', { name: 'region' }).check();
+    await page.getByRole('checkbox', { name: /Require approval/ }).check();
+    await page.getByText(/Amount 125 · Requires approval/).waitFor();
+    await capture('workflows');
+    await capture('workflows-phone', 'What Trimtab will store');
+    await page.setViewportSize({ width: 1360, height: 900 });
+    fixtures['/workflows'] = [invoiceConnection];
+    await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await page.getByText('Approval enabled').waitFor();
+    await page.getByText('Disconnect safely').click();
+    assert.ok(await page.getByRole('button', { name: 'Disconnect', exact: true }).isDisabled());
+    await capture('workflow-status');
+    fixtures['/agents'] = tourResponses()['/agents'];
     await open('settings/pipeline');
     await page.getByText('Preview an event').click();
     await page.getByRole('button', { name: 'Preview matches' }).click();

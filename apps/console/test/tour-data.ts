@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { defaultCatalog } from '@trimtab/connectors';
+import type { WorkflowConnection } from '@trimtab/core';
 import { evaluate, parsePolicy } from '@trimtab/policy';
 import { parsePipeline, PIPELINE_EVENTS } from '@trimtab/pipeline';
 
@@ -11,6 +12,14 @@ const hash = (value: string) => createHash('sha256').update(value).digest('hex')
 const repo = 'example/fitness';
 const headSha = hash('CSV export').slice(0, 40);
 const actor = { type: 'human', id: 'morgan' };
+export const invoiceConnection: WorkflowConnection = {
+  id: 'invoice-intake', name: 'Invoice intake', reporterId: 'invoices',
+  reference: 'number', title: 'label', source: 'link', fields: ['region'],
+  write: { step: 'Post invoice', revision: 'revision', amount: 'total', threshold: 100, timeoutMinutes: 30 },
+  status: 'enabled', lastProbe: ago(20), lastReport: ago(2), executorOrigin: 'https://workflows.example.org',
+  issue: null, openRuns: 2, pendingActions: 2, coverage: ['start', 'progress', 'waiting', 'succeeded'],
+};
+
 export const externalRun = {
   id: 'external', caseId: 'ticket', executionId: 'n8n:842', attempt: 1, sequence: 3,
   reporterId: 'ticket-worker', status: 'running', reportedAgent: 'implementer', stage: 'Editing',
@@ -224,7 +233,7 @@ export function tourResponses(): Record<string, unknown> {
     '/setup': { connectors: [{ id: 'github', real: true, types: ['git.push', 'pr.open', 'pr.merge'] },
       { id: 'outbox', real: false, types: ['mail.send', 'ticket.comment'] }], areas: [] },
     '/config': { roles, pipeline: { ...pipeline, source: 'file', active: true, enabled: true }, runtimes: { providers: runtimes },
-      system: { liveReload: true },
+      system: { liveReload: true, publicUrl: 'https://trimtab.example.org' },
       github: { enabled: true, source: 'console', hasToken: true, repos: [repo] },
       mail: { smtp: { source: 'environment' }, imap: {} }, n8n: { enabled: false, source: 'environment', types: [] } },
     '/policy': policy, '/policy/versions': [version], '/policy/versions/4': { ...version, source },
