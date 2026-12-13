@@ -1,5 +1,10 @@
 # Attaching an existing n8n pipeline
 
+For an existing workflow, start with the [Settings form and importable n8n steps](shared-setup.md#workflow-owner).
+An authenticated check verifies that n8n can reach Trimtab. Map one input item per execution. To add the test write,
+pause new triggers, drain observations and choose **Add approval**. The case namespace stays unchanged.
+Run `npm run test:n8n` with the cached `docker.n8n.io/n8nio/n8n:2.45.6` image to import the templates and exercise the wait loop and executor in a disposable, network-isolated container.
+
 ## Recovery in a custom workflow
 
 Keep the action ID returned at proposal time. After a callback or a bounded wait, read

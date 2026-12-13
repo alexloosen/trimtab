@@ -30,6 +30,7 @@
     "test": "node --env-file-if-exists=.env --test --test-concurrency=1 --test-timeout=60000 \"packages/*/test/**/*.test.ts\" \"apps/server/test/**/*.test.ts\"",
     "test:browser": "npm run build && node --test apps/console/test/*.browser.ts",
     "test:activity": "npm run build && node --env-file-if-exists=.env --test apps/console/test/activity.integration.ts",
+    "test:n8n": "node --test apps/console/test/workflow-n8n.integration.ts",
     "screenshots": "npm run build && node apps/console/test/screenshots.ts",
     "check": "npm run lint && npm run typecheck && npm test"
   },

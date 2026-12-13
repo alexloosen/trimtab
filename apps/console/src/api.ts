@@ -1,5 +1,7 @@
 import type {
   Action,
+  WorkflowConnection,
+  WorkflowMapping,
   Actor,
   ActionStatus,
   Agent,
@@ -259,6 +261,12 @@ export const api = {
     request<User>('POST', `/users/${id}/contact`, contact),
 
   agents: () => request<Agent[]>('GET', '/agents'),
+  workflows: () => request<WorkflowConnection[]>('GET', '/workflows'),
+  createWorkflow: (mapping: WorkflowMapping) => request<WorkflowConnection>('POST', '/workflows', mapping),
+  addWorkflowApproval: (id: string, write: NonNullable<WorkflowMapping['write']>) =>
+    request<WorkflowConnection>('POST', `/workflows/${id}/add-approval`, write),
+  changeWorkflow: (id: string, operation: 'enable' | 'disconnect' | 'reconnect') =>
+    request<WorkflowConnection>('POST', `/workflows/${id}/${operation}`),
   agent: (id: string) => request<Agent>('GET', `/agents/${id}`),
   trackRecord: (id: string) => request<TrackRecordWithRamp[]>('GET', `/agents/${id}/track-record`),
   registerAgent: (id: string, description: string, worksWith: WorksWith | null) =>

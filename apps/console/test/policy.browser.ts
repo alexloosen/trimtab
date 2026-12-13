@@ -341,6 +341,44 @@ for (const colorScheme of ['light', 'dark'] as const) {
   }
 }
 
+for (const width of [390, 1280]) {
+  for (const colorScheme of ['light', 'dark'] as const) {
+    test(`an operator can add a gate to an idle connection and select its executor at ${width} in ${colorScheme} mode`, async t => {
+      const page = await browser.newPage({ viewport: { width, height: 900 }, colorScheme });
+      t.after(() => page.close());
+      const { responses } = await fixture(page);
+      responses['/setup'] = { connectors: [], areas: [] };
+      responses['/config'] = { mail: { smtp: {}, imap: {} }, github: { repos: [] }, system: { publicUrl: 'https://trimtab.example.org', secretsEnabled: true },
+        n8n: { enabled: false, types: [], timeoutSeconds: 30, baseUrl: '' } };
+      const existing = { id: 'existing', name: 'Invoice intake', reporterId: 'invoices', fields: ['region'], reference: 'number',
+        title: 'label', source: 'link', status: 'observing', coverage: ['start'], openRuns: 0, pendingActions: 0 };
+      responses['/workflows'] = [existing];
+      await page.route('**/api/workflows/existing/add-approval', async route => {
+        const write = route.request().postDataJSON();
+        assert.equal(write.amount, 'total');
+        assert.equal(write.revision, 'revision');
+        const next = { ...existing, write, status: 'awaiting_executor' };
+        responses['/workflows'] = [next];
+        await route.fulfill({ json: next });
+      });
+      await page.goto(url + '/#/settings/workflows');
+      await page.getByRole('button', { name: 'Add approval' }).press('Enter');
+      await page.getByText('Save approval step').press('Enter');
+      await page.getByText('Check the executor', { exact: true }).waitFor();
+      await page.getByRole('navigation', { name: 'Settings sections' }).getByText('Integrations').click();
+      await page.getByRole('article').filter({ hasText: 'n8n Workflows' }).getByRole('button', { name: 'Configure' }).press('Enter');
+      const drawer = page.getByRole('dialog', { name: 'n8n Workflows' });
+      await drawer.getByRole('tab', { name: /Action types/ }).press('Enter');
+      await drawer.getByText('Add guided test ledger').press('Enter');
+      await drawer.getByText('workflow.write', { exact: true }).waitFor();
+      assert.equal(await drawer.getByText('Add guided test ledger').count(), 0);
+      await page.keyboard.press('Escape');
+      await drawer.waitFor({ state: 'hidden' });
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    });
+  }
+}
+
 test('reconciliation submits the reviewed sequence and a superseded failure stays out of current alerts', async t => {
   const page = await browser.newPage({ viewport: { width: 390, height: 870 }, colorScheme: 'dark' });
   t.after(() => page.close());
@@ -364,6 +402,70 @@ test('reconciliation submits the reviewed sequence and a superseded failure stay
   await page.getByText('Confirm stopped without a write').press('Enter');
   await page.getByText('The attempt changed.').waitFor();
 });
+
+for (const width of [390, 1280]) {
+  for (const colorScheme of ['light', 'dark'] as const) {
+    test(`workflow setup previews only selected fields and checks delivery at ${width} in ${colorScheme} mode`, async t => {
+      const page = await browser.newPage({ viewport: { width, height: 860 }, colorScheme });
+      t.after(() => page.close());
+      const { responses } = await fixture(page);
+      responses['/setup'] = { connectors: [], areas: [] };
+      responses['/config'] = { system: { publicUrl: 'https://trimtab.example.org' } };
+      responses['/agents'] = [{ id: 'invoices', status: 'active', hasToken: true }];
+      let records: Record<string, unknown>[] = [];
+      const pending = Promise.withResolvers<void>();
+      let forbidden = false;
+      await page.route('**/api/workflows', async route => {
+        await pending.promise;
+        if (forbidden) return route.fulfill({ status: 403, json: { error: 'Access changed' } });
+        if (route.request().method() === 'GET') return route.fulfill({ json: records });
+        const body = route.request().postDataJSON();
+        assert.doesNotMatch(JSON.stringify(body), /private-data|INV-42|December supplies/);
+        assert.equal(body.write.threshold, 200);
+        assert.deepEqual(body.fields, ['region']);
+        records = [{ ...body, id: 'flow', status: 'awaiting_executor', openRuns: 1, pendingActions: 1, coverage: ['start'] }];
+        return route.fulfill({ json: records[0] });
+      });
+      await page.goto(url + '/#/settings/workflows');
+      await page.getByText('Loading workflow connections…').waitFor();
+      pending.resolve();
+      await page.getByText(/No workflows connected/).waitFor();
+      const trigger = page.getByRole('button', { name: 'New connection' });
+      await trigger.press('Enter');
+      await page.getByLabel('Reporting agent').selectOption('invoices');
+      await page.getByLabel('Sample columns and one row').fill('bad');
+      await page.getByText(/Use unique headers/).waitFor();
+      await page.getByLabel('Sample columns and one row').fill(
+        'number\tlabel\tlink\tregion\ttotal\trevision\tother\nINV-42\tDecember supplies\thttps://example.org/i\tWest\t125\t1\tprivate-data');
+      await page.getByLabel('Business reference').selectOption('number');
+      await page.getByLabel('Case title').selectOption('label');
+      await page.getByLabel('Source link').selectOption('link');
+      await page.getByRole('checkbox', { name: 'region' }).check();
+      await page.getByRole('checkbox', { name: /Require approval/ }).press('Space');
+      await page.getByLabel('Require approval above').fill('200');
+      const preview = await page.getByRole('region', { name: 'Storage preview' }).innerText();
+      assert.match(preview, /December supplies/);
+      assert.match(preview, /Subject to policy/);
+      assert.doesNotMatch(preview, /private-data/);
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      await page.getByRole('button', { name: 'Save connection' }).press('Enter');
+      await page.getByText(/Partial coverage/).waitFor();
+      assert.equal(await trigger.evaluate(element => element === document.activeElement), true);
+      const downloaded = page.waitForEvent('download');
+      await page.getByText('Download delivery check').click();
+      assert.equal((await downloaded).suggestedFilename(), 'trimtab-check.json');
+      await page.getByText('Disconnect safely').press('Enter');
+      assert.equal(await page.getByRole('button', { name: 'Disconnect', exact: true }).isDisabled(), true);
+      await page.route('**/workflows/flow/enable', route => route.fulfill({ status: 409, json: { error: 'Check the executor URL' } }));
+      await page.getByText('Test return path and enable').press('Enter');
+      await page.getByText('Check the executor URL').waitFor();
+      forbidden = true;
+      await page.evaluate(() => window.dispatchEvent(new Event('online')));
+      await page.getByText('Access changed').waitFor();
+      assert.equal(await page.getByText('Download delivery check').count(), 0);
+    });
+  }
+}
 
 for (const colorScheme of ['light', 'dark'] as const) {
   for (const width of [390, 1280]) {

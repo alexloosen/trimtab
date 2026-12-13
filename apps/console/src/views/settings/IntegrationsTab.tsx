@@ -8,6 +8,7 @@ import type {
   TenantConfigOverview,
 } from '@trimtab/core';
 import { useState, type FormEvent } from 'react';
+import { WORKFLOW_ACTION } from '@trimtab/core/domain';
 import { api } from '../../api.ts';
 import { Drawer } from '../../components/ui/Drawer.tsx';
 import { CheckIcon, GithubIcon, MailIcon, PlusIcon, TrashIcon, WorkflowIcon, XIcon } from '../../components/ui/Icons.tsx';
@@ -914,6 +915,12 @@ function N8nDrawer({
           <div className="stack">
             <div className="row-between">
               <p className="muted small">Define each action type that n8n executes. Agents receive these schemas automatically over MCP and REST.</p>
+              {editingIndex === null && !types.some(type => type.type === WORKFLOW_ACTION.type) && (
+                <button type="button" className="button small" onClick={() => {
+                  setYamlDirty(false);
+                  setTypes(previous => [...previous, WORKFLOW_ACTION]);
+                }}>Add guided test ledger</button>
+              )}
               {editingIndex === null && (
                 <button type="button" className="button small" onClick={() => setEditingIndex('new')}>
                   <PlusIcon size={14} /> Add action type

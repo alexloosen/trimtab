@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from 'react';
 
-export type SettingsSection = 'overview' | 'integrations' | 'runtimes' | 'pipeline' | 'context' | 'actions' | 'system';
+export type SettingsSection = 'overview' | 'integrations' | 'workflows' | 'runtimes' | 'pipeline' | 'context' | 'actions' | 'system';
 const EDIT_TABS = ['capabilities', 'rules', 'tiers', 'budgets', 'spend', 'breakers', 'trust', 'guardrails', 'yaml'] as const;
 export type PolicyEditTab = typeof EDIT_TABS[number];
 
@@ -19,7 +19,7 @@ export const POLICY_TOPICS = {
 export type PolicyTopic = keyof typeof POLICY_TOPICS;
 export type PolicyRoute = { name: 'policy'; topic?: PolicyTopic; edit?: PolicyEditTab; agentId?: string; restore?: number; actionType?: string; incidentId?: string; fromAgent?: boolean };
 
-const SETTINGS_SECTIONS = new Set<string>(['overview', 'integrations', 'runtimes', 'pipeline', 'context', 'actions', 'system']);
+const SETTINGS_SECTIONS = new Set<string>(['overview', 'integrations', 'workflows', 'runtimes', 'pipeline', 'context', 'actions', 'system']);
 const POLICY_EDIT_TABS = new Set<string>(EDIT_TABS);
 
 /** Hash-based routes, so the built console works as static files without server-side fallbacks. */
