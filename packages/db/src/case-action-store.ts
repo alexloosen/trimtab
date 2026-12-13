@@ -20,6 +20,8 @@ import {
 } from '@trimtab/core';
 import { toAction, type ActionRow } from './action-row.ts';
 import { appendAudit } from './audit-store.ts';
+import { assertExternalRunOwner } from './external-run-store.ts';
+import { caseDelivery, releaseFields, type ReleaseRow } from './release-status.ts';
 import { getSwitches } from './switch-store.ts';
 import { withTransaction, type Pool, type PoolClient } from './pool.ts';
 
@@ -141,6 +143,12 @@ export async function getCase(pool: Pool | PoolClient, id: string): Promise<Case
   return toCase(row);
 }
 
+/** The external reference and the grant must outlive a workflow retry. Lock the parent before checking. */
+async function assertNoClaims(client: PoolClient, id: string) {
+  const grants = await client.query("SELECT 1 FROM external_runs WHERE case_id = $1 AND claim_outcome = 'start' LIMIT 1", [id]);
+  if (grants.rowCount) throw new ConflictError('Keep this case and its reference for repeat protection and reconciliation.');
+}
+
 /** Updates a case's external ticket reference and/or web URL, audited as `case.updated`. */
 export async function updateCaseLink(
   pool: Pool,
@@ -153,6 +161,7 @@ export async function updateCaseLink(
     const current = existing.rows[0];
     if (!current) throw new NotFoundError('Case', id);
     const nextRef = input.externalRef !== undefined ? (input.externalRef?.trim() || null) : current.external_ref;
+    if (nextRef !== current.external_ref && current.external_ref) await assertNoClaims(client, id);
     const nextUrl = input.url !== undefined ? (input.url?.trim() || null) : current.url;
     const updated = await client.query<CaseRow>(
       'UPDATE cases SET external_ref = $2, url = $3 WHERE id = $1 RETURNING *',
@@ -271,6 +280,7 @@ export interface DeleteCaseResult {
  */
 export async function deleteCase(pool: Pool, id: string, by: Actor): Promise<DeleteCaseResult> {
   return withTransaction(pool, async (client) => {
+    await client.query('SELECT id FROM cases WHERE id = $1 FOR UPDATE', [id]);
     const found = await getCase(client, id);
     const policyLink = await client.query(
       `SELECT 1 FROM policy_versions pv JOIN actions a ON a.id = pv.action_id WHERE a.case_id = $1 LIMIT 1`,
@@ -279,6 +289,7 @@ export async function deleteCase(pool: Pool, id: string, by: Actor): Promise<Del
     if (policyLink.rowCount) {
       throw new ConflictError('This case activated a policy version and cannot be deleted');
     }
+    await assertNoClaims(client, id);
 
     await client.query('DELETE FROM outbox WHERE case_id = $1', [id]);
     await client.query('DELETE FROM approval_requests WHERE action_id IN (SELECT id FROM actions WHERE case_id = $1)', [id]);
@@ -310,39 +321,74 @@ export async function deleteCase(pool: Pool, id: string, by: Actor): Promise<Del
   });
 }
 
-interface CaseSummaryRow extends CaseRow {
+interface CaseSummaryRow extends CaseRow, ReleaseRow {
   action_count: string;
   failed_count: string;
   latest_run: CaseSummary['latestRun'];
+  external_runs: CaseSummary['externalRuns'];
   queued_count: string;
   last_activity_at: Date;
   stage: string | null;
   pipeline_paused_at: Date | null;
 }
 
-/** Cases with their action counts, most recently active first. */
-export async function listCases(pool: Pool, limit = 100): Promise<CaseSummary[]> {
+/** Rank before expanding the summaries. A long approval wait must survive a busy day on other cases. */
+export async function listCases(pool: Pool, limit = 100, releaseRepo?: string): Promise<CaseSummary[]> {
   const result = await pool.query<CaseSummaryRow>(
-    `SELECT c.*,
-            count(a.id) AS action_count,
-            count(a.id) FILTER (WHERE a.status = 'failed') AS failed_count,
-            (SELECT json_build_object('agentId', r.agent_id, 'status', r.status)
-             FROM agent_runs r WHERE r.case_id = c.id ORDER BY r.created_at DESC, r.id LIMIT 1) AS latest_run,
-            count(a.id) FILTER (WHERE a.status = 'queued') AS queued_count,
-            greatest(c.created_at, max(a.updated_at)) AS last_activity_at,
-            (SELECT t.stage FROM pipeline_triggers t
-              WHERE t.case_id = c.id AND t.status = 'started' ORDER BY t.created_at DESC, t.event_seq DESC, t.id LIMIT 1) AS stage
-     FROM cases c
-     LEFT JOIN actions a ON a.case_id = c.id
-     GROUP BY c.id
-     ORDER BY last_activity_at DESC, c.id
-     LIMIT $1`,
-    [limit],
+    `WITH activity AS (
+       SELECT c.id, count(a.id) AS action_count,
+              count(a.id) FILTER (WHERE a.status = 'failed') AS failed_count,
+              count(a.id) FILTER (WHERE a.status = 'queued') AS queued_count,
+              greatest(c.created_at, max(a.updated_at),
+                (SELECT max(last_confirmed_at) FROM external_run_activity WHERE case_id = c.id AND NOT superseded AND status <> 'skipped'),
+                (SELECT coalesce(finished_at, started_at, created_at) FROM agent_runs
+                   WHERE case_id = c.id ORDER BY created_at DESC, id LIMIT 1),
+                (SELECT max(updated_at) FROM pull_requests WHERE case_id = c.id)) AS last_activity_at
+       FROM cases c LEFT JOIN actions a ON a.case_id = c.id GROUP BY c.id
+     ), ranked AS (
+       SELECT *, row_number() OVER (ORDER BY last_activity_at DESC, id) AS position FROM activity
+     )
+     SELECT c.*, ranked.action_count, ranked.failed_count, ranked.queued_count, ranked.last_activity_at,
+       (SELECT json_build_object('id', r.id, 'agentId', r.agent_id, 'status', r.status,
+                 'createdAt', r.created_at, 'startedAt', r.started_at, 'finishedAt', r.finished_at, 'stage', t.stage)
+          FROM agent_runs r LEFT JOIN pipeline_triggers t ON t.case_id = r.case_id AND t.run_id = r.id
+          WHERE r.case_id = c.id ORDER BY r.created_at DESC, r.id LIMIT 1) AS latest_run,
+       ARRAY(SELECT json_build_object('id', e.id, 'reporterId', e.reporter_id, 'reportedAgent', e.reported_agent,
+                 'claim', CASE WHEN e.claim_step IS NOT NULL THEN json_build_object('step', e.claim_step,
+                   'requestRevision', e.request_revision, 'outcome', e.claim_outcome) END,
+                 'executionId', e.execution_id, 'attempt', e.attempt, 'status', e.status, 'stage', e.stage,
+                 'startedAt', e.started_at, 'lastConfirmedAt', e.last_confirmed_at,
+                 'details', json_strip_nulls(json_build_object('workflowId', e.details->>'workflowId')))
+               FROM (SELECT * FROM external_run_activity WHERE case_id = c.id AND NOT superseded AND status IN ('running', 'waiting')
+                     UNION ALL
+                     (SELECT * FROM external_run_activity WHERE case_id = c.id AND NOT superseded AND status IN ('succeeded', 'failed', 'cancelled')
+                       ORDER BY last_confirmed_at DESC, id LIMIT 1)) e
+               ORDER BY e.last_confirmed_at DESC, e.id) AS external_runs,
+       (SELECT t.stage FROM pipeline_triggers t
+          WHERE t.case_id = c.id AND t.status = 'started' ORDER BY t.created_at DESC, t.event_seq DESC, t.id LIMIT 1) AS stage,
+       ${releaseFields}
+     FROM ranked JOIN cases c ON c.id = ranked.id
+     WHERE ranked.position <= $1
+        OR EXISTS (SELECT 1 FROM agent_runs WHERE case_id = c.id AND status IN ('queued', 'running'))
+        OR EXISTS (SELECT 1 FROM external_run_activity WHERE case_id = c.id AND NOT superseded AND status IN ('running', 'waiting'))
+     ORDER BY ranked.position`,
+    [limit, releaseRepo],
   );
   return result.rows.map((row) => ({
     ...toCase(row),
     actionCount: Number(row.action_count),
-    latestRun: row.latest_run,
+    latestRun: row.latest_run && {
+      ...row.latest_run,
+      createdAt: new Date(row.latest_run.createdAt).toISOString(),
+      startedAt: row.latest_run.startedAt && new Date(row.latest_run.startedAt).toISOString(),
+      finishedAt: row.latest_run.finishedAt && new Date(row.latest_run.finishedAt).toISOString(),
+    },
+    externalRuns: row.external_runs.map(run => ({
+      ...run, claim: run.claim ?? undefined,
+      startedAt: run.startedAt && new Date(run.startedAt).toISOString(),
+      lastConfirmedAt: new Date(run.lastConfirmedAt).toISOString(),
+    })),
+    delivery: caseDelivery(row, releaseRepo),
     failedCount: Number(row.failed_count),
     queuedCount: Number(row.queued_count),
     lastActivityAt: row.last_activity_at.toISOString(),
@@ -379,6 +425,7 @@ export interface ProposeActionInput {
   requestedBy?: Actor | null;
   /** Where to report back once it is decided and carried out (ADR 0024); kept out of the action itself. */
   callbackUrl?: string | null;
+  externalRunId?: string;
 }
 
 /** A `repeat` circuit breaker that applies to the proposal's type (ADR 0015). */
@@ -512,6 +559,10 @@ export async function proposeAction(
       if (!plan.rowCount) throw new ConflictError('Plan changed or no longer queued. Refresh before reviewing.');
     }
     if (input.runId) await assertRunMayPropose(client, input.runId, input.agentId, input.caseId);
+    if (input.externalRunId) {
+      await assertExternalRunOwner(client, input.externalRunId, input.caseId,
+        input.requestedBy ?? { type: 'agent', id: input.agentId }, input.runId);
+    }
     // One proposal per agent at a time, so budgets and breakers count every earlier one (ADR 0016).
     await client.query("SELECT pg_advisory_xact_lock(hashtext(current_schema() || ':agent:' || $1))", [input.agentId]);
     const { rate, repeatBreakers, shadow = false, evidence } = await rating(client);
@@ -562,8 +613,8 @@ export async function proposeAction(
       `INSERT INTO actions
          (id, case_id, agent_id, type, target, payload, reason, compensation,
           risk_tier, risk_reason, status, policy_version, decided_by_type, decided_by_id, decided_at, run_id,
-          requested_by_type, requested_by_id, callback_url, replay_facts, proposal_trigger_id)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, CASE WHEN $15 THEN now() END, $16, $17, $18, $19, $20, $21)
+          requested_by_type, requested_by_id, callback_url, replay_facts, proposal_trigger_id, external_run_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, CASE WHEN $15 THEN now() END, $16, $17, $18, $19, $20, $21, $22)
        RETURNING *`,
       [
         randomUUID(),
@@ -587,6 +638,7 @@ export async function proposeAction(
         input.callbackUrl ?? null,
         JSON.stringify(replayFacts),
         input.proposalTriggerId ?? null,
+        input.externalRunId ?? null,
       ],
     );
     const action = toAction(inserted.rows[0]!);
@@ -597,6 +649,7 @@ export async function proposeAction(
       subject: { type: 'action', id: action.id },
       caseId: action.caseId,
       payload: {
+        ...(input.externalRunId && { externalRunId: input.externalRunId }),
         type: action.type,
         target: action.target,
         payload: action.payload,
@@ -752,6 +805,10 @@ export async function decideAction(pool: Pool, id: string, input: DecideActionIn
     if (row.status !== 'queued') throw new ConflictError(`Action ${id} is ${row.status}, not queued`);
     if (input.revision !== row.revision) {
       throw new ConflictError('Decision revision missing or stale. Refresh and review the current action.');
+    }
+    if (input.approve && row.type === 'workflow.write' &&
+        !(await client.query('SELECT 1 WHERE clock_timestamp() < $1::timestamptz', [row.payload.expiresAt])).rowCount) {
+      throw new ConflictError('This workflow approval has timed out.');
     }
     assertTransition(row.status, to);
     if (input.approve && row.risk_tier === 'T3') await assertFourEyes(client, id, input.by);

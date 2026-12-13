@@ -396,6 +396,17 @@ export interface CockpitOverview {
   pausedAgents: { id: string; reason: string | null }[];
   activeRuns: CockpitRunSummary[];
   recentRuns: CockpitRunSummary[];
+  recentExternalRuns: {
+    id: string;
+    caseId: string;
+    caseNumber: number;
+    caseTitle: string;
+    reporterId: string;
+    reportedAgent: string | null;
+    stage: string | null;
+    status: 'succeeded' | 'failed' | 'cancelled';
+    lastConfirmedAt: string;
+  }[];
   spendTodayUsd: number;
   dailyBudgetUsd: number | null;
   metrics: {

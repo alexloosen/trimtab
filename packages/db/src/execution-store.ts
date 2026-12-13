@@ -1,4 +1,5 @@
 import { assertTransition, ConflictError, EXECUTOR, NotFoundError, type Action, type JsonObject, type OutboxEntry } from '@trimtab/core';
+import { workflowReceipt } from './workflow-store.ts';
 import { toAction, type ActionRow } from './action-row.ts';
 import { appendAudit } from './audit-store.ts';
 import { withTransaction, type Pool, type PoolClient } from './pool.ts';
@@ -66,23 +67,39 @@ async function lockExecuting(client: PoolClient, id: string): Promise<ActionRow>
 export async function completeAction(pool: Pool, id: string, result: JsonObject, mode: 'real' | 'internal' | 'simulated'): Promise<Action> {
   return withTransaction(pool, async (client) => {
     const row = await lockExecuting(client, id);
-    assertTransition(row.status, 'executed');
-    const updated = await client.query<ActionRow>(
-      `UPDATE actions
-       SET status = 'executed', execution_finished_at = now(), execution_result = $2, execution_mode = $3, execution_error = NULL, updated_at = now()
-       WHERE id = $1 RETURNING *`,
-      [id, JSON.stringify(result), mode],
-    );
-    const action = toAction(updated.rows[0]!);
-    await appendAudit(client, {
-      actor: EXECUTOR,
-      eventType: 'action.executed',
-      subject: { type: 'action', id },
-      caseId: action.caseId,
-      payload: { result, mode },
-    });
-    return action;
+    return recordSuccess(client, row, result, mode);
   });
+}
+
+/** Lock the action against the executor's receipt before classifying a missing response. */
+export function settleWorkflowWrite(pool: Pool, id: string): Promise<Action> {
+  return withTransaction(pool, async client => {
+    const row = await lockExecuting(client, id);
+    if (row.type !== 'workflow.write') throw new ConflictError('Expected a guided workflow write');
+    return await workflowReceipt(client, id)
+      ? recordSuccess(client, row, { actionId: id, summary: 'Test ledger entry recorded' }, 'real')
+      : recordFailure(client, row, 'No confirmed test receipt. Reconcile this attempt before requesting a new revision.');
+  });
+}
+
+async function recordSuccess(client: PoolClient, row: ActionRow, result: JsonObject, mode: 'real' | 'internal' | 'simulated') {
+  const id = row.id;
+  assertTransition(row.status, 'executed');
+  const updated = await client.query<ActionRow>(
+    `UPDATE actions
+     SET status = 'executed', execution_finished_at = now(), execution_result = $2, execution_mode = $3, execution_error = NULL, updated_at = now()
+     WHERE id = $1 RETURNING *`,
+    [id, JSON.stringify(result), mode],
+  );
+  const action = toAction(updated.rows[0]!);
+  await appendAudit(client, {
+    actor: EXECUTOR,
+    eventType: 'action.executed',
+    subject: { type: 'action', id },
+    caseId: action.caseId,
+    payload: { result, mode },
+  });
+  return action;
 }
 
 /** Records why execution failed and moves the action to failed. */

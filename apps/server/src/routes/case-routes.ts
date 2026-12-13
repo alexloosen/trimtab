@@ -4,6 +4,9 @@ import {
   isRunActive,
   DELIVERY_STAGES,
   type DeliveryEvent,
+  EXTERNAL_RUN_STATUSES,
+  type ExternalRunReport,
+  type StepClaimRequest,
   VERIFICATION_KINDS,
   VERIFICATION_STATUSES,
   type PullRequestReviewVerdict,
@@ -70,6 +73,7 @@ const SUBMIT_REVIEW_BODY = {
 } as const;
 
 interface RecordVerificationBody {
+  externalRunId?: string;
   kind: VerificationKind;
   status: VerificationStatus;
   summary: string;
@@ -87,6 +91,7 @@ const RECORD_VERIFICATION_BODY = {
   additionalProperties: false,
   properties: {
     kind: { enum: VERIFICATION_KINDS },
+    externalRunId: UUID,
     status: { enum: VERIFICATION_STATUSES },
     summary: { type: 'string', minLength: 1, maxLength: 2000 },
     headSha: { type: ['string', 'null'], pattern: '^[0-9a-f]{40}([0-9a-f]{24})?$' },
@@ -183,6 +188,72 @@ const OPEN_CASE_BODY = {
 export const caseRoutes: FastifyPluginAsync = async (api) => {
   const read = { onRequest: requireRole('auditor') };
 
+  api.get<{ Params: IdParams }>('/cases/:id/external-runs', { ...read, schema: { params: ID_PARAMS } },
+    request => servicesOf(request).cases.externalRuns(request.params.id));
+
+  const counter = { type: 'integer', minimum: 1, maximum: 2147483647 };
+  api.post<{ Params: { id: string; runId: string }; Body: { sequence: number; evidence: string } }>(
+    '/cases/:id/external-runs/:runId/confirm-stopped', {
+      onRequest: requireRole('admin'),
+      schema: {
+        params: { type: 'object', required: ['id', 'runId'], properties: { id: UUID, runId: UUID } },
+        body: { type: 'object', additionalProperties: false, required: ['sequence', 'evidence'],
+          properties: { sequence: counter, evidence: { type: 'string', minLength: 12, maxLength: 500 } } },
+      },
+    }, request => servicesOf(request).cases.confirmStopped(request.params.id, request.params.runId,
+      request.body.sequence, request.body.evidence, actorOf(humanOf(request).user)),
+  );
+  const executionId = { type: 'string', pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$' };
+  const workflowId = { type: 'string', pattern: '^[A-Za-z0-9_-]{1,128}$' };
+  api.get('/external-runs/capabilities', { onRequest: requireAgent() }, request => {
+    const caller = agentCallerOf(request);
+    return caller.services.cases.externalCapabilities(caller);
+  });
+
+  api.post<{ Params: IdParams; Body: StepClaimRequest }>('/cases/:id/external-claims', {
+    onRequest: requireAgent(),
+    schema: { params: ID_PARAMS, body: {
+      type: 'object', additionalProperties: false, required: ['executionId', 'attempt', 'step', 'requestRevision'],
+      properties: {
+        executionId, attempt: counter, workflowId, requestRevision: counter,
+        step: { type: 'string', pattern: '^[a-z][a-z0-9._-]{0,63}$' },
+      },
+    } },
+  }, async request => {
+    const caller = agentCallerOf(request);
+    return caller.services.cases.claimExternalStep(request.params.id, request.body, caller);
+  });
+
+  api.post<{ Params: IdParams; Body: ExternalRunReport }>('/cases/:id/external-runs', {
+    onRequest: requireAgent(),
+    schema: { params: ID_PARAMS, body: {
+      type: 'object', additionalProperties: false, required: ['executionId', 'attempt', 'sequence', 'status'],
+      properties: {
+        executionId,
+        attempt: counter,
+        sequence: counter,
+        status: { enum: EXTERNAL_RUN_STATUSES },
+        reportedAgent: { type: 'string', pattern: AGENT_ID_PATTERN_SOURCE },
+        stage: { type: 'string', pattern: '^[\\p{L}\\p{N}][\\p{L}\\p{N} ._/-]{0,79}$' },
+        skipReason: { type: 'string', pattern: '^[a-z][a-z0-9_]{0,63}$' },
+        details: {
+          type: 'object', additionalProperties: false,
+          properties: {
+            workflowId,
+            runtime: { type: 'string', pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$' },
+            model: { type: 'string', pattern: '^[A-Za-z0-9][A-Za-z0-9./:_-]{0,127}$' },
+            durationMs: { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
+            costUsd: { type: 'number', minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
+            summary: { type: 'string', minLength: 1, maxLength: 2000 },
+          },
+        },
+      },
+    } },
+  }, async request => {
+    const caller = agentCallerOf(request);
+    return caller.services.cases.reportExternalRun(request.params.id, request.body, caller);
+  });
+
   api.get<{ Params: IdParams }>('/cases/:id/delivery', { ...read, schema: { params: ID_PARAMS } },
     request => servicesOf(request).delivery.history(request.params.id));
 
@@ -206,15 +277,18 @@ export const caseRoutes: FastifyPluginAsync = async (api) => {
 
   api.get('/cases', read, async (request) => servicesOf(request).cases.list());
 
-  api.post<{ Body: OpenCaseBody }>(
+  api.post<{ Body: OpenCaseBody; Querystring: { includeAssignment?: boolean } }>(
     '/cases',
-    { onRequest: requireAgentOrRole('approver'), schema: { body: OPEN_CASE_BODY } },
+    { onRequest: requireAgentOrRole('approver'), schema: { body: OPEN_CASE_BODY, querystring: { type: 'object', properties: { includeAssignment: { type: 'boolean' } } } } },
     async (request, reply) => {
       const caller = callerOf(request);
       if (caller.kind === 'agent') assertMayOpenCase(caller.run);
       const authorName = caller.kind === 'human' ? caller.user.displayName : null;
       const opened = await servicesOf(request).cases.open({ ...request.body, authorName, openedBy: actorOfCaller(caller) });
-      return reply.code(opened.created ? 201 : 200).send(opened.case);
+      const response = caller.kind === 'agent' && request.query.includeAssignment
+        ? { ...opened.case, assignment: await caller.services.runs.externalAssignment(caller.agent.id) }
+        : opened.case;
+      return reply.code(opened.created ? 201 : 200).send(response);
     },
   );
 

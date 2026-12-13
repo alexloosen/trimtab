@@ -12,6 +12,7 @@ interface ProposeActionBody {
   reason: string;
   compensation?: JsonObject | null;
   callbackUrl?: string;
+  externalRunId?: string;
 }
 
 const PROPOSE_ACTION_BODY = {
@@ -20,6 +21,7 @@ const PROPOSE_ACTION_BODY = {
   additionalProperties: false,
   properties: {
     caseId: UUID,
+    externalRunId: UUID,
     type: { type: 'string', maxLength: 100, pattern: ACTION_TYPE_PATTERN_SOURCE },
     target: { type: 'object' },
     payload: { type: 'object' },
@@ -99,6 +101,9 @@ export const actionRoutes: FastifyPluginAsync = async (api) => {
   api.get<{ Params: IdParams }>('/actions/:id', { ...read, schema: { params: ID_PARAMS } }, async (request) =>
     servicesOf(request).actions.get(request.params.id),
   );
+
+  api.get<{ Params: IdParams }>('/actions/:id/outcome', { onRequest: requireAgent(), schema: { params: ID_PARAMS } },
+    request => servicesOf(request).callbacks.outcome(request.params.id, agentCallerOf(request)));
 
   api.get<{ Params: IdParams }>('/actions/:id/review-gate', { ...read, schema: { params: ID_PARAMS } }, async (request) =>
     servicesOf(request).planReviewGate(request.params.id),

@@ -331,6 +331,12 @@ export class AgentRunService {
     return this.#rolesRegistered;
   }
 
+  /** External workers bring their own defaults. Only an explicit admin assignment overrides them. */
+  async externalAssignment(agentId: string): Promise<Pick<AgentAssignment, 'runtime' | 'model'> | null> {
+    const assignment = await getAssignment(this.#pool, agentId);
+    return assignment ? { runtime: assignment.runtime, model: assignment.model } : null;
+  }
+
   /** Every role with what it works with now. */
   async assignments(): Promise<{ role: RoleDefinition; assignment: EffectiveAssignment }[]> {
     await this.#ensureRoleAgents();

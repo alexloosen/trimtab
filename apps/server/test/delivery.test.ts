@@ -68,6 +68,7 @@ for (const failed of [false, true]) {
       payload: api.actionBody(id) });
     assert.equal((await record('deployed')).statusCode, 409);
     await recordPullRequestEvents(context.pool, pull, [{ externalId: 'merged', kind: 'merged', author: 'human', body: '', url: null, occurredAt: new Date() }], SERVER);
+    assert.deepEqual((await services.cases.list())[0]?.delivery, { separate: true, merged: { repo, number: 7 }, events: [] });
     assert.equal((await report()).statusCode, 409);
     assert.equal((await record('deployed', {}, intake)).statusCode, 403);
     assert.equal((await record('tested', { commit: 'f'.repeat(40) })).statusCode, 409);
@@ -81,6 +82,7 @@ for (const failed of [false, true]) {
     assert.equal((await record('verified', { artifact: 'sha256:' + 'c'.repeat(64) })).statusCode, 409);
     if (failed) {
       assert.equal((await record('failed')).statusCode, 200);
+      assert.deepEqual((await services.cases.list())[0]?.delivery, await services.delivery.history(id));
       assert.equal((await record('verified')).statusCode, 409);
       const incident = await api.inject({ method: 'POST', url: '/api/incidents', payload: { title: 'Health failed', caseIds: [id] } });
       await authorize('rollback');

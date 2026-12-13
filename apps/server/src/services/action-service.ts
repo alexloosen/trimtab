@@ -7,6 +7,7 @@ import {
   stricterTier,
   undoneTypeOf,
   ValidationError,
+  WORKFLOW_WRITE,
   type Action,
   type Actor,
   type DecisionChannel,
@@ -17,6 +18,7 @@ import {
 import type { ConnectorCatalog } from '@trimtab/connectors';
 import {
   amendAction,
+  assertWorkflowProposal,
   countRecentProposals,
   decideAction,
   getAgent,
@@ -113,7 +115,7 @@ export class ActionService {
 
   #shadows(type: string): boolean {
     const mode = this.#events.shadowMode;
-    if (!mode?.enabled || type === 'policy.change' || type === 'policy.change.undo') return false;
+    if (!mode?.enabled || type === 'policy.change' || type === 'policy.change.undo' || type === WORKFLOW_WRITE) return false;
     return mode.match.length === 0 || mode.match.some(pattern => matchesActionType(pattern, type));
   }
 
@@ -167,6 +169,16 @@ export class ActionService {
    * arriving at the same moment can't exceed one together (ADR 0016).
    */
   async propose(command: ProposeActionCommand): Promise<Action> {
+    if (command.type === WORKFLOW_WRITE) throw new PermissionError('Use the verified workflow and its claimed input.');
+    return this.#propose(command);
+  }
+
+  proposeWorkflow(command: ProposeActionCommand, connectionId: string, threshold: number) {
+    if (command.type !== WORKFLOW_WRITE || !command.externalRunId) throw new ValidationError('A guided step claim is required.');
+    return this.#propose(command, { connectionId, threshold });
+  }
+
+  async #propose(command: ProposeActionCommand, workflow?: { connectionId: string; threshold: number }): Promise<Action> {
     this.#catalog.validate(command);
     await this.#events.checkDelivery?.(command);
     // Trimtab calls only its tenant's own n8n back, never an address a proposal names (ADR 0024).
@@ -176,11 +188,14 @@ export class ActionService {
     const evidence = this.#events.resolveEvidence ? await this.#events.resolveEvidence(command) : undefined;
     const proposal = { ...command, reversible: this.reversible(command.type), ...(evidence ? { evidence } : {}) };
     const deployment = command.type === 'deployment.promote' || command.type === 'deployment.rollback';
-    const blocker = deployment ? 'Staging changes require human authorization'
+    const blocker = workflow && Number(command.payload.amount) > workflow.threshold
+      ? `Amount exceeds the workflow approval threshold of ${workflow.threshold}.`
+      : deployment ? 'Staging changes require human authorization'
       : command.type === 'pr.merge' ? await this.#events.mergeBlocker?.(command) : null;
     const shadow = !blocker && this.#shadows(command.type);
 
     const { action, tripped } = await proposeAction(this.#pool, command, async (client) => {
+      if (workflow && command.externalRunId) await assertWorkflowProposal(client, workflow.connectionId, command.externalRunId);
       const policy = await this.#policy.forDecision(client);
       return {
         evidence: replayEvidence(evidence, policy),
@@ -212,6 +227,7 @@ export class ActionService {
    */
   async amend(id: string, command: AmendActionCommand): Promise<Action> {
     const action = await getAction(this.#pool, id);
+    if (action.type === WORKFLOW_WRITE) throw new ValidationError('Reject this write and submit a corrected source revision.');
     if (action.requestedBy) {
       throw new ValidationError(`Trimtab proposed this ${action.type} for ${action.requestedBy.id}; reject it and ask for another instead of changing it`);
     }

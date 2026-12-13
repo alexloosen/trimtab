@@ -2,6 +2,7 @@ import {
   caseReference,
   commitsIn,
   EXECUTOR,
+  WORKFLOW_WRITE,
   externalLinkLabel,
   githubBranchUrl,
   githubCommitUrl,
@@ -18,6 +19,8 @@ import {
 import type { Connector, ConnectorCatalog, ConnectorResult, ExecutionContext, OpenedPullRequest } from '@trimtab/connectors';
 import {
   claimNextAction,
+  expireWorkflowApprovals,
+  settleWorkflowWrite,
   completeAction,
   dueFollowups,
   recordFollowup,
@@ -110,6 +113,7 @@ export class ExecutionService {
 
   /** Executes the next due action, if any. Returns it in its final state. */
   async runOnce(): Promise<Action | null> {
+    await expireWorkflowApprovals(this.#pool);
     const simulated = [...this.#modes].filter(([, mode]) => mode === 'simulated').map(([type]) => type);
     const claim = await claimNextAction(this.#pool, this.#options.staleAfterSeconds, this.#held, simulated);
     if (!claim) return null;
@@ -126,10 +130,12 @@ export class ExecutionService {
         : undoneTypeOf(action.type) === null ? await connector.execute(action, context) : await this.#compensate(connector, action, context);
       if (!result) throw new Error('Unknown outcome. Reconcile effect ' + action.id + ' with the provider before proposing any replacement.');
     } catch (error) {
+      if (action.type === WORKFLOW_WRITE) return settleWorkflowWrite(this.#pool, action.id);
       return failAction(this.#pool, action.id, error instanceof Error ? error.message : String(error));
     }
 
     // The effect has succeeded. If this commit fails, keep the claim for read-only reconciliation.
+    if (action.type === WORKFLOW_WRITE) return settleWorkflowWrite(this.#pool, action.id);
     const completed = await completeAction(this.#pool, action.id, result, mode === 'real' && result.simulated ? 'simulated' : mode);
     try {
       await this.#recordArtifacts(completed, result);

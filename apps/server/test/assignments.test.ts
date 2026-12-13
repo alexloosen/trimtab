@@ -216,3 +216,20 @@ test('admins can assign one runtime and model to all managed roles at once, audi
   assert.ok(all.updated.includes('external-bot'));
   assert.ok(!all.updated.includes('trimtab'));
 });
+
+test('an external worker can request its own assignment when opening or reusing a case', async () => {
+  const token = await api.registerAgent('external');
+  const open = (query = '') => api.inject({
+    method: 'POST', url: '/api/cases' + query, headers: { authorization: 'Bearer ' + token },
+    payload: { title: 'Build failed', externalRef: 'build:123' },
+  }, 'anonymous');
+  const first = await open('?includeAssignment=true');
+  assert.equal(first.statusCode, 201, first.body);
+  assert.equal(first.json().assignment, null);
+  assert.equal((await assign('external', { runtime: 'codex', model: 'gpt-6.3-astra' })).statusCode, 200);
+  assert.equal((await open()).json().assignment, undefined);
+  const retry = await open('?includeAssignment=true');
+  assert.equal(retry.statusCode, 200);
+  assert.equal(retry.json().id, first.json().id);
+  assert.deepEqual(retry.json().assignment, { runtime: 'codex', model: 'gpt-6.3-astra' });
+});

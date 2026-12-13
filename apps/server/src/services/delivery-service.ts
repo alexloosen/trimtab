@@ -1,5 +1,5 @@
 import { ConflictError, isTenantId, PermissionError, type Action, type DeliveryEvent } from '@trimtab/core';
-import { deliveries, getCase, recordDelivery, type Pool } from '@trimtab/db';
+import { deliveries, deliveryHistory, recordDelivery, type Pool } from '@trimtab/db';
 import { hashToken } from './secrets.ts';
 
 export interface ReleaseFeed {
@@ -32,9 +32,8 @@ export class DeliveryService {
     this.#feed = feed;
   }
 
-  async history(caseId: string) {
-    await getCase(this.#pool, caseId);
-    return { separate: Boolean(this.#feed), events: await deliveries(this.#pool, caseId) };
+  history(caseId: string) {
+    return deliveryHistory(this.#pool, caseId, this.#feed?.repo);
   }
 
   async record(caseId: string, event: DeliveryEvent, agentId: string, token: string) {

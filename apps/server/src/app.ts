@@ -15,6 +15,7 @@ import type { ReleaseFeed } from './services/delivery-service.ts';
 import type { IdentityGateway } from './services/identity-gateway.ts';
 import { authRoutes } from './routes/auth-routes.ts';
 import { caseRoutes } from './routes/case-routes.ts';
+import { workflowRoutes } from './routes/workflow-routes.ts';
 import { chatRoutes } from './routes/chat-routes.ts';
 import { contextPackRoutes } from './routes/context-pack-routes.ts';
 import { IssueWatcher } from './github/issue-watcher.ts';
@@ -314,6 +315,7 @@ export function buildApp(options: AppOptions): FastifyInstance {
       await api.register(userRoutes);
       await api.register(agentRoutes);
       await api.register(caseRoutes);
+      await api.register(workflowRoutes);
       await api.register(actionRoutes);
       await api.register(runRoutes);
       await api.register(setupRoutes, { tenants });

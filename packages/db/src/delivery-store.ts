@@ -1,6 +1,14 @@
-import { acceptsDeliveryStage, canonicalize, ConflictError, type Actor, type DeliveryEvent } from '@trimtab/core';
+import { acceptsDeliveryStage, canonicalize, ConflictError, NotFoundError, type Actor, type DeliveryEvent } from '@trimtab/core';
 import { appendAudit } from './audit-store.ts';
 import { withTransaction, type Pool, type PoolClient } from './pool.ts';
+import { caseDelivery, releaseFields, type ReleaseRow } from './release-status.ts';
+
+export async function deliveryHistory(pool: Pool, caseId: string, releaseRepo?: string) {
+  const result = await pool.query<ReleaseRow>(`SELECT ${releaseFields} FROM cases c WHERE c.id = $1`, [caseId, releaseRepo]);
+  const row = result.rows[0];
+  if (!row) throw new NotFoundError('Case', caseId);
+  return caseDelivery(row, releaseRepo);
+}
 
 export async function deliveries(pool: Pool | PoolClient, caseId: string): Promise<DeliveryEvent[]> {
   const events = await pool.query<{ evidence: DeliveryEvent }>(

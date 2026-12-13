@@ -1,4 +1,5 @@
 import { ValidationError, type VerificationArtifact } from '@trimtab/core';
+import { externalSummary } from './external-summary.ts';
 import { getCase, listVerificationArtifacts, recordVerificationArtifact, type Pool, type RecordVerificationInput } from '@trimtab/db';
 
 const WEB_URL = /^https?:\/\/\S+$/;
@@ -36,7 +37,8 @@ export class VerificationService {
         throw new ValidationError(`Screenshot "${shot.label}" needs either a url or a dataUrl`);
       }
     }
-    return recordVerificationArtifact(this.#pool, input);
+    return recordVerificationArtifact(this.#pool, input.externalRunId
+      ? { ...input, summary: externalSummary(input.summary) } : input);
   }
 
   /** Throws NotFoundError for an unknown case. Newest first. */

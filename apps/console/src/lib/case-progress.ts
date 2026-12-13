@@ -1,6 +1,8 @@
-import type { CaseSummary } from '@trimtab/core';
+import type { AgentRun, CaseSummary } from '@trimtab/core';
 
-type Progress = Pick<CaseSummary, 'status' | 'queuedCount' | 'failedCount' | 'latestRun' | 'pipelinePaused'>;
+type Progress = Pick<CaseSummary, 'status' | 'queuedCount' | 'failedCount' | 'pipelinePaused'> & {
+  latestRun: Pick<AgentRun, 'agentId' | 'status'> | null;
+};
 
 export function caseProgress({ status, queuedCount, failedCount, latestRun, pipelinePaused }: Progress): string {
   if (status === 'closed') return 'Closed · No further work scheduled.';

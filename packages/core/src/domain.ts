@@ -1,4 +1,5 @@
 import type { JsonObject } from './canonical-json.ts';
+import type { ExternalRun } from './external-runs.ts';
 import type { Postmortem } from './postmortem.ts';
 
 export * from './line-diff.ts';
@@ -10,6 +11,8 @@ export * from './commits.ts';
 export * from './contracts.ts';
 export * from './role-improvements.ts';
 export * from './guardrails.ts';
+export * from './external-runs.ts';
+export * from './workflows.ts';
 
 /** T0 read · T1 internal and reversible · T2 visible outside or hard to undo · T3 critical. See docs/concepts.md. */
 export const RISK_TIERS = ['T0', 'T1', 'T2', 'T3'] as const;
@@ -357,8 +360,26 @@ export function externalLinkLabel(url: string | null, externalRef: string | null
   return { provider: 'Ticket', label: externalRef || url || 'External link' };
 }
 
+export type ManagedRunSummary = Pick<AgentRun, 'id' | 'agentId' | 'status' | 'createdAt' | 'startedAt' | 'finishedAt'> & {
+  stage: string | null;
+};
+
+export type ExternalRunSummary = Pick<ExternalRun, 'id' | 'reporterId' | 'executionId' | 'executionUrl' | 'attempt' |
+  'reportedAgent' | 'stage' | 'status' | 'startedAt' | 'lastConfirmedAt' | 'superseded' | 'claim'> & {
+  details?: { workflowId?: string };
+};
+
+export interface CaseDelivery {
+  separate: boolean;
+  merged?: Pick<PullRequest, 'repo' | 'number'>;
+  events: DeliveryEvent[];
+}
+
 export interface CaseSummary extends Case {
-  latestRun: Pick<AgentRun, 'agentId' | 'status'> | null;
+  latestRun: ManagedRunSummary | null;
+  /** Every open attempt and the last non-skipped outcome, newest confirmation first. */
+  externalRuns: ExternalRunSummary[];
+  delivery: CaseDelivery;
   failedCount: number;
   actionCount: number;
   queuedCount: number;

@@ -1,0 +1,255 @@
+import { randomUUID } from 'node:crypto';
+import {
+  acceptsExternalReport, ConflictError, isExternalRunActive, NotFoundError, PermissionError, stepClaimOutcome,
+  type ActionStatus, type Actor, type ExternalRun, type ExternalRunDetails, type ExternalRunReport, type ExternalRunStatus,
+  type PreviousStep, type StepClaim, type StepClaimRequest, type StepClaimResult,
+} from '@trimtab/core';
+import { appendAudit } from './audit-store.ts';
+import { withTransaction, type Pool, type PoolClient } from './pool.ts';
+import { getSwitches } from './switch-store.ts';
+import { confirmedMerge } from './release-status.ts';
+import { bindWorkflow, type WorkflowBinding } from './workflow-store.ts';
+
+interface ExternalRunRow {
+  id: string;
+  case_id: string;
+  reporter_id: string;
+  execution_id: string;
+  attempt: number;
+  sequence: number;
+  status: ExternalRunStatus;
+  reported_agent: string | null;
+  stage: string | null;
+  skip_reason: string | null;
+  claim_step: string | null;
+  request_revision: number | null;
+  claim_outcome: StepClaim['outcome'] | null;
+  superseded?: boolean;
+  details: ExternalRunDetails | null;
+  action_ids?: string[];
+  verification_ids?: string[];
+  started_at: Date | null;
+  last_confirmed_at: Date;
+}
+
+function toExternalRun(row: ExternalRunRow): ExternalRun {
+  return {
+    id: row.id, caseId: row.case_id, reporterId: row.reporter_id,
+    executionId: row.execution_id, attempt: row.attempt, sequence: row.sequence,
+    status: row.status, reportedAgent: row.reported_agent, stage: row.stage, skipReason: row.skip_reason,
+    ...(row.claim_step && row.request_revision && row.claim_outcome && {
+      claim: { step: row.claim_step, requestRevision: row.request_revision, outcome: row.claim_outcome },
+    }),
+    ...(row.details && { details: row.details }),
+    ...(row.superseded && { superseded: true }),
+    actionIds: row.action_ids ?? [], verificationIds: row.verification_ids ?? [],
+    startedAt: row.started_at?.toISOString() ?? null, lastConfirmedAt: row.last_confirmed_at.toISOString(),
+  };
+}
+
+/** Frequent polling must not read the whole history or let recent outcomes crowd out active work. */
+export async function listExternalRuns(pool: Pool, caseId: string): Promise<ExternalRun[]> {
+  const result = await pool.query<ExternalRunRow>(
+    `SELECT r.*,
+       ARRAY(SELECT id FROM actions WHERE external_run_id = r.id ORDER BY created_at, id) AS action_ids,
+       ARRAY(SELECT id FROM verification_artifacts WHERE external_run_id = r.id ORDER BY created_at, id) AS verification_ids
+     FROM (SELECT * FROM external_run_activity WHERE case_id = $1 AND status IN ('running', 'waiting')
+     UNION
+     (SELECT * FROM external_run_activity WHERE case_id = $1 AND status NOT IN ('running', 'waiting')
+        ORDER BY last_confirmed_at DESC, id LIMIT 10)
+     UNION
+     (SELECT * FROM external_run_activity WHERE case_id = $1 AND NOT superseded AND status IN ('succeeded', 'failed', 'cancelled')
+        ORDER BY last_confirmed_at DESC, id LIMIT 1)) r
+     ORDER BY last_confirmed_at DESC, id`,
+    [caseId],
+  );
+  return result.rows.map(toExternalRun);
+}
+
+/** Hold the shared lock through the insert so completion cannot race a late attachment. */
+export async function assertExternalRunOwner(
+  client: PoolClient, id: string, caseId: string, actor: Actor, managedRunId?: string | null,
+) {
+  if (managedRunId || actor.type !== 'agent') throw new PermissionError('A registered reporting agent is required');
+  const result = await client.query<{ status: ExternalRunStatus }>(
+    'SELECT status FROM external_run_activity WHERE id = $1 AND case_id = $2 AND reporter_id = $3 AND NOT superseded FOR SHARE',
+    [id, caseId, actor.id],
+  );
+  const run = result.rows[0];
+  if (!run) throw new PermissionError('This attempt does not belong to this reporter and case');
+  if (!isExternalRunActive(run.status)) throw new ConflictError('This attempt has already ended');
+}
+
+async function lockExecution(
+  client: PoolClient, caseId: string, reporterId: string, executionId: string, operation: 'claim' | 'report',
+) {
+  // Claims serialize on the case even when neither execution exists yet. Ordinary confirmations
+  // can still run concurrently and only need to prevent deletion of their parent.
+  const parent = await client.query<{ id: string }>(
+    operation === 'claim' ? 'SELECT id FROM cases WHERE id = $1 FOR NO KEY UPDATE' : 'SELECT id FROM cases WHERE id = $1 FOR KEY SHARE',
+    [caseId],
+  );
+  if (!parent.rows[0]) throw new NotFoundError('Case', caseId);
+  await client.query("SELECT pg_advisory_xact_lock(hashtext(current_schema() || ':external-run:' || $1))", [executionId]);
+  const latest = await client.query<ExternalRunRow>(
+    'SELECT * FROM external_runs WHERE execution_id = $1 ORDER BY attempt DESC LIMIT 1 FOR UPDATE', [executionId],
+  );
+  const previous = latest.rows[0] && toExternalRun(latest.rows[0]);
+  if (previous && previous.reporterId !== reporterId) throw new PermissionError('This execution belongs to another reporter');
+  if (previous && previous.caseId !== parent.rows[0].id) throw new ConflictError('This execution belongs to another case');
+  return previous;
+}
+
+export async function recordExternalRun(pool: Pool, caseId: string, reporterId: string, report: ExternalRunReport,
+  binding?: WorkflowBinding, coverage?: string) {
+  return withTransaction(pool, async client => {
+    const previous = await lockExecution(client, caseId, reporterId, report.executionId, 'report');
+    if (!acceptsExternalReport(previous, report)) {
+      return { recorded: false, id: previous?.attempt === report.attempt ? previous.id : null };
+    }
+    const id = await saveReport(client, caseId, reporterId, report, undefined, binding);
+    if (coverage) {
+      await client.query('UPDATE workflow_attempts SET coverage = array_append(coverage, $2) WHERE run_id = $1 AND NOT ($2 = ANY(coverage))',
+        [id, coverage]);
+    }
+    return { recorded: true, id };
+  });
+}
+
+async function saveReport(
+  client: PoolClient, caseId: string, reporterId: string, report: ExternalRunReport, claim?: StepClaim, binding?: WorkflowBinding,
+) {
+  const result = await client.query<ExternalRunRow>(
+    `INSERT INTO external_runs (id, case_id, reporter_id, execution_id, attempt, sequence, status,
+                                reported_agent, stage, skip_reason, started_at, last_confirmed_at, details,
+                                claim_step, request_revision, claim_outcome)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
+             CASE WHEN $7 = 'skipped' THEN NULL ELSE statement_timestamp() END, statement_timestamp(), $11, $12, $13, $14)
+     ON CONFLICT (execution_id, attempt) DO UPDATE SET
+       sequence = excluded.sequence, status = excluded.status, reported_agent = excluded.reported_agent, details = excluded.details,
+       stage = excluded.stage, skip_reason = excluded.skip_reason, last_confirmed_at = excluded.last_confirmed_at
+     RETURNING *`,
+    [randomUUID(), caseId, reporterId, report.executionId, report.attempt, report.sequence, report.status,
+      report.reportedAgent ?? null, report.stage ?? null, report.skipReason ?? null, report.details ?? null,
+      claim?.step ?? null, claim?.requestRevision ?? null, claim?.outcome ?? null],
+  );
+  const row = result.rows[0];
+  if (!row) throw new Error('External run was not saved');
+  if (binding) await bindWorkflow(client, row.id, reporterId, binding);
+  await appendAudit(client, {
+    actor: { type: 'agent', id: reporterId }, eventType: 'external_run.reported',
+    subject: { type: 'external_run', id: row.id }, caseId: row.case_id,
+    payload: { ...report, ...(claim && { claim }), ...(binding && { connectionId: binding.connectionId, input: { ...binding.input } }),
+      lastConfirmedAt: row.last_confirmed_at.toISOString() },
+  });
+  return row.id;
+}
+
+/** Look up the exact revision first, otherwise check the latest owner before advancing the request. */
+async function previousStep(
+  client: PoolClient, caseId: string, reporterId: string, request: StepClaimRequest,
+): Promise<PreviousStep | undefined> {
+  const grants = await client.query<{ id: string; reporter_id: string; request_revision: number; status: ExternalRunStatus }>(
+    `SELECT id, reporter_id, request_revision, status FROM external_runs
+      WHERE case_id = $1 AND claim_step = $2 AND claim_outcome = 'start'
+      ORDER BY (request_revision = $3) DESC, request_revision DESC LIMIT 1 FOR SHARE`,
+    [caseId, request.step, request.requestRevision],
+  );
+  const owner = grants.rows[0];
+  if (!owner) return undefined;
+  if (owner.reporter_id !== reporterId && request.requestRevision > owner.request_revision) {
+    throw new PermissionError('Only the original reporter can advance this step');
+  }
+
+  // A review can move the merge to a later execution. Follow the PR opened by the original
+  // attempt, never a case-wide merge, a workflow summary or an unconfirmed executor response.
+  const actions = await client.query<{ status: ActionStatus; merged: boolean; written: boolean; cleared: boolean }>(
+    `SELECT a.status, p.id IS NOT NULL AND ${confirmedMerge} AS merged,
+       a.status = 'executed' AND a.execution_mode = 'real' AND receipt.action_id IS NOT NULL AS written,
+       a.type = 'workflow.write' AND a.status = 'failed' AND w.reconciled_at IS NOT NULL AS cleared
+     FROM actions a
+     LEFT JOIN workflow_attempts w ON w.run_id = a.external_run_id
+     LEFT JOIN workflow_receipts receipt ON receipt.action_id = a.id
+     LEFT JOIN pull_requests p ON p.opened_by_action_id = a.id AND p.case_id = a.case_id
+       AND a.status = 'executed' AND a.execution_mode = 'real'
+       AND (a.target->>'repo' IS NULL OR a.target->>'repo' = p.repo)
+       AND COALESCE(a.target->>'head', a.target->>'branch', p.head) = p.head
+     WHERE a.case_id = $1 AND a.external_run_id = $2`,
+    [caseId, owner.id],
+  );
+  return {
+    requestRevision: owner.request_revision, status: owner.status,
+    merged: actions.rows.some(row => row.merged),
+    written: actions.rows.some(row => row.written),
+    hasUnresolvedAction: actions.rows.some(row => !row.cleared && row.status !== 'rejected' && row.status !== 'compensated'),
+  };
+}
+
+async function assertCanStart(client: PoolClient, reporterId: string) {
+  // A claim can queue behind a concurrent request after authentication.
+  const active = await client.query("SELECT 1 FROM agents WHERE id = $1 AND status = 'active' FOR SHARE", [reporterId]);
+  if (!active.rowCount) throw new PermissionError('This reporter is no longer active');
+  if ((await getSwitches(client)).halt) throw new ConflictError('Trimtab is halted. No new work can start.');
+}
+
+export async function claimExternalStep(
+  pool: Pool, caseId: string, reporterId: string, request: StepClaimRequest, binding?: WorkflowBinding,
+): Promise<StepClaimResult> {
+  return withTransaction(pool, async client => {
+    const { executionId, attempt, workflowId, step, requestRevision } = request;
+    const previous = await lockExecution(client, caseId, reporterId, executionId, 'claim');
+    if (previous && attempt < previous.attempt) throw new ConflictError('This attempt was superseded');
+    if (previous?.attempt === attempt) {
+      if (previous.claim?.step !== step || previous.claim.requestRevision !== requestRevision ||
+          (workflowId && previous.details?.workflowId !== workflowId)) {
+        throw new ConflictError('This attempt already exists with different inputs');
+      }
+      if (previous.claim.outcome !== 'start') return { outcome: previous.claim.outcome };
+    }
+
+    const owner = await previousStep(client, caseId, reporterId, request);
+    const outcome = stepClaimOutcome(requestRevision, owner);
+    if (previous?.attempt === attempt) {
+      // Replaying the winning request must never hand out permission to call the worker twice.
+      return { outcome: outcome === 'start' ? 'needs_reconciliation' : outcome };
+    }
+    if (outcome === 'start') await assertCanStart(client, reporterId);
+    const report: ExternalRunReport = {
+      executionId, attempt, sequence: 1, ...(workflowId && { details: { workflowId } }),
+      ...(outcome === 'start' ? { status: 'running', stage: binding ? 'Workflow started' : 'Preparing worker' }
+        : { status: 'skipped', skipReason: outcome }),
+    };
+    acceptsExternalReport(previous, report);
+    const externalRunId = await saveReport(client, caseId, reporterId, report, { step, requestRevision, outcome },
+      outcome === 'start' ? binding : undefined);
+    return outcome === 'start' ? { outcome, externalRunId } : { outcome };
+  });
+}
+
+/** A person has checked the worker and the destination. Never free an unresolved effect or reuse a revision. */
+export function confirmStopped(pool: Pool, caseId: string, id: string, sequence: number, evidence: string, actor: Actor) {
+  return withTransaction(pool, async client => {
+    await client.query('SELECT id FROM cases WHERE id = $1 FOR NO KEY UPDATE', [caseId]);
+    const current = await client.query<ExternalRunRow>(
+      'SELECT * FROM external_run_activity WHERE id = $1 AND case_id = $2 FOR UPDATE', [id, caseId],
+    );
+    const run = current.rows[0];
+    if (!run) throw new NotFoundError('External run', id);
+    const guided = await client.query('SELECT 1 FROM workflow_attempts WHERE run_id = $1 AND reconciled_at IS NULL', [id]);
+    if (run.sequence !== sequence || run.superseded || !(isExternalRunActive(run.status) || (guided.rowCount && run.status === 'failed'))) {
+      throw new ConflictError('The attempt changed. Review the current report before reconciling.');
+    }
+    const effects = await client.query(
+      `SELECT 1 FROM actions WHERE external_run_id = $1 AND status <> 'rejected'
+       AND NOT (type = 'workflow.write' AND status = 'failed' AND
+         NOT EXISTS (SELECT 1 FROM workflow_receipts WHERE action_id = actions.id))`, [id]);
+    if (effects.rowCount) throw new ConflictError('Reconcile linked actions first. A write might still take effect.');
+    await client.query('UPDATE workflow_attempts SET reconciled_at = statement_timestamp() WHERE run_id = $1', [id]);
+    await client.query("UPDATE external_runs SET status = 'cancelled', stage = 'Confirmed stopped by administrator' WHERE id = $1", [id]);
+    await appendAudit(client, {
+      actor, eventType: 'external_run.reconciled', caseId, subject: { type: 'external_run', id },
+      payload: { evidence, sequence, outcome: 'stopped_without_effect' },
+    });
+    return { status: 'cancelled' };
+  });
+}

@@ -16,6 +16,11 @@ interface RunJoinRow {
   finished_at: Date | null;
 }
 
+type ExternalOutcomeRow = Omit<CockpitOverview['recentExternalRuns'][number], 'caseNumber' | 'lastConfirmedAt'> & {
+  caseNumber: string;
+  lastConfirmedAt: Date;
+};
+
 function toCockpitRun(row: RunJoinRow): CockpitRunSummary {
   return {
     id: row.id,
@@ -35,7 +40,7 @@ function toCockpitRun(row: RunJoinRow): CockpitRunSummary {
 
 /** Aggregates live operational health, active runs, spend, and 30-day delivery metrics for the Cockpit view. */
 export async function readCockpitOverview(pool: Pool, dailyBudgetUsd: number | null): Promise<CockpitOverview> {
-  const [countsRes, pausedRes, activeRunsRes, recentRunsRes, spendRes, decisionRes, mergedRes] = await Promise.all([
+  const [countsRes, pausedRes, activeRunsRes, recentRunsRes, externalRes, spendRes, decisionRes, mergedRes] = await Promise.all([
     pool.query<{ queued_count: string; queued_t3_count: string; open_incidents_count: string }>(
       `SELECT
          (SELECT count(*) FROM actions WHERE status = 'queued') AS queued_count,
@@ -62,6 +67,14 @@ export async function readCockpitOverview(pool: Pool, dailyBudgetUsd: number | n
         WHERE r.status NOT IN ('queued', 'running')
         ORDER BY COALESCE(r.finished_at, r.created_at) DESC
         LIMIT 8`,
+    ),
+    pool.query<ExternalOutcomeRow>(
+      `SELECT r.id, r.case_id AS "caseId", c.number AS "caseNumber", c.title AS "caseTitle",
+              r.reporter_id AS "reporterId", r.reported_agent AS "reportedAgent", r.stage, r.status,
+              r.last_confirmed_at AS "lastConfirmedAt"
+         FROM external_run_activity r JOIN cases c ON c.id = r.case_id
+        WHERE NOT r.superseded AND r.status IN ('succeeded', 'failed', 'cancelled')
+        ORDER BY r.last_confirmed_at DESC, r.id LIMIT 8`,
     ),
     pool.query<{ usd: string }>(
       `SELECT COALESCE(SUM(cost_usd), 0) AS usd
@@ -106,6 +119,9 @@ export async function readCockpitOverview(pool: Pool, dailyBudgetUsd: number | n
     pausedAgents: pausedRes.rows.map((row) => ({ id: row.id, reason: row.paused_reason })),
     activeRuns: activeRunsRes.rows.map(toCockpitRun),
     recentRuns: recentRunsRes.rows.map(toCockpitRun),
+    recentExternalRuns: externalRes.rows.map(row => ({
+      ...row, caseNumber: Number(row.caseNumber), lastConfirmedAt: row.lastConfirmedAt.toISOString(),
+    })),
     spendTodayUsd: Math.round(Number(spendRes.rows[0]?.usd ?? 0) * 100) / 100,
     dailyBudgetUsd,
     metrics: {

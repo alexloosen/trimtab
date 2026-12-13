@@ -12,6 +12,7 @@ import {
   type VerificationStatus,
 } from '@trimtab/core';
 import { appendAudit } from './audit-store.ts';
+import { assertExternalRunOwner } from './external-run-store.ts';
 import { withTransaction, type Pool } from './pool.ts';
 
 interface VerificationRow {
@@ -53,6 +54,7 @@ function toArtifact(row: VerificationRow): VerificationArtifact {
 
 export interface RecordVerificationInput {
   caseId: string;
+  externalRunId?: string;
   runId?: string | null;
   kind: VerificationKind;
   status: VerificationStatus;
@@ -74,6 +76,9 @@ export async function recordVerificationArtifact(pool: Pool, input: RecordVerifi
   return withTransaction(pool, async (client) => {
     const exists = await client.query<{ id: string }>('SELECT id FROM cases WHERE id = $1 FOR SHARE', [input.caseId]);
     if (!exists.rows[0]) throw new NotFoundError('Case', input.caseId);
+    if (input.externalRunId) {
+      await assertExternalRunOwner(client, input.externalRunId, input.caseId, input.by, input.runId);
+    }
 
     const touchedPaths = normalizeRepoPaths(input.touchedPaths ?? []);
     const checks = input.checks ?? [];
@@ -82,8 +87,8 @@ export async function recordVerificationArtifact(pool: Pool, input: RecordVerifi
     const inserted = await client.query<VerificationRow>(
       `INSERT INTO verification_artifacts
          (id, case_id, run_id, recorded_by_type, recorded_by_id, kind, status, summary, head_sha,
-          touched_paths, checks, diff_stats, preview_url, screenshots)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12::jsonb, $13, $14::jsonb)
+          touched_paths, checks, diff_stats, preview_url, screenshots, external_run_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12::jsonb, $13, $14::jsonb, $15)
        RETURNING *`,
       [
         randomUUID(),
@@ -100,6 +105,7 @@ export async function recordVerificationArtifact(pool: Pool, input: RecordVerifi
         input.diffStats ? JSON.stringify(input.diffStats) : null,
         input.previewUrl ?? null,
         JSON.stringify(screenshots),
+        input.externalRunId ?? null,
       ],
     );
     const artifact = toArtifact(inserted.rows[0]!);
@@ -129,6 +135,7 @@ export async function recordVerificationArtifact(pool: Pool, input: RecordVerifi
         status: artifact.status,
         headSha: artifact.headSha,
         runId: artifact.runId,
+        ...(input.externalRunId && { externalRunId: input.externalRunId }),
         touchedPathsCount: artifact.touchedPaths.length,
         checksCount: artifact.checks.length,
         checksPassed: artifact.checks.filter((c) => c.status === 'passed').length,

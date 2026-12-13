@@ -1,8 +1,11 @@
-import type { AuditEntry, JsonObject } from '@trimtab/core';
+import type { AuthenticatedAgent } from './agent-service.ts';
+import { PermissionError, type Action, type AuditEntry, type JsonObject } from '@trimtab/core';
 import { callbackUrlOf, getAction, moveAuditCursor, readAuditAfterCursor, type Pool } from '@trimtab/db';
 
 /** Where callbacks go: a tenant's n8n instance (ADR 0024). */
 export interface CallbackSender {
+  readonly guidedExecutor?: boolean;
+  readonly origin?: string;
   /** Whether the URL belongs to it, so a proposal may name it. */
   owns(url: string): boolean;
   /** Sends the signed callback. */
@@ -69,9 +72,20 @@ export class CallbackService {
   async #report(sender: CallbackSender, actionId: string): Promise<void> {
     const url = await callbackUrlOf(this.#pool, actionId);
     if (!url) return;
+    await sender.post(url, this.#outcome(await getAction(this.#pool, actionId)));
+  }
+
+  async outcome(actionId: string, caller: AuthenticatedAgent): Promise<JsonObject> {
     const action = await getAction(this.#pool, actionId);
-    await sender.post(url, {
-      event: 'finished',
+    if (caller.run || action.runId || action.agentId !== caller.agent.id) {
+      throw new PermissionError('Only the original external proposer can retrieve this outcome');
+    }
+    return this.#outcome(action);
+  }
+
+  #outcome(action: Action): JsonObject {
+    return {
+      event: ['approved', 'queued', 'executing'].includes(action.status) ? 'pending' : 'finished',
       actionId: action.id,
       type: action.type,
       status: action.status,
@@ -79,7 +93,7 @@ export class CallbackService {
       reason: action.status === 'rejected' ? (action.decision?.comment ?? action.riskReason) : null,
       result: action.execution?.result ?? null,
       error: action.execution?.error ?? null,
-    });
+    };
   }
 
   /** Polls now and then every `pollMs`; a pass never overlaps the previous one. */

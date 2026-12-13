@@ -2,6 +2,7 @@ import { defaultCatalog, type ConnectorCatalog, type GithubApi } from '@trimtab/
 import { DEFAULT_TENANT_ID, normalizeRepoPaths, type PlanReviewGate, type RiskTier } from '@trimtab/core';
 import type { Pool } from '@trimtab/db';
 import { ActionService } from './action-service.ts';
+import { WorkflowService } from './workflow-service.ts';
 import { AgentRunService, DEFAULT_RUNNER_OPTIONS, type RunnerOptions } from './agent-run-service.ts';
 import { AgentService } from './agent-service.ts';
 import { MemoryAnchorSink, type AnchorSink } from './anchor-sinks.ts';
@@ -93,6 +94,7 @@ export interface Services {
   /** Creating the first admin of a fresh installation (ADR 0030). */
   firstAdmin: FirstAdminService;
   cases: CaseService;
+  workflows: WorkflowService;
   messages: MessageService;
   pullRequests: PullRequestService;
   actions: ActionService;
@@ -320,7 +322,7 @@ export function createServices(pool: Pool, policy: PolicySource, options: Partia
   });
   const switches = new SwitchService(pool, runs);
   const agents = new AgentService(pool, tenantId);
-  const cases = new CaseService(pool);
+  const cases = new CaseService(pool, options.callbacks?.sender?.origin, options.releaseFeed?.repo);
   const verifications = new VerificationService(pool);
   const contextPacks = new ContextPackService(pool);
   const policyChanges = new PolicyChangeService(actions, agents, cases, policyVersions);
@@ -351,6 +353,7 @@ export function createServices(pool: Pool, policy: PolicySource, options: Partia
     auth,
     firstAdmin: new FirstAdminService(pool, auth),
     cases,
+    workflows: new WorkflowService(pool, cases, actions, options.callbacks?.sender ?? null),
     messages: new MessageService(pool),
     pullRequests,
     actions,

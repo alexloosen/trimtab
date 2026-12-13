@@ -136,6 +136,32 @@ test('each tenant sees its own cases, actions, incidents, agents, people and aud
   assert.equal((await installation.pool('default').query("SELECT 1 FROM actions WHERE status = 'queued'")).rowCount, 1, 'nothing was decided');
 });
 
+test('external execution ids are isolated by the reporting credential even with a conflicting tenant header', async () => {
+  const path = (id: string) => `/api/cases/${id}/external-runs`;
+  const send = (tenant: 'default' | 'acme', caseId: string) => inject(tenant, {
+    method: 'POST', url: path(caseId), headers: { [TENANT_HEADER]: 'default' },
+    payload: { executionId: 'n8n:123', attempt: 1, sequence: 1, status: 'running', stage: tenant },
+  }, 'agent');
+  assert.equal((await send('default', tenants.default.caseId)).json().recorded, true);
+  assert.equal((await send('acme', tenants.default.caseId)).statusCode, 404);
+  assert.equal((await inject('acme', { method: 'GET', url: path(tenants.default.caseId) })).statusCode, 404);
+  assert.equal((await send('acme', tenants.acme.caseId)).json().recorded, true);
+  for (const id of ['default', 'acme'] as const) {
+    const res = await inject(id, { method: 'GET', url: path(tenants[id].caseId) });
+    assert.equal(res.json()[0].stage, id);
+  }
+});
+
+test('a step claim uses only the tenant of the registered reporter', async () => {
+  const claim = (tenant: 'default' | 'acme', caseId: string) => inject(tenant, {
+    method: 'POST', url: `/api/cases/${caseId}/external-claims`, headers: { [TENANT_HEADER]: 'default' },
+    payload: { step: 'implementation', requestRevision: 1, executionId: 'n8n:1234', attempt: 1 },
+  }, 'agent');
+  assert.equal((await claim('default', tenants.default.caseId)).json().outcome, 'start');
+  assert.equal((await claim('acme', tenants.default.caseId)).statusCode, 404);
+  assert.equal((await claim('acme', tenants.acme.caseId)).json().outcome, 'start');
+});
+
 test('every route, called by the other tenant with this tenant ids, finds or changes nothing of it', async () => {
   const theirs = tenants.default;
   const ids: Record<string, string> = {

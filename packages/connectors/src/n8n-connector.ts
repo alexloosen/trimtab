@@ -1,5 +1,5 @@
 import { createHmac } from 'node:crypto';
-import type { Action, JsonObject, JsonValue } from '@trimtab/core';
+import { WORKFLOW_WEBHOOK, WORKFLOW_WRITE, type Action, type JsonObject, type JsonValue } from '@trimtab/core';
 import type { ActionTypeSpec, Connector, ConnectorDescription, ConnectorResult, ExecutionContext, OpenedPullRequest, UndoMethod } from './connector.ts';
 
 /** One action type an n8n workflow carries out (ADR 0024). */
@@ -119,6 +119,15 @@ export class N8nConnector implements Connector {
     return `n8n at ${this.#base.origin} is up`;
   }
 
+  get origin(): string {
+    return this.#base.origin;
+  }
+
+  get guidedExecutor(): boolean {
+    return !!this.#settings.token && this.#settings.types.some(spec => spec.type === WORKFLOW_WRITE &&
+      spec.webhook === WORKFLOW_WEBHOOK && !spec.undo && !spec.readOnly);
+  }
+
   /** Whether a URL points at this n8n instance, e.g. a workflow's resume URL. */
   owns(url: string): boolean {
     try {
@@ -130,6 +139,10 @@ export class N8nConnector implements Connector {
   }
 
   async execute(action: Action, context: ExecutionContext): Promise<ConnectorResult> {
+    if (action.type === WORKFLOW_WRITE && (!this.guidedExecutor || action.payload.executorOrigin !== this.origin ||
+        Date.parse(String(action.payload.expiresAt)) <= Date.now())) {
+      throw new Error('The guided write expired or its tested executor changed.');
+    }
     const spec = this.#spec(action.type);
     const result = await this.#call(spec.webhook, {
       event: 'execute',
@@ -200,6 +213,7 @@ export class N8nConnector implements Connector {
     const text = JSON.stringify(body);
     const response = await fetch(url, {
       method: 'POST',
+      redirect: 'error',
       headers: {
         'content-type': 'application/json',
         [SIGNATURE_HEADER]: signN8nBody(this.#settings.secret, text),

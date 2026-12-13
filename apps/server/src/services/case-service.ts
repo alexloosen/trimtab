@@ -1,12 +1,20 @@
-import type { Action, Actor, Case, CaseArtifact, CaseSummary, CockpitOverview } from '@trimtab/core';
 import {
+  PermissionError, scanPayloadForGuardrails, ValidationError,
+  type Action, type Actor, type Case, type CaseArtifact, type CaseSummary, type CockpitOverview,
+  type ExternalRun, type ExternalRunReport, type ExternalRunSummary, type JsonObject, type StepClaimRequest,
+} from '@trimtab/core';
+import {
+  claimExternalStep,
+  confirmStopped,
   deleteCase,
   getCase,
   listActionsForCase,
   listCaseArtifacts,
   listCases,
+  listExternalRuns,
   openCase,
   readCockpitOverview,
+  recordExternalRun,
   restartCase,
   updateCaseLink,
   type DeleteCaseResult,
@@ -14,6 +22,15 @@ import {
   type Pool,
   type RestartCaseResult,
 } from '@trimtab/db';
+import type { AuthenticatedAgent } from './agent-service.ts';
+import { externalSummary } from './external-summary.ts';
+
+function checkExternalLabels(payload: JsonObject) {
+  // Redacting an execution or step key could combine unrelated work.
+  if (scanPayloadForGuardrails({ target: {}, payload }).length) {
+    throw new ValidationError('External run identifiers and labels must not contain credentials or personal data');
+  }
+}
 
 export interface OpenCaseCommand {
   title: string;
@@ -32,9 +49,13 @@ export interface OpenCaseCommand {
 /** Use cases around cases: the customer requests that actions and decisions belong to. */
 export class CaseService {
   readonly #pool: Pool;
+  readonly #n8nOrigin?: string;
+  readonly #releaseRepo?: string;
 
-  constructor(pool: Pool) {
+  constructor(pool: Pool, n8nOrigin?: string, releaseRepo?: string) {
     this.#pool = pool;
+    this.#n8nOrigin = n8nOrigin;
+    this.#releaseRepo = releaseRepo;
   }
 
   /** Opens a case, or returns the one with the same external reference (`created: false`). */
@@ -47,14 +68,64 @@ export class CaseService {
   }
 
   /** Most recently active first, with action counts. */
-  list(): Promise<CaseSummary[]> {
-    return listCases(this.#pool);
+  async list(): Promise<CaseSummary[]> {
+    const cases = await listCases(this.#pool, 100, this.#releaseRepo);
+    for (const item of cases) this.#linkExecutions(item.externalRuns);
+    return cases;
   }
 
   /** Throws NotFoundError for an unknown case instead of returning an empty list. */
   async actionsOf(id: string): Promise<Action[]> {
     await getCase(this.#pool, id);
     return listActionsForCase(this.#pool, id);
+  }
+
+  async externalRuns(id: string): Promise<ExternalRun[]> {
+    await getCase(this.#pool, id);
+    const runs = await listExternalRuns(this.#pool, id);
+    this.#linkExecutions(runs);
+    return runs;
+  }
+
+  #linkExecutions(runs: ExternalRunSummary[]) {
+    for (const run of runs) {
+      const execution = /^n8n:(\d+)$/.exec(run.executionId);
+      if (this.#n8nOrigin && execution && run.details?.workflowId) {
+        run.executionUrl = new URL(`/workflow/${run.details.workflowId}/executions/${execution[1]}`, this.#n8nOrigin).href;
+      }
+    }
+  }
+
+  externalCapabilities(caller: AuthenticatedAgent) {
+    if (caller.run) throw new PermissionError('External reports require a registered agent token');
+    return { version: 2, reporterId: caller.agent.id, stepClaims: 1 };
+  }
+
+  confirmStopped(caseId: string, id: string, sequence: number, evidence: string, by: Actor) {
+    const note = externalSummary(evidence);
+    if (note.length < 12 || note === '[redacted]') throw new ValidationError('Describe the source checks without sensitive data');
+    return confirmStopped(this.#pool, caseId, id, sequence, note, by);
+  }
+
+  claimExternalStep(id: string, request: StepClaimRequest, caller: AuthenticatedAgent) {
+    const { reporterId } = this.externalCapabilities(caller);
+    if (request.step.startsWith('workflow.')) throw new PermissionError('Use the guided workflow to claim this step.');
+    checkExternalLabels({ ...request });
+    return claimExternalStep(this.#pool, id, reporterId, request);
+  }
+
+  reportExternalRun(id: string, report: ExternalRunReport, caller: AuthenticatedAgent) {
+    const { reporterId } = this.externalCapabilities(caller);
+    if (report.status === 'skipped') {
+      if (!report.skipReason || report.reportedAgent) throw new ValidationError('A skip needs a reason and no reported agent');
+    } else if (report.skipReason !== undefined) {
+      throw new ValidationError('Only skipped work can have a skip reason');
+    }
+    if (report.details?.summary) {
+      report = { ...report, details: { ...report.details, summary: externalSummary(report.details.summary) } };
+    }
+    checkExternalLabels({ ...report });
+    return recordExternalRun(this.#pool, id, reporterId, report);
   }
 
   /** Operational overview for the Cockpit home view. */
