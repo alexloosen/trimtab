@@ -1092,7 +1092,8 @@ for (const width of [390, 1280]) {
         if (width === 390) {
           assert.equal(await row.isVisible(), false);
           await page.getByRole('button', { name: 'Back to decisions' }).click();
-          await row.waitFor();
+          // The list becomes visible one frame before focus returns to the previous decision.
+          await page.locator('#queue-' + id + ':focus').waitFor();
         }
       }
       assert.deepEqual(writes, []);
