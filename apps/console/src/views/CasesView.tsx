@@ -1,8 +1,8 @@
-import { caseProgress } from '../lib/case-progress.ts';
+import { ActivityNotice, CaseActivity } from '../components/CaseActivity.tsx';
 import { caseReference } from '@trimtab/core/domain';
 import { useState, type FormEvent } from 'react';
 import { api, type RunnerInfo } from '../api.ts';
-import { Empty, ErrorNote, PageHeader } from '../components/page.tsx';
+import { Empty, PageHeader } from '../components/page.tsx';
 import { Drawer } from '../components/ui/Drawer.tsx';
 import { PlusIcon, SearchIcon } from '../components/ui/Icons.tsx';
 import { Disclosure, Tabs } from '../components/ui/Primitives.tsx';
@@ -196,7 +196,7 @@ export function CasesView({ create = false }: { create?: boolean }) {
   const { version, bump } = useRefresh();
   const { user } = useSession();
   const toast = useToast();
-  const casesRes = useResource(`cases:${version}`, api.cases, 10000);
+  const casesRes = useResource(`cases:${version}`, api.cases, 3000);
   const runnerRes = useResource('runner', api.runner);
   const [filter, setFilter] = useState<CaseFilter>(() => history.state?.filter ?? 'all');
   const [query, setQuery] = useState<string>(() => history.state?.query ?? '');
@@ -215,6 +215,9 @@ export function CasesView({ create = false }: { create?: boolean }) {
       caseReference(c.number).toLowerCase().includes(trimmed) ||
       (c.externalRef?.toLowerCase().includes(trimmed) ?? false) ||
       (c.stage?.toLowerCase().includes(trimmed) ?? false) ||
+      c.latestRun?.agentId.toLowerCase().includes(trimmed) ||
+      c.externalRuns?.some(run => [run.reportedAgent, run.reporterId, run.stage, run.executionId]
+        .some(value => value?.toLowerCase().includes(trimmed))) ||
       (c.source?.toLowerCase().includes(trimmed) ?? false)
     );
   });
@@ -244,7 +247,7 @@ export function CasesView({ create = false }: { create?: boolean }) {
         }
       />
 
-      {casesRes.error && <ErrorNote error={casesRes.error} />}
+      <ActivityNotice resource={casesRes} />
 
       {cases.length > 0 && (
         <div className="toolbar" style={{ marginBottom: 16 }}>
@@ -259,7 +262,7 @@ export function CasesView({ create = false }: { create?: boolean }) {
                 setQuery(value);
                 history.replaceState({ filter, query: value }, '');
               }}
-              placeholder="Search by title, TT-number, reference, stage…"
+              placeholder="Search by title, reference, agent, stage…"
               aria-label="Search cases"
             />
           </div>
@@ -278,7 +281,7 @@ export function CasesView({ create = false }: { create?: boolean }) {
         </div>
       )}
 
-      {casesRes.data?.length === 0 && (
+      {!casesRes.error && casesRes.data?.length === 0 && (
         <Empty title="No cases yet.">
           Create a case directly with <strong>New case</strong>, sync GitHub issues, or let inbound mail and agents open cases automatically.
         </Empty>
@@ -290,43 +293,32 @@ export function CasesView({ create = false }: { create?: boolean }) {
 
       {visible.length > 0 && (
         <div className="table-wrap">
-          <table className="table">
+          <table className="table cases-table">
             <thead>
               <tr>
                 <th>Case</th>
-                <th>Next step and stage</th>
-                <th>Source</th>
-                <th className="num">Actions</th>
-                <th className="num">Waiting</th>
+                <th>Activity and next step</th>
                 <th>Last activity</th>
               </tr>
             </thead>
             <tbody>
               {visible.map((c) => (
                 <tr key={c.id}>
-                  <td className="wide">
+                  <td>
                     <a href={`#/cases/${c.id}`}>
                       <code className="muted" style={{ marginRight: 8 }}>
                         {caseReference(c.number)}
                       </code>
                       {c.title}
                     </a>
-                    {c.externalRef && (
-                      <p className="muted small mono" style={{ marginTop: 2 }}>
-                        {c.externalRef}
-                      </p>
-                    )}
+                    <p className="muted small">{[c.source, c.externalRef].filter(Boolean).join(' · ')}</p>
                   </td>
                   <td>
-                    <p>{caseProgress(c)}</p>
-                    {c.stage ?? <span className="muted">—</span>}
-                    {c.pipelinePaused && <span className="badge status status-queued"> paused</span>}
+                    <CaseActivity item={c} stale={!!casesRes.error} />
                   </td>
-                  <td className="muted">{c.source ?? '—'}</td>
-                  <td className="num">{c.actionCount}</td>
-                  <td className="num">{c.queuedCount > 0 ? <span className="count">{c.queuedCount}</span> : <span className="muted">0</span>}</td>
-                  <td className="muted nowrap">
+                  <td className="muted small">
                     <Time iso={c.lastActivityAt} />
+                    <span>{c.actionCount} {c.actionCount === 1 ? 'action' : 'actions'}</span>
                   </td>
                 </tr>
               ))}

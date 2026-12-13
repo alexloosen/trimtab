@@ -71,6 +71,12 @@ export function describeEntry(entry: AuditEntry, actions: Map<string, Action>): 
       return `did not start rule ${String(entry.payload.rule)}: ${String(entry.payload.reason)}`;
     case 'agent.run_started':
       return `started agent ${String(entry.payload.agentId)} with a token for this case`;
+    case 'external_run.reported': {
+      const { reportedAgent, stage, status, skipReason, attempt } = entry.payload;
+      const who = typeof reportedAgent === 'string' ? reportedAgent : 'workflow';
+      const reason = typeof skipReason === 'string' ? ` (${skipReason.replaceAll('_', ' ')})` : '';
+      return `reported external ${who} · ${String(status)}${reason}${stage ? ' · ' + String(stage) : ''} · attempt ${String(attempt)}`;
+    }
     case 'agent.run_finished':
       return `saw the ${String(entry.payload.agentId)} run end: ${String(entry.payload.status).replace('_', ' ')}${typeof entry.payload.costUsd === 'number' ? ` (${entry.payload.costUsd.toFixed(2)} USD)` : ''}`;
     case 'pull_request.tracked':

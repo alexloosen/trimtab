@@ -1,105 +1,15 @@
 import { incidentReference } from '@trimtab/core/domain';
-import { useState, type FormEvent } from 'react';
+import { useState } from 'react';
 import { api } from '../api.ts';
 import { IncidentStatusBadge } from '../components/badges.tsx';
 import { Empty, ErrorNote, PageHeader } from '../components/page.tsx';
-import { Drawer } from '../components/ui/Drawer.tsx';
+import { OpenIncidentDrawer } from '../components/OpenIncidentDrawer.tsx';
 import { PlusIcon, SearchIcon } from '../components/ui/Icons.tsx';
-import { Switch, Tabs } from '../components/ui/Primitives.tsx';
+import { Tabs } from '../components/ui/Primitives.tsx';
 import { ActorName, Time } from '../components/values.tsx';
 import { useRefresh } from '../lib/refresh.ts';
 import { useResource } from '../lib/resource.ts';
 import { can, useSession } from '../lib/session.ts';
-
-function OpenIncidentDrawer({ open, onClose }: { open: boolean; onClose: () => void }) {
-  const agents = useResource('incident-agents', api.agents);
-  const [title, setTitle] = useState('');
-  const [summary, setSummary] = useState('');
-  const [agentId, setAgentId] = useState('');
-  const [pause, setPause] = useState(true);
-  const [state, setState] = useState<{ busy: boolean; error: string | null }>({ busy: false, error: null });
-
-  async function submit(event: FormEvent) {
-    event.preventDefault();
-    setState({ busy: true, error: null });
-    try {
-      const opened = await api.openIncident({
-        title: title.trim(),
-        summary: summary.trim(),
-        ...(agentId ? { agentId, pauseAgent: pause } : {}),
-      });
-      onClose();
-      window.location.hash = `#/incidents/${opened.id}`;
-    } catch (e) {
-      setState({ busy: false, error: e instanceof Error ? e.message : String(e) });
-    }
-  }
-
-  return (
-    <Drawer
-      open={open}
-      onClose={onClose}
-      title="Open incident"
-      subtitle="Record an operational issue, optionally pause the involved agent, and track containment and postmortem."
-      footer={
-        <>
-          <button type="button" className="button" onClick={onClose} disabled={state.busy}>
-            Cancel
-          </button>
-          <button type="submit" form="open-incident-form" className="button primary" disabled={state.busy || !title.trim()}>
-            {state.busy ? 'Opening…' : 'Open incident'}
-          </button>
-        </>
-      }
-    >
-      <form id="open-incident-form" className="stack" onSubmit={submit}>
-        <label className="field">
-          <span className="field-label">What is wrong</span>
-          <input
-            value={title}
-            onChange={(e) => setTitle(e.target.value)}
-            placeholder="e.g. Clarifier mails the same question twice"
-            required
-            disabled={state.busy}
-          />
-        </label>
-
-        <label className="field">
-          <span className="field-label">Involved agent (optional)</span>
-          <select value={agentId} onChange={(e) => setAgentId(e.target.value)} disabled={state.busy}>
-            <option value="">None</option>
-            {agents.data?.map((agent) => (
-              <option key={agent.id} value={agent.id}>
-                {agent.id}
-              </option>
-            ))}
-          </select>
-        </label>
-
-        {agentId && (
-          <Switch
-            checked={pause}
-            onChange={setPause}
-            disabled={state.busy}
-            label={`Pause ${agentId} immediately`}
-            description="Stops active runs and holds approved actions until the incident is resolved."
-          />
-        )}
-
-        <label className="field">
-          <span className="field-label">What you know so far</span>
-          <textarea rows={5} value={summary} onChange={(e) => setSummary(e.target.value)} disabled={state.busy} />
-        </label>
-
-        {state.error && (
-          <p className="error-note" role="alert">
-            {state.error}
-          </p>
-        )}
-      </form>
-    </Drawer>
-  );
-}
 
 type IncidentFilter = 'unresolved' | 'all';
 

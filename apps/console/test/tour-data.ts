@@ -11,6 +11,66 @@ const hash = (value: string) => createHash('sha256').update(value).digest('hex')
 const repo = 'example/fitness';
 const headSha = hash('CSV export').slice(0, 40);
 const actor = { type: 'human', id: 'morgan' };
+export const externalRun = {
+  id: 'external', caseId: 'ticket', executionId: 'n8n:842', attempt: 1, sequence: 3,
+  reporterId: 'ticket-worker', status: 'running', reportedAgent: 'implementer', stage: 'Editing',
+  startedAt: ago(16), lastConfirmedAt: ago(0.2), skipReason: null,
+  actionIds: [], verificationIds: [],
+};
+
+export function externalCase() {
+  return {
+    '/cases/ticket': { id: 'ticket', number: 43, title: 'Add a date filter to workout history', source: 'n8n',
+      status: 'open', externalRef: 'FIT-43', url: 'https://example.com/tickets/FIT-43', createdAt: ago(70) },
+    '/cases/ticket/external-runs': [externalRun],
+    '/cases/ticket/runs': [{ id: 'earlier', caseId: 'ticket', status: 'interrupted', agentId: 'planner', startedBy: actor,
+      createdAt: ago(45), startedAt: ago(45), finishedAt: ago(40), error: 'Server stopped', task: 'Plan the date filter',
+      costUsd: null, turns: null, inputTokens: null }],
+    '/cases/ticket/actions': [], '/cases/ticket/messages': [], '/cases/ticket/rollback': [], '/cases/ticket/artifacts': [],
+    '/cases/ticket/pipeline': { stage: 'Planning', paused: null, triggers: [] },
+    '/cases/ticket/pull-requests': [], '/cases/ticket/verifications': [], '/cases/ticket/delivery': { separate: false, events: [] },
+    '/runner': { enabled: false }, '/pipeline': { enabled: false }, '/audit': { entries: [] },
+  };
+}
+
+export function concurrentCase() {
+  const detail = externalCase();
+  const workers = [
+    { ...externalRun, executionUrl: 'https://workflows.example.org/workflow/demo/executions/842' },
+    { ...externalRun, id: 'check', executionId: 'n8n:843', executionUrl: 'https://workflows.example.org/workflow/demo/executions/843',
+      status: 'waiting', reportedAgent: 'reviewer',
+      stage: 'Approval', startedAt: ago(12), lastConfirmedAt: ago(4) },
+  ];
+  return {
+    ...detail, '/cases/ticket/external-runs': workers,
+    '/cases/ticket/actions': [{ ...mail, caseId: 'ticket', agentId: 'ticket-worker', id: 'approval',
+      reason: 'Confirm which date to use for workouts that cross midnight.',
+      payload: { subject: 'Workout date filter', body: 'Hi Sam, should we use the date the workout started or the date it finished?' } }],
+    '/cases': [{ ...detail['/cases/ticket'], latestRun: detail['/cases/ticket/runs'][0], externalRuns: workers,
+      queuedCount: 1, actionCount: 1, failedCount: 0, stage: 'Planning', lastActivityAt: ago(0.2),
+      pipelinePaused: false, delivery: detail['/cases/ticket/delivery'] }],
+  };
+}
+
+export function publishedAttempt() {
+  const actionId = 'published-action';
+  return {
+    '/cases/ticket/external-runs': [
+      { ...externalRun, id: 'retry', attempt: 2, status: 'failed', stage: 'Planning', reportedAgent: 'planner' },
+      { ...externalRun, status: 'succeeded', stage: 'Publication', reportedAgent: null,
+        actionIds: [actionId], verificationIds: ['worker-check'], details: { runtime: 'codex', costUsd: 0 } },
+    ],
+    '/cases/ticket/actions': [{ id: actionId, caseId: 'ticket', agentId: 'ticket-worker', status: 'executed',
+      type: 'code.publish', target: { repo }, payload: {}, reason: 'Publish the date filter.', createdAt: ago(10) }],
+    '/cases/ticket/artifacts': [{ id: 'plan', actionId, kind: 'link', label: 'Implementation plan',
+      meta: {}, url: 'https://example.org/plan' }],
+    '/cases/ticket/pull-requests': [{ ...pull, openedByActionId: actionId, caseId: 'ticket' }],
+    '/pull-requests/csv/inspect': { live: true, files: [], checks: [], commits: [], headSha },
+    '/cases/ticket/verifications': [{ id: 'worker-check', caseId: 'ticket', status: 'passed', kind: 'checks',
+      summary: 'Date filter tests passed', headSha, recordedBy: { type: 'agent', id: 'ticket-worker' },
+      createdAt: ago(13), checks: [], screenshots: [], touchedPaths: [] }],
+  };
+}
 const source = readFileSync('policies/default.yaml', 'utf8').replaceAll('\r\n', '\n');
 const policy = parsePolicy(source);
 const pipeline = parsePipeline(readFileSync('pipelines/customer-request.yaml', 'utf8'));
@@ -19,9 +79,9 @@ const agents = [
   ['clarifier', 'Clarifies requests with customers.'], ['planner', 'Turns a request into an implementation plan.'],
   ['implementer', 'Implements an approved plan on a branch.'], ['reviewer', 'Checks plans and pull requests.'],
   ['release', 'Proposes a merge after review.'], ['qa-reviewer', 'Reviews the release checklist.'],
-  ['issue-sync', 'Imports issues from the project board.'],
+  ['issue-sync', 'Imports issues from the project board.'], ['ticket-worker', 'Reports work on incoming tickets.'],
 ].map(([id, description]) => ({ id, description, status: 'active', createdAt: ago(14400) }));
-const roles = agents.filter(agent => agent.id !== 'issue-sync');
+const roles = agents.filter(agent => !['issue-sync', 'ticket-worker'].includes(agent.id ?? ''));
 const runtimes = [{ id: 'codex', name: 'Codex CLI' }, { id: 'claude-code', name: 'Claude Code' }]
   .map(runtime => ({ ...runtime, available: true, enabled: true, setUp: true }));
 const runner = { enabled: true, roles, repos: [repo], runtimes, worksWith: roles.map(({ id }, index) => ({
@@ -93,6 +153,10 @@ const baseMarkdown = '# Clarifier\n\nAsk concise questions about the requested c
 
 export function tourResponses(): Record<string, unknown> {
   const catalog = defaultCatalog();
+  const live = concurrentCase();
+  const release = { separate: true, merged: { repo, number: 16 }, events: ['tested', 'deployed', 'verified', 'delivered'].map(stage => ({
+    stage, repo, environment: 'staging', pr: 16, commit: hash('theme').slice(0, 40), artifact: 'sha256:' + hash('artifact'),
+  })) };
   return {
     '/catalog': catalog.specs().map(spec => ({
       ...spec, undo: catalog.undoMethod(spec.type), undoable: catalog.canUndo(spec.type),
@@ -110,12 +174,17 @@ export function tourResponses(): Record<string, unknown> {
     ],
     '/audit/status': { state: 'current', checkedAt: ago(1), chain: { ok: true, checked: 348, lastSeq: 348, lastHash: hash('event-0'),
       anchorsChecked: 12, latestAnchor: { seq: 348, anchoredAt: ago(3), hash: hash('event-0') } } },
-    '/audit': { entries: events }, '/cases': cases, '/actions': [revisedMail, change, merge],
+    '/audit': { entries: events },
+    '/cases': [...live['/cases'], ...cases.map(item => item.id === 'theme' ? { ...item, status: 'closed', delivery: release } : item)],
+    '/actions': [revisedMail, change, merge, ...live['/cases/ticket/actions']],
     '/cockpit': { openIncidentsCount: 0, pausedAgents: [], activeRuns: [], recentRuns: [], spendTodayUsd: 3.2,
-      dailyBudgetUsd: 10, metrics: { firstPassApprovalRate: 0.83, avgCycleTimeMinutes: 46, avgCostPerMergedPrUsd: 1.45 } },
+      recentExternalRuns: [{ id: 'triage', caseId: 'ticket', caseNumber: 43, caseTitle: live['/cases/ticket'].title,
+        reporterId: 'ticket-worker', reportedAgent: 'intake', stage: 'Triage', lastConfirmedAt: ago(49), status: 'succeeded' }],
+      dailyBudgetUsd: 10, metrics: { firstPassApprovalRate: 83, avgCycleTimeMinutes: 46, avgCostPerMergedPrUsd: 1.45 } },
     '/cases/request/messages': [], '/cases/request/actions': [revisedMail], '/cases/policy/messages': [], '/cases/policy/actions': [change],
     '/cases/export': cases[1], '/cases/export/actions': [merge, ...history.map(item => item.action)],
     '/cases/export/messages': [], '/cases/export/rollback': history, '/cases/export/runs': [],
+    '/cases/export/external-runs': [], '/cases/theme/external-runs': [],
     '/cases/export/pipeline': { stage: 'Code review', paused: null, triggers: [] },
     '/cases/export/artifacts': [
       { kind: 'pull_request', id: 'csv', label: repo + ' #17', url: pull.url, meta: { state: 'open' } },
@@ -129,9 +198,7 @@ export function tourResponses(): Record<string, unknown> {
     '/cases/theme/pull-requests': [{ ...pull, id: 'theme', number: 16, title: 'Remember the selected color theme',
       state: 'merged', head: 'agent/theme', url: 'https://github.com/' + repo + '/pull/16', headSha: hash('theme').slice(0, 40),
       reviewGate: { blocked: false }, reviewStatus: 'approved', reviewedHeadSha: hash('theme').slice(0, 40) }],
-    '/cases/theme/delivery': { separate: true, events: ['tested', 'deployed', 'verified', 'delivered'].map(stage => ({
-      stage, repo, environment: 'staging', pr: 16, commit: hash('theme').slice(0, 40), artifact: 'sha256:' + hash('artifact'),
-    })) },
+    '/cases/theme/delivery': release,
     '/incidents/repeat': { id: 'repeat', number: 7, title: 'Repeated requests to the same recipient', status: 'contained',
       summary: 'The clarifier proposed three messages to the same customer in five minutes. Check the conversation before resuming.',
       trigger: { kind: 'breaker', rule: 'same-action-again' }, agentId: 'clarifier', switch: { kind: 'agent', agentId: 'clarifier' },
@@ -157,7 +224,8 @@ export function tourResponses(): Record<string, unknown> {
     '/setup': { connectors: [{ id: 'github', real: true, types: ['git.push', 'pr.open', 'pr.merge'] },
       { id: 'outbox', real: false, types: ['mail.send', 'ticket.comment'] }], areas: [] },
     '/config': { roles, pipeline: { ...pipeline, source: 'file', active: true, enabled: true }, runtimes: { providers: runtimes },
-      system: { liveReload: true }, github: { enabled: true, source: 'console', hasToken: true, repos: [repo] },
+      system: { liveReload: true },
+      github: { enabled: true, source: 'console', hasToken: true, repos: [repo] },
       mail: { smtp: { source: 'environment' }, imap: {} }, n8n: { enabled: false, source: 'environment', types: [] } },
     '/policy': policy, '/policy/versions': [version], '/policy/versions/4': { ...version, source },
     '/policy/shadow-report': { enabled: false, totalEvaluated: 0, match: [], byAgentAndType: [], recent: [] },

@@ -3,6 +3,7 @@ import { AGENT_RUNTIMES, RUNTIME_NAMES } from '@trimtab/core/domain';
 import { useState, type FormEvent } from 'react';
 import { api, type RunnerInfo } from '../api.ts';
 import { WorksWith } from '../components/AgentAssignments.tsx';
+import { LiveCases } from '../components/CaseActivity.tsx';
 import { ModelField } from '../components/ModelField.tsx';
 import { SecretNotice } from '../components/SecretNotice.tsx';
 import { AgentStatusBadge } from '../components/badges.tsx';
@@ -388,6 +389,7 @@ export function AgentsView() {
   const toast = useToast();
   const { version, bump } = useRefresh();
   const agentsRes = useResource(`agents:${version}`, api.agents, 10000);
+  const casesRes = useResource(`cases:${version}`, api.cases, 3000);
   const runnerRes = useResource(`runner:${version}`, api.runner);
   const policyRes = useResource(`grants:${version}`, api.policy);
 
@@ -486,7 +488,7 @@ export function AgentsView() {
     <>
       <PageHeader
         title="Agents"
-        subtitle="Manage AI roles launched by Trimtab and external agents connected over MCP or REST. Click any agent to edit its role, model, permissions, or track record."
+        subtitle="Follow current work and inspect registered agents, roles and permissions."
         actions={
           isAdmin && (
             <div className="row" style={{ gap: 8 }}>
@@ -516,6 +518,10 @@ export function AgentsView() {
         </div>
       )}
 
+      <LiveCases resource={casesRes} />
+      {mayPause && agents.length > 0 && <p className="small muted" style={{ marginBottom: 12 }}>
+        Pausing an agent blocks its access to Trimtab and stops its managed runs. Stop external workflows at the source.
+      </p>}
       {agentsRes.error && <ErrorNote error={agentsRes.error} />}
       {actionError && (
         <p className="error-note" role="alert">
@@ -567,7 +573,7 @@ export function AgentsView() {
                 <th>Agent</th>
                 <th>Type</th>
                 <th>Runtime &amp; model</th>
-                <th>Status</th>
+                <th>Access</th>
                 <th>Token</th>
                 <th />
               </tr>
@@ -694,7 +700,7 @@ export function AgentsView() {
       <PromptDialog
         open={pauseTarget !== null}
         title={pauseTarget ? `Pause ${pauseTarget.id}?` : 'Pause agent'}
-        description="Its tokens are refused immediately, active runs are stopped, and approved actions wait until it is resumed."
+        description="Trimtab refuses this agent’s tokens, stops its managed runs and holds its approved actions. External workflows may keep running without reporting. Stop them at the source."
         label="Reason for pausing"
         placeholder="e.g. Investigating repeated errors"
         confirmLabel="Pause agent"

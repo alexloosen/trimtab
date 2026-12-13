@@ -664,7 +664,7 @@ export function AgentView({ id, access }: { id: string; access?: boolean }) {
       <PromptDialog
         open={pauseOpen}
         title={`Pause ${agent.id}?`}
-        description="Its tokens are refused immediately, active runs stop, and approved actions wait until it is resumed."
+        description="Trimtab refuses this agent’s tokens, stops its managed runs and holds its approved actions. External workflows may keep running without reporting. Stop them at the source."
         label="Reason for pausing"
         placeholder="e.g. Investigating unexpected proposals"
         confirmLabel="Pause agent"

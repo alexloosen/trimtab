@@ -1,12 +1,15 @@
 ﻿import type { Action, AgentRun } from '@trimtab/core';
 import { caseReference, commitsIn, githubBranchUrl, isRunActive, shortSha } from '@trimtab/core/domain';
 import { useState, type FormEvent } from 'react';
-import { api, type RunnerInfo } from '../api.ts';
+import { api, ApiError, type RunnerInfo } from '../api.ts';
 import { ActionCard } from '../components/ActionCard.tsx';
 import { AgentRuns } from '../components/AgentRuns.tsx';
+import { CaseActivity } from '../components/CaseActivity.tsx';
 import { CasePipelineSection } from '../components/CasePipelineSection.tsx';
 import { CaseTraceabilityBar } from '../components/CaseTraceabilityBar.tsx';
 import { ExecutionHolds } from '../components/ExecutionHolds.tsx';
+import { ExternalRunHistory } from '../components/ExternalActivity.tsx';
+import { OpenIncidentDrawer } from '../components/OpenIncidentDrawer.tsx';
 import { Conversation } from '../components/Conversation.tsx';
 import { PullRequests } from '../components/PullRequests.tsx';
 import { Timeline } from '../components/Timeline.tsx';
@@ -19,7 +22,7 @@ import { ConfirmDialog, Modal } from '../components/ui/Modal.tsx';
 import { Switch, Tabs } from '../components/ui/Primitives.tsx';
 import { useToast } from '../components/ui/Toast.tsx';
 import { ActorName, Time } from '../components/values.tsx';
-import { caseProgress } from '../lib/case-progress.ts';
+import { caseProgress, duplicateWarning, type Activity } from '../lib/case-progress.ts';
 import { useRefresh } from '../lib/refresh.ts';
 import { useResource } from '../lib/resource.ts';
 import { can, useSession } from '../lib/session.ts';
@@ -62,6 +65,7 @@ function RestartCaseModal({
   caseTitle,
   lastRun,
   activeRuns,
+  warning,
   pendingRules,
   queued,
   defaultTask,
@@ -74,6 +78,7 @@ function RestartCaseModal({
   caseTitle: string;
   lastRun: AgentRun | undefined;
   activeRuns: AgentRun[];
+  warning?: string;
   pendingRules: string[];
   queued: Action[];
   defaultTask: string;
@@ -117,7 +122,7 @@ function RestartCaseModal({
     <Modal
       open={open}
       title="Restart case"
-      subtitle="Stops any active run, unpauses the case pipeline, and optionally starts a fresh agent run."
+      subtitle="Stops managed runs, resumes this case’s pipeline and can start a fresh run. External workflows continue."
       onClose={busy ? () => undefined : onClose}
       footer={
         <>
@@ -131,8 +136,9 @@ function RestartCaseModal({
       }
     >
       <form id="restart-case-form" className="stack" onSubmit={submit}>
+        {warning && <p className="callout warn">{warning}</p>}
         <ul>
-          <li>Cancel {activeRuns.length} active runs{activeRuns.length > 0 && ' · ' + activeRuns.map(run => run.agentId).join(', ')}</li>
+          <li>Cancel {activeRuns.length} active managed runs{activeRuns.length > 0 && ' · ' + activeRuns.map(run => run.agentId).join(', ')}</li>
           <li>Skip {pendingRules.length} pending trigger{pendingRules.length === 1 ? '' : 's'}{pendingRules.length > 0 && ' · ' + pendingRules.join(', ')}</li>
           <li>{clearQueued ? 'Reject' : 'Keep'} {queued.length} queued actions{queued.length > 0 && ' · ' + queued.map(action => action.type).join(', ')}</li>
         </ul>
@@ -190,7 +196,9 @@ function RestartCaseModal({
   );
 }
 
-function SteeringForm({ caseId, runner, onSaved }: { caseId: string; runner: RunnerInfo | undefined; onSaved: () => void }) {
+function SteeringForm({ caseId, runner, warning, onSaved }: {
+  caseId: string; runner: RunnerInfo | undefined; warning?: string; onSaved: () => void;
+}) {
   const toast = useToast();
   const [text, setText] = useState('');
   const [startRole, setStartRole] = useState('');
@@ -238,6 +246,7 @@ function SteeringForm({ caseId, runner, onSaved }: { caseId: string; runner: Run
           disabled={busy}
         />
       </label>
+      {selectedRole && warning && <p className="callout warn">{warning}</p>}
       <div className="steering-controls">
         {roles.length > 0 && (
           <select aria-label="Optional agent role to start" value={startRole} onChange={(e) => setStartRole(e.target.value)} disabled={busy}>
@@ -286,16 +295,18 @@ export function CaseView({ id }: { id: string }) {
   const audit = useResource(`case-audit:${id}:${version}`, () => api.audit({ caseId: id, order: 'desc', limit: 50 }), 10000);
   const messages = useResource(`case-messages:${id}:${version}`, () => api.caseMessages(id), 10000);
   const runs = useResource(`case-runs:${id}:${version}`, () => api.caseRuns(id), 3000);
+  const external = useResource(`external-runs:${id}`, () => api.externalRuns(id), 3000);
   const runner = useResource('runner', api.runner);
   const rollback = useResource(`case-rollback:${id}:${version}`, () => api.rollbackPlan(id), 5000);
   const pipelineInfo = useResource('pipeline', api.pipeline);
   const casePipeline = useResource(`case-pipeline:${id}:${version}`, () => api.casePipeline(id), 3000);
   const pullRequests = useResource(`case-pull-requests:${id}:${version}`, () => api.casePullRequests(id), 10000);
   const artifacts = useResource(`case-artifacts:${id}:${version}`, () => api.caseArtifacts(id), 10000);
-  const delivery = useResource('delivery:' + id, () => api.delivery(id), 15000);
+  const delivery = useResource('delivery:' + id, () => api.delivery(id), 3000);
   const verifications = useResource(`case-verifications:${id}:${version}`, () => api.caseVerifications(id), 10000);
   const [tab, setTab] = useState<CaseTab>('overview');
   const [restartOpen, setRestartOpen] = useState(false);
+  const [recoveryOpen, setRecoveryOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
@@ -316,6 +327,18 @@ export function CaseView({ id }: { id: string }) {
   // Deduplicate: PRs already shown inside a unified queued pr.merge decision card aren't repeated below.
   const standalonePrs = prList.filter((pr) => !queuedMergeKeys.has(`${pr.repo}#${pr.number}`));
   const runList = runs.data ?? [];
+  const denied = external.error instanceof ApiError && [401, 403].includes(external.error.status);
+  const externalRuns = external.data ?? [];
+  const managed = runList.find(run => isRunActive(run.status)) ?? runList[0];
+  const activity: Activity = {
+    ...detail.data, pipelinePaused: !!casePipeline.data?.paused, queuedCount: queued.length,
+    stage: casePipeline.data?.stage ?? null, failedCount: allActions.filter(action => action.status === 'failed').length,
+    latestRun: managed ? { ...managed, stage: casePipeline.data?.triggers.find(t => t.runId === managed.id)?.stage ?? null } : null,
+    externalRuns, delivery: delivery.data ?? { separate: false, events: [] },
+  };
+  const release = delivery.data?.events.at(-1);
+  const mayRecover = can(user, 'approver') && release?.stage === 'failed' && !delivery.error;
+  const warning = duplicateWarning(activity, !!external.error || !!runs.error || !external.data || !runs.data);
   const recent = audit.data?.entries ?? [];
   const auditEntries = [...new Map([...recent, ...history].map(entry => [entry.seq, entry])).values()];
   const cursor = auditEntries.at(-1)?.seq;
@@ -364,6 +387,7 @@ export function CaseView({ id }: { id: string }) {
           isAdmin ? (
             <details>
               <summary>Restart or delete</summary>
+              <p className="small">Restart cancels managed runs and resumes the pipeline. External workflows continue.</p>
               <button type="button" className="button small" disabled={!actions.data || !runs.data || !casePipeline.data || !!actions.error || !!runs.error || !!casePipeline.error} onClick={() => setRestartOpen(true)}>
                 Restart case
               </button>
@@ -393,28 +417,31 @@ export function CaseView({ id }: { id: string }) {
         }
       />
 
-      {actions.error || runs.error || casePipeline.error ? (
-        <p className="callout warn">Case status unavailable. Refresh before deciding.</p>
-      ) : actions.data && runs.data && casePipeline.data ? (
-        <div className="card card-pad stack-sm" style={{ marginBottom: 12 }}>
-          <strong>{casePipeline.data.stage ?? 'Case progress'}</strong>
-          <p>{caseProgress({
-            status: detail.data.status, pipelinePaused: !!casePipeline.data.paused, queuedCount: queued.length,
-            failedCount: allActions.filter(action => action.status === 'failed').length, latestRun: runList[0] ?? null,
-          })}</p>
-          <div className="row">
-            {runList.length > 0 && <button className="button small" type="button" onClick={() => setTab('runs')}>Inspect runs</button>}
-            {queued.length > 0 && <button className="button small" type="button" onClick={() => setTab('overview')}>Review decisions</button>}
-          </div>
+      <div className="card card-pad stack-sm" style={{ marginBottom: 12 }}>
+        {external.error && (
+          <p className="callout warn" role="alert">
+            {denied ? 'You do not have permission to view external activity.'
+              : 'External activity unavailable. Previous reports may be out of date.'}
+          </p>
+        )}
+        {(actions.error || runs.error || casePipeline.error) &&
+          <p className="callout warn" role="alert">Case status unavailable. Refresh before deciding.</p>}
+        {actions.loading || runs.loading || casePipeline.loading || external.loading || delivery.loading
+          ? <p>Loading case progress…</p>
+          : <CaseActivity item={activity} stale={!!external.error || !!runs.error || !!actions.error || !!casePipeline.error}
+              onRecovery={mayRecover ? () => setRecoveryOpen(true) : undefined} />}
+        <div className="row">
+          {(runList.length > 0 || externalRuns.length > 0) && <button className="button small" type="button" onClick={() => setTab('runs')}>Inspect runs</button>}
+          {queued.length > 0 && <button className="button small" type="button" onClick={() => setTab('overview')}>Review decisions</button>}
         </div>
-      ) : <p>Loading case progress…</p>}
+      </div>
 
       {delivery.error && <ErrorNote error={delivery.error} />}
-      {delivery.data?.separate && (
+      {delivery.data && (delivery.data.separate || delivery.data.events.length > 0) && (
         <section className="card card-pad stack-sm">
           <h2>Release progress</h2>
-          <p>{prList.some(pr => pr.state === 'merged') ? 'Implemented · Merged' : prList.length ? 'Implemented · Awaiting merge' : 'Awaiting implementation'}</p>
-          {!delivery.data.events.length && <p>Awaiting deployment. Reporting back and ticket closure require verified delivery.</p>}
+          {!delivery.data.merged && !release && <p>{prList.length ? 'Implemented · Awaiting merge' : 'Awaiting implementation'}</p>}
+          {!release && <p>Reporting back and ticket closure require verified delivery.</p>}
           {delivery.data.events.map(event => (
             <details key={event.stage}>
               <summary>{event.environment} · {event.stage === 'rolled_back' ? 'Deployment rolled back' : event.stage}</summary>
@@ -425,6 +452,9 @@ export function CaseView({ id }: { id: string }) {
           ))}
         </section>
       )}
+
+      {recoveryOpen && mayRecover && release &&
+        <OpenIncidentDrawer open recovery={{ item: detail.data, release }} onClose={() => setRecoveryOpen(false)} />}
 
       <CaseTraceabilityBar
         caseRecord={detail.data}
@@ -457,7 +487,7 @@ export function CaseView({ id }: { id: string }) {
           tabs={[
             { id: 'overview', label: 'Overview', count: queued.length > 0 ? queued.length : undefined },
             { id: 'actions', label: 'Actions & Undo', count: allActions.length },
-            { id: 'runs', label: 'Runs & Pipeline', count: runList.length },
+            { id: 'runs', label: 'Runs & Pipeline', count: runList.length + externalRuns.length },
             { id: 'timeline', label: 'Timeline', count: auditEntries.length },
           ]}
         />
@@ -488,7 +518,7 @@ export function CaseView({ id }: { id: string }) {
 
           {can(user, 'approver') && (
             <section className="section" style={{ marginTop: queued.length === 0 && conversationCount === 0 ? 0 : undefined }}>
-              <SteeringForm caseId={id} runner={runner.data} onSaved={bump} />
+              <SteeringForm caseId={id} runner={runner.data} warning={warning} onSaved={bump} />
             </section>
           )}
 
@@ -508,7 +538,7 @@ export function CaseView({ id }: { id: string }) {
 
           {overviewEmpty && !can(user, 'approver') && (
             <Empty title="Nothing waiting for review.">
-              Inspect all {allActions.length} actions, start an agent run, or view the full audit timeline using the tabs above.
+              Use the tabs above to inspect runs, actions and the audit timeline.
             </Empty>
           )}
         </div>
@@ -574,6 +604,8 @@ export function CaseView({ id }: { id: string }) {
 
       {tab === 'runs' && (
         <div className="stack">
+          {externalRuns.length > 0 && <ExternalRunHistory runs={externalRuns} actions={allActions}
+            pulls={prList} artifacts={artifacts.data ?? []} checks={verificationList} />}
           {showPipeline && casePipeline.data && (
             <section className="section" style={{ marginTop: 0 }}>
               <h2>Pipeline</h2>
@@ -582,8 +614,9 @@ export function CaseView({ id }: { id: string }) {
           )}
 
           <section className="section" style={{ marginTop: showPipeline ? undefined : 0 }}>
-            <h2>Agent runs</h2>
-            <AgentRuns caseId={id} runs={runList} runner={runner.data} mayDecide={can(user, 'approver')} />
+            <h2>Managed agent runs</h2>
+            <AgentRuns caseId={id} runs={runList} runner={runner.data} mayDecide={can(user, 'approver')}
+              warning={warning} historical={!!activity.delivery.merged || caseProgress(activity).external.length > 0} />
           </section>
         </div>
       )}
@@ -606,6 +639,7 @@ export function CaseView({ id }: { id: string }) {
           caseTitle={detail.data.title}
           lastRun={runList[0]}
           activeRuns={runList.filter(run => isRunActive(run.status))}
+          warning={warning}
           pendingRules={casePipeline.data?.triggers.filter(trigger => trigger.status === 'pending').map(trigger => trigger.rule) ?? []}
           queued={queued}
           defaultTask={messageList[0]?.text ?? detail.data.title}
@@ -624,7 +658,7 @@ export function CaseView({ id }: { id: string }) {
         <ConfirmDialog
           open={deleteOpen}
           title={`Delete ${caseReference(detail.data.number)}?`}
-          message="This removes the case and its messages, actions, and agent runs. Any active run is stopped first. The append-only audit log remains intact and records case.deleted."
+          message="This removes the case, messages, actions and run records. Managed runs stop first. External workflows keep running. The audit log remains intact and records case.deleted."
           confirmLabel="Delete case"
           danger
           busy={deleting}

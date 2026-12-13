@@ -1,17 +1,72 @@
-import type { AgentRun, CaseSummary } from '@trimtab/core';
+import type { CaseSummary, ExternalRunSummary, ManagedRunSummary } from '@trimtab/core';
+import { isExternalRunActive, isRunActive } from '@trimtab/core/domain';
 
-type Progress = Pick<CaseSummary, 'status' | 'queuedCount' | 'failedCount' | 'pipelinePaused'> & {
-  latestRun: Pick<AgentRun, 'agentId' | 'status'> | null;
-};
+export type Activity = Pick<CaseSummary, 'status' | 'queuedCount' | 'failedCount' | 'latestRun' |
+  'pipelinePaused' | 'externalRuns' | 'stage' | 'delivery'>;
 
-export function caseProgress({ status, queuedCount, failedCount, latestRun, pipelinePaused }: Progress): string {
-  if (status === 'closed') return 'Closed · No further work scheduled.';
-  if (pipelinePaused) return 'Pipeline paused · An operator must review before resuming automation.';
-  if (queuedCount) return 'Waiting for review · Check pending decisions and reviewer requirements.';
-  if (latestRun?.status === 'running') return `${latestRun.agentId} is running · Follow the run for updates.`;
-  if (latestRun?.status === 'queued') return `${latestRun.agentId} is waiting for a worker.`;
-  if (latestRun && latestRun.status !== 'succeeded') return `${latestRun.agentId} stopped (${latestRun.status}) · Inspect the run before retrying.`;
-  if (failedCount) return 'An action failed · Check its outcome before retrying.';
-  if (latestRun) return `${latestRun.agentId} finished · Review the result.`;
-  return 'Open · Check the brief and choose the next step.';
+/** Four missed 15-second worker confirmations. A declared wait has no heartbeat deadline. */
+export function contactLost(run: ExternalRunSummary, now = Date.now()) {
+  return run.status === 'running' && now - Date.parse(run.lastConfirmedAt) >= 60_000;
+}
+
+export function elapsed(start: string, end?: string, now = Date.now()) {
+  const seconds = Math.max(0, Math.floor(((end ? Date.parse(end) : now) - Date.parse(start)) / 1000));
+  if (seconds < 60) return `${seconds} s`;
+  const minutes = Math.floor(seconds / 60);
+  return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
+}
+
+export function activeCount(item: Activity) {
+  return (item.latestRun && isRunActive(item.latestRun.status) ? 1 : 0) +
+    (item.externalRuns ?? []).filter(run => !run.superseded && isExternalRunActive(run.status)).length;
+}
+
+/** Newest first. A skipped poll says nothing about the outcome of an earlier run. */
+function currentExternalRuns(runs: ExternalRunSummary[], managed: ManagedRunSummary | null) {
+  const active = runs.filter(run => isExternalRunActive(run.status));
+  if (active.length || (managed && isRunActive(managed.status))) return active;
+  const latest = runs.find(run => run.status !== 'skipped');
+  if (!latest || (managed && Date.parse(latest.lastConfirmedAt) < Date.parse(managed.finishedAt ?? managed.createdAt))) return [];
+  return [latest];
+}
+
+/** Keep run state, decisions and release evidence independent. An old stage belongs to history once another worker starts. */
+export function caseProgress(item: Activity) {
+  const { latestRun, delivery, pipelinePaused, failedCount, queuedCount } = item;
+  const managed = latestRun && isRunActive(latestRun.status) ? latestRun : null;
+  const external = currentExternalRuns((item.externalRuns ?? []).filter(run => !run.superseded), latestRun);
+  const release = delivery?.events.at(-1);
+  const showManagedResult = !external.length && !managed && !delivery?.merged && !release;
+  const stopped = showManagedResult && latestRun && latestRun.status !== 'succeeded';
+  const hints: string[] = [];
+  if (pipelinePaused) hints.push('Pipeline paused · An operator must review before resuming automation.');
+  if (failedCount) hints.push('An action failed · Inspect its outcome in Actions & Undo.');
+  if (item.status === 'closed') hints.push('Closed');
+  else if (!queuedCount && external.some(run => run.status === 'waiting')) {
+    hints.push('Check the waiting execution at the source. There is no pending decision here.');
+  } else if (!queuedCount && !release && !delivery?.merged && external[0]?.status === 'succeeded') {
+    hints.push('Review the result in Runs & Pipeline.');
+  } else if (showManagedResult && !queuedCount && !pipelinePaused && !failedCount) {
+    if (stopped) hints.push(`${latestRun.agentId} stopped (${latestRun.status}) · Inspect the run before retrying.`);
+    else if (latestRun) hints.push(`${latestRun.agentId} finished · Review the result.`);
+    else hints.push('Open · Check the brief and choose the next step.');
+  }
+  const problem = pipelinePaused || failedCount > 0 || external[0]?.status === 'failed' ||
+    (stopped && latestRun.status !== 'cancelled');
+  const attention = release?.stage === 'failed' || (item.status !== 'closed' && !!problem);
+  const awaitingDelivery = !!delivery?.separate && !!delivery.merged &&
+    release?.stage !== 'delivered' && release?.stage !== 'rolled_back' && release?.stage !== 'failed';
+  return {
+    managed, external, hints, attention, awaitingDelivery,
+    stage: showManagedResult ? item.stage : null,
+    decision: queuedCount ? `${queuedCount} pending ${queuedCount === 1 ? 'decision' : 'decisions'}` : null,
+  };
+}
+
+export function duplicateWarning(item: Activity, unavailable: boolean): string | undefined {
+  if (unavailable) return 'Run status is unavailable. Check for duplicate work before starting another run.';
+  if (item.externalRuns.some(run => !run.superseded && contactLost(run))) {
+    return 'Contact lost. The worker may still be running. Check the source execution to avoid duplicate work.';
+  }
+  if (activeCount(item)) return 'Work is already in progress. Starting another run may duplicate it.';
 }

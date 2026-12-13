@@ -25,6 +25,7 @@ export function CasePipelineSection({ caseId, state, mayDecide }: { caseId: stri
 
   return (
     <div className="card message">
+      {mayDecide && <p className="small muted">Pausing stops new pipeline runs for this case. Existing runs and external workflows continue.</p>}
       <header className="message-head">
         <span>
           Stage: <strong>{state.stage ?? 'not started'}</strong>

@@ -2,9 +2,10 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { after, before, test } from 'node:test';
 import { evaluate, parsePolicy } from '@trimtab/policy';
-import { caseProgress } from '../src/lib/case-progress.ts';
+import { caseProgress, contactLost, elapsed, type Activity } from '../src/lib/case-progress.ts';
 import { chromium, type Browser, type Page } from 'playwright-core';
 import { preview, type PreviewServer } from 'vite';
+import { concurrentCase, externalCase, externalRun, now, publishedAttempt } from './tour-data.ts';
 
 const original = readFileSync('policies/default.yaml', 'utf8').replaceAll('\r\n', '\n');
 const filler = Array.from({ length: 100 - parsePolicy(original).rules.length }, (_, i) =>
@@ -43,8 +44,8 @@ async function fixture(page: Page, role = 'admin') {
     '/switches': { halt: null, pipeline: null }, '/audit/verify': { ok: true, checked: 1, lastHash: '12345678' },
     '/audit/status': { state: 'current', chain: { ok: true, checked: 1, lastHash: '12345678' } },
     '/ready': { ready: false, issues: ['Offline isolated runner cannot reach MCP'] },
-    '/cases/export/delivery': { separate: true, events: [] },
-    '/policy': policy,
+    '/cases/export/delivery': { separate: true, events: [] }, '/cases/export/external-runs': [],
+    '/policy': policy, '/cases': [],
     '/policy/catalog': { managedRoleIds: ['implementer', 'auditor-bot'], actionTypes: [{
       type: 'git.push', description: 'Push a branch', targetFields: ['repo', 'branch'],
       targetSchema: { properties: { repo: { type: 'string' }, branch: { type: 'string' } }, required: ['repo', 'branch'] },
@@ -71,6 +72,356 @@ async function fixture(page: Page, role = 'admin') {
     return route.fulfill({ json: responses[path] });
   });
   return { responses, writes };
+}
+
+test('a workflow start leaves the agent unknown and an unavailable feed never looks current', async t => {
+  const page = await browser.newPage({ viewport: { width: 390, height: 850 }, colorScheme: 'dark' });
+  t.after(() => page.close());
+  const { responses, writes } = await fixture(page, 'auditor');
+  Object.assign(responses, externalCase());
+  const path = '/cases/ticket/external-runs';
+  const pending = Promise.withResolvers<void>();
+  let status = 200;
+  await page.route('**/api' + path, async route => {
+    await pending.promise;
+    if (status !== 200) return route.fulfill({ status, json: { error: 'Unavailable' } });
+    return route.fallback();
+  });
+  responses[path] = [{ ...externalRun, reportedAgent: null, stage: null }];
+  await page.goto(url + '/#/cases/ticket');
+  await page.getByText('Loading case progress…').waitFor();
+  pending.resolve();
+  const activity = page.getByRole('region', { name: 'External activity' });
+  await activity.getByText('Agent status unknown').waitFor();
+  assert.doesNotMatch(await activity.innerText(), /implementer|planner/);
+  status = 503;
+  await page.getByRole('alert').filter({ hasText: /Previous reports may be out of date/ }).waitFor({ timeout: 6000 });
+  await activity.getByText('Agent status unknown').waitFor();
+  status = 403;
+  await page.getByRole('alert').filter({ hasText: /permission to view external activity/ }).waitFor({ timeout: 6000 });
+  assert.equal(await activity.count(), 0);
+  status = 200;
+  responses[path] = [{ ...externalRun, status: 'waiting', stage: 'Approval' }];
+  await activity.getByText('Waiting', { exact: true }).waitFor({ timeout: 6000 });
+  assert.match(await activity.innerText(), /implementer · Approval/);
+  assert.equal(await page.getByText(/permission to view external activity/).count(), 0);
+  assert.deepEqual(writes, []);
+});
+
+test('external reports keep a skip in history and do not hide a failure or manufacture delivery', async t => {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 850 }, colorScheme: 'light' });
+  t.after(() => page.close());
+  const { responses, writes } = await fixture(page, 'auditor');
+  const skip = { ...externalRun, id: 'later', executionId: 'n8n:843', status: 'skipped', reportedAgent: null,
+    startedAt: null, skipReason: 'already_completed', sequence: 1 };
+  Object.assign(responses, externalCase(), {
+    '/cases/ticket/external-runs': [skip, { ...externalRun, status: 'failed' }],
+    '/cases/ticket/delivery': { separate: true, events: [] },
+    '/audit': { entries: [{ seq: 1, actor: { type: 'agent', id: 'ticket-worker' }, eventType: 'external_run.reported',
+      occurredAt: now.toISOString(), subject: { type: 'external_run', id: skip.id }, payload: skip, hash: '0123456789' }] },
+  });
+  await page.goto(url + '/#/cases/ticket');
+  const activity = page.getByRole('region', { name: 'External activity' });
+  await activity.getByText('Failed', { exact: true }).waitFor();
+  assert.doesNotMatch(await activity.innerText(), /skipped/i);
+  await page.getByText('Awaiting implementation').waitFor();
+  assert.equal(await page.getByText(/Merged · Awaiting deployment/).count(), 0);
+  await page.getByRole('button', { name: 'Inspect runs' }).press('Enter');
+  await page.getByText('already completed', { exact: true }).waitFor();
+  await page.getByRole('tab', { name: /Timeline/ }).press('Enter');
+  await page.getByText(/skipped \(already completed\)/).waitFor();
+  assert.deepEqual(writes, []);
+});
+
+const deploymentFailure = ['tested', 'deployed', 'failed'].map(stage => ({
+  stage, environment: 'staging', artifact: 'sha256:' + 'b'.repeat(64), commit: 'a'.repeat(40), repo: 'example/fitness', pr: 7,
+}));
+
+const activityPages = [
+  ['home', 'Home'], ['cases', 'Cases'], ['agents', 'Agents'], ['cases/ticket', 'Add a date filter to workout history'],
+] as const;
+
+const emptyCockpit = {
+  openIncidentsCount: 0, pausedAgents: [], activeRuns: [], recentRuns: [], spendTodayUsd: 0,
+  dailyBudgetUsd: null, metrics: { firstPassApprovalRate: null, avgCycleTimeMinutes: null, avgCostPerMergedPrUsd: null },
+};
+
+test('a later skip leaves the merged PR visible and a deployment failure opens a linked incident for review', async t => {
+  const page = await browser.newPage({ viewport: { width: 390, height: 850 }, colorScheme: 'dark' });
+  t.after(() => page.close());
+  const { responses, writes } = await fixture(page, 'approver');
+  const merged = { repo: 'example/fitness', number: 7 };
+  const skip = { ...externalRun, status: 'skipped', stage: null, reportedAgent: null,
+    startedAt: null, skipReason: 'already_completed' };
+  Object.assign(responses, externalCase(), {
+    '/cases/ticket/external-runs': [skip], '/cases/ticket/delivery': { merged, separate: true, events: [] },
+  });
+  await page.goto(url + '/#/cases/ticket');
+  const status = page.locator('.case-activity');
+  await status.getByText('Merged · Awaiting deployment').waitFor();
+  assert.match(await status.innerText(), /example\/fitness #7/);
+  assert.doesNotMatch(await status.innerText(), /skipped|planner|retry|duplicate|failed/i);
+  await page.getByRole('button', { name: 'Inspect runs' }).press('Enter');
+  await page.getByText('already completed', { exact: true }).waitFor();
+  assert.equal(await page.getByText(/Start run opens a new session/).count(), 0);
+  responses['/cases/ticket/delivery'] = { merged, separate: true, events: deploymentFailure };
+  await status.getByText('Merged · Deployment failed').waitFor({ timeout: 6000 });
+  const recovery = status.getByRole('button', { name: 'Open recovery incident' });
+  await recovery.press('Enter');
+  const dialog = page.getByRole('dialog');
+  await dialog.getByText(/Links this incident to TT-43/).waitFor();
+  assert.match(await dialog.getByRole('textbox').last().inputValue(), /staging · sha256/);
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({ state: 'hidden' });
+  assert.ok(await recovery.evaluate(el => document.activeElement === el));
+  assert.deepEqual(writes, []);
+  await recovery.press('Enter');
+  const submitted = page.waitForRequest(request => request.method() === 'POST' && request.url().endsWith('/api/incidents'));
+  await page.route('**/api/incidents', route => route.fulfill({ status: 409, json: { error: 'Check the existing incident' } }));
+  await dialog.getByRole('button', { name: 'Open incident' }).press('Enter');
+  assert.deepEqual((await submitted).postDataJSON().caseIds, ['ticket']);
+  await dialog.getByRole('alert').filter({ hasText: 'Check the existing incident' }).waitFor();
+});
+
+test('the same outstanding release and failure reach all four read-only views without suggesting a second implementation', async t => {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 850 }, colorScheme: 'light' });
+  t.after(() => page.close());
+  const { responses, writes } = await fixture(page, 'auditor');
+  const data = externalCase();
+  const merged = { repo: 'example/fitness', number: 7 };
+  const skip = { ...externalRun, status: 'skipped', reportedAgent: null, stage: null, startedAt: null, skipReason: 'already_completed' };
+  Object.assign(responses, data, {
+    '/cases/ticket/external-runs': [skip], '/runner': { enabled: false, roles: [] },
+    '/cockpit': emptyCockpit,
+  });
+  for (const failed of [false, true]) {
+    const delivery = { merged, separate: true, events: failed ? deploymentFailure : [] };
+    responses['/cases/ticket/delivery'] = delivery;
+    responses['/cases'] = [{ ...data['/cases/ticket'], latestRun: data['/cases/ticket/runs'][0], externalRuns: [],
+      delivery, stage: 'Planning', lastActivityAt: now.toISOString(), queuedCount: 0, actionCount: 1, failedCount: 0 }];
+    for (const [path, name] of activityPages) {
+      await page.goto(url + '/#/' + path);
+      await page.getByRole('heading', { level: 1, name }).waitFor();
+      const status = page.locator('.case-activity');
+      await status.getByText(failed ? 'Merged · Deployment failed' : 'Merged · Awaiting deployment').waitFor();
+      assert.doesNotMatch(await status.innerText(), /planner|retry|duplicate|skipped/i);
+      assert.equal(await status.getByRole('button').count(), 0);
+      if (failed) assert.equal(await status.getByRole('link', { name: 'View incidents' }).getAttribute('href'), '#/incidents');
+    }
+  }
+  assert.deepEqual(writes, []);
+});
+
+test('only the managed run can be stopped and the agent and pipeline controls explain their scope', async t => {
+  const page = await browser.newPage({ viewport: { width: 390, height: 850 }, colorScheme: 'light' });
+  t.after(() => page.close());
+  await page.clock.setFixedTime(now);
+  const { responses, writes } = await fixture(page, 'approver');
+  const data = externalCase();
+  const run = { ...data['/cases/ticket/runs'][0], id: 'managed', agentId: 'planner', status: 'running', finishedAt: null, error: null };
+  Object.assign(responses, data, {
+    '/cases/ticket/runs': [run], '/runner': { enabled: false, roles: [] }, '/pipeline': { enabled: true },
+    '/cases/ticket/pipeline': { stage: 'Planning', triggers: [{ id: 'trigger', runId: run.id, stage: 'Planning',
+      status: 'started', agentId: 'planner', createdAt: run.createdAt, rule: 'plan' }] },
+  });
+  await page.goto(url + '/#/cases/ticket');
+  const status = page.locator('.case-activity');
+  await status.getByText('planner · Planning').waitFor();
+  assert.match(await status.innerText(), /Managed by Trimtab/);
+  assert.match(await status.innerText(), /implementer · Editing/);
+  await page.getByRole('button', { name: 'Inspect runs' }).press('Enter');
+  await page.getByText(/Pausing stops new pipeline runs for this case/).waitFor();
+  const stop = page.getByRole('button', { name: 'Stop run' });
+  assert.equal(await stop.count(), 1);
+  await stop.press('Enter');
+  const dialog = page.getByRole('dialog');
+  await dialog.getByText(/External workflows and actions already proposed are unaffected/).waitFor();
+  await page.keyboard.press('Escape');
+  await page.goto(url + '/#/agents');
+  await page.getByRole('button', { name: 'Pause', exact: true }).press('Enter');
+  await dialog.getByText(/External workflows may keep running without reporting/).waitFor();
+  await page.keyboard.press('Escape');
+  assert.deepEqual(writes, []);
+});
+
+test('a slow case list keeps last known data only while access is allowed and recovers on the next poll', async t => {
+  const page = await browser.newPage({ viewport: { width: 390, height: 850 }, colorScheme: 'light' });
+  t.after(() => page.close());
+  await page.clock.setFixedTime(now);
+  const { responses, writes } = await fixture(page, 'auditor');
+  Object.assign(responses, concurrentCase());
+  const loading = Promise.withResolvers<void>();
+  let code = 200;
+  await page.route('**/api/cases', async route => {
+    await loading.promise;
+    return code === 200 ? route.fallback() : route.fulfill({ status: code, json: { error: 'Unavailable' } });
+  });
+  await page.goto(url + '/#/cases');
+  await page.getByText('Loading case activity…').waitFor();
+  loading.resolve();
+  await page.getByText('implementer · Editing').waitFor();
+  code = 503;
+  await page.getByText('Last known · Running').waitFor({ timeout: 6000 });
+  code = 403;
+  await page.getByText(/permission to view case activity/).waitFor({ timeout: 6000 });
+  assert.equal(await page.locator('.case-activity').count(), 0);
+  code = 503;
+  await page.getByText(/Previous reports may be out of date/).waitFor({ timeout: 6000 });
+  assert.equal(await page.getByText(/ticket-worker/).count(), 0);
+  code = 200;
+  responses['/cases'] = [];
+  await page.getByText('No cases yet.').waitFor({ timeout: 6000 });
+  assert.deepEqual(writes, []);
+});
+
+test('an overdue worker has an unknown outcome and restart, steering and manual starts warn about duplicate work', async t => {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 850 }, colorScheme: 'dark' });
+  t.after(() => page.close());
+  await page.clock.setFixedTime(now);
+  const { responses, writes } = await fixture(page);
+  Object.assign(responses, externalCase(), {
+    '/runner': { enabled: true, roles: [{ id: 'planner', description: 'Plan', assignment: { runtime: 'codex' } }],
+      repos: [], runtimes: [{ id: 'codex', available: true }] },
+    '/cases/ticket/external-runs': [{ ...externalRun, lastConfirmedAt: new Date(+now - 61_000).toISOString() }],
+  });
+  await page.goto(url + '/#/cases/ticket');
+  await page.locator('.case-activity').getByText('Contact lost', { exact: true }).waitFor();
+  assert.match(await page.locator('.case-activity').innerText(), /Outcome unknown/);
+  await page.getByLabel('Optional agent role to start').selectOption('planner');
+  await page.locator('.steering-form').getByText(/avoid duplicate work/).waitFor();
+  await page.getByText('Restart or delete').press('Enter');
+  await page.getByRole('button', { name: 'Restart case' }).press('Enter');
+  const dialog = page.getByRole('dialog');
+  await dialog.getByText(/External workflows continue/).waitFor();
+  await dialog.getByText(/avoid duplicate work/).waitFor();
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Inspect runs' }).press('Enter');
+  await page.getByText(/avoid duplicate work/).waitFor();
+  assert.equal(await page.getByRole('button', { name: 'Stop run' }).count(), 0);
+  responses['/cases/ticket/external-runs'] = [externalRun];
+  await page.getByText(/Work is already in progress/).waitFor({ timeout: 6000 });
+  assert.equal(await page.getByText(/Contact lost/).count(), 0);
+  assert.deepEqual(writes, []);
+});
+
+for (const colorScheme of ['light', 'dark'] as const) {
+  for (const width of [390, 1280]) {
+    test(`two workers and a decision stay visible across all four views at ${width}px in ${colorScheme}`, async t => {
+      const page = await browser.newPage({ viewport: { width, height: 850 }, colorScheme });
+      t.after(() => page.close());
+      await page.clock.setFixedTime(now);
+      const { responses, writes } = await fixture(page, 'auditor');
+      const data = concurrentCase();
+      Object.assign(responses, data, {
+        '/runner': { enabled: false, roles: [] }, '/actions': data['/cases/ticket/actions'],
+        '/cockpit': { ...emptyCockpit, recentExternalRuns: [
+            { ...externalRun, status: 'failed', caseNumber: 43, caseTitle: 'Earlier attempt', stage: 'Triage' },
+          ] },
+      });
+      for (const [path, name] of activityPages) {
+        await page.goto(url + '/#/' + path);
+        await page.getByRole('heading', { level: 1, name }).waitFor();
+        const status = page.locator('.case-activity');
+        await status.getByText('implementer · Editing').waitFor();
+        await status.getByText('reviewer · Approval').waitFor();
+        const text = await status.innerText();
+        assert.match(text, /Last confirmed 12 seconds ago/);
+        assert.match(text, /16 min/);
+        assert.match(text, /Waiting/);
+        assert.match(text, /1 pending decision/);
+        assert.doesNotMatch(text, /planner|Planning|Contact lost/);
+        assert.equal(await status.getByRole('link', { name: /842/ }).getAttribute('href'),
+          'https://workflows.example.org/workflow/demo/executions/842');
+        assert.ok(await status.evaluate(el => el.getBoundingClientRect().right <= innerWidth && el.scrollWidth <= el.clientWidth));
+        assert.equal(await page.getByRole('button', { name: /Pause|Stop run|Start run|Restart case/ }).count(), 0);
+        if (path === 'home') await page.getByRole('link', { name: /Triage/ }).waitFor();
+      }
+      assert.deepEqual(writes, []);
+    });
+  }
+}
+
+test('reconciliation submits the reviewed sequence and a superseded failure stays out of current alerts', async t => {
+  const page = await browser.newPage({ viewport: { width: 390, height: 870 }, colorScheme: 'dark' });
+  t.after(() => page.close());
+  const { responses } = await fixture(page);
+  const old = { ...externalRun, id: 'old', executionId: 'n8n:10', status: 'failed', superseded: true };
+  const current = { ...externalRun, caseId: 'ticket', id: 'current', sequence: 3, executionId: 'n8n:11', status: 'running',
+    lastConfirmedAt: new Date(Date.now() - 90_000).toISOString() };
+  Object.assign(responses, externalCase(), { '/cases/ticket/external-runs': [old, current] });
+  await page.route('**/api/cases/ticket/external-runs/current/confirm-stopped', async route => {
+    assert.equal(route.request().postDataJSON().sequence, 3);
+    await route.fulfill({ status: 409, json: { error: 'The attempt changed.' } });
+  });
+  await page.goto(url + '/#/cases/ticket');
+  const currentReports = page.getByRole('region', { name: 'External activity' });
+  await currentReports.getByText('Contact lost').waitFor();
+  assert.equal(await currentReports.getByRole('alert').count(), 0);
+  await page.getByRole('button', { name: 'Inspect runs' }).press('Enter');
+  await page.getByText('Superseded', { exact: true }).waitFor();
+  await page.getByText('Reconcile a stopped workflow').press('Enter');
+  await page.getByLabel(/What did you check/).fill('Stopped the source and confirmed no receipt.');
+  await page.getByText('Confirm stopped without a write').press('Enter');
+  await page.getByText('The attempt changed.').waitFor();
+});
+
+for (const colorScheme of ['light', 'dark'] as const) {
+  for (const width of [390, 1280]) {
+    test(`the right external attempt owns its proposal, evidence and PR at ${width}px in ${colorScheme}`, async t => {
+      const page = await browser.newPage({ viewport: { width, height: 850 }, colorScheme });
+      t.after(() => page.close());
+      const { responses, writes } = await fixture(page, 'auditor');
+      Object.assign(responses, externalCase(), publishedAttempt());
+      await page.goto(url + '/#/cases/ticket');
+      await page.getByRole('button', { name: 'Inspect runs' }).press('Enter');
+      const original = page.locator('.external-report').filter({ hasText: 'Attempt 1' });
+      const retry = page.locator('.external-report').filter({ hasText: 'Attempt 2' });
+      await original.getByText('Date filter tests passed').waitFor();
+      await original.locator('summary').filter({ hasText: 'code.publish' }).press('Enter');
+      await original.getByText('Publish the date filter.').waitFor();
+      assert.match(await original.innerText(), /codex · \$0/);
+      assert.equal(await original.getByRole('link', { name: 'example/fitness#17' }).getAttribute('href'),
+        'https://github.com/example/fitness/pull/17');
+      assert.equal(await original.getByRole('link', { name: 'Implementation plan' }).getAttribute('href'), 'https://example.org/plan');
+      assert.doesNotMatch(await retry.innerText(), /tests passed|code.publish|#17|Implementation plan/);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      assert.deepEqual(writes, []);
+    });
+
+    test(`an external implementer replaces an interrupted planner on the open case at ${width}px in ${colorScheme}`, async t => {
+      const page = await browser.newPage({ viewport: { width, height: 850 }, colorScheme });
+      t.after(() => page.close());
+      await page.clock.setFixedTime(now);
+      const { responses, writes } = await fixture(page, 'auditor');
+      Object.assign(responses, externalCase(), { '/cases/ticket/external-runs': [] });
+      await page.goto(url + '/#/cases/ticket');
+      await page.getByText(/planner stopped \(interrupted\)/).waitFor();
+      responses['/cases/ticket/external-runs'] = [{ ...externalRun,
+        executionUrl: 'https://workflows.example.org/workflow/demo/executions/842',
+        details: { runtime: 'codex', model: 'test-1', durationMs: 12500, summary: 'Updating the filter' },
+      }];
+      const activity = page.getByRole('region', { name: 'External activity' });
+      await activity.getByText(/implementer/).waitFor({ timeout: 10000 });
+      assert.match(await activity.innerText(), /Editing/);
+      assert.match(await activity.innerText(), /Last confirmed 12 seconds ago/);
+      assert.match(await activity.innerText(), /Reported by ticket-worker/);
+      assert.equal(await page.getByText(/planner stopped/).count(), 0);
+      assert.equal(await page.getByText('Planning', { exact: true }).count(), 0);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      await page.reload();
+      await activity.getByText(/implementer/).waitFor();
+      await page.getByRole('button', { name: 'Inspect runs' }).press('Enter');
+      await page.getByText('Updating the filter').waitFor();
+      await page.getByText(/codex · test-1 · 12.5 s · Cost unknown/).waitFor();
+      assert.equal(await page.getByRole('link', { name: 'n8n:842', exact: true }).getAttribute('href'),
+        'https://workflows.example.org/workflow/demo/executions/842');
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      await page.getByText(/planner · interrupted/).waitFor();
+      await activity.getByText(/implementer/).waitFor();
+      assert.equal(await page.getByRole('button', { name: /Cancel|Start run/ }).count(), 0);
+      assert.deepEqual(writes, []);
+    });
+  }
 }
 
 for (const colorScheme of ['light', 'dark'] as const) {
@@ -497,17 +848,44 @@ for (const role of ['admin', 'approver', 'auditor']) {
   }
 }
 
-test('case summaries identify the next step for active, waiting and stopped work', () => {
-  const item = { status: 'open', queuedCount: 0, failedCount: 0, pipelinePaused: false, latestRun: null } as const;
-  assert.match(caseProgress({ ...item, queuedCount: 1 }), /Waiting for review/);
-  assert.match(caseProgress({ ...item, pipelinePaused: true, queuedCount: 1 }), /operator/);
-  assert.match(caseProgress({ ...item, failedCount: 1 }), /failed/);
-  assert.match(caseProgress({ ...item, status: 'closed' }), /Closed/);
-  for (const [status, message] of [
-    ['running', /planner is running/], ['failed', /Inspect the run/], ['succeeded', /Review the result/],
-  ] as const) {
-    assert.match(caseProgress({ ...item, latestRun: { agentId: 'planner', status } }), message);
+test('only an unconfirmed running worker passes the contact deadline and elapsed time stops at the last report', () => {
+  const at = Date.parse(externalRun.lastConfirmedAt);
+  const running = { ...externalRun, status: 'running' } as const;
+  assert.equal(contactLost(running, at + 59_999), false);
+  assert.equal(contactLost(running, at + 60_000), true);
+  for (const status of ['waiting', 'succeeded', 'cancelled', 'failed', 'skipped'] as const) {
+    assert.equal(contactLost({ ...running, status }, at + 86_400_000), false);
   }
+  assert.equal(elapsed(running.startedAt, running.lastConfirmedAt, at + 86_400_000), '15 min');
+  assert.equal(elapsed(running.lastConfirmedAt, undefined, at - 1), '0 s');
+  assert.equal(elapsed(running.lastConfirmedAt, undefined, at + 3_720_000), '1 h 2 min');
+});
+
+test('case summaries identify the next step for active, waiting and stopped work', () => {
+  const item: Activity = { status: 'open', queuedCount: 0, failedCount: 0, pipelinePaused: false, latestRun: null,
+    stage: 'Planning', externalRuns: [], delivery: { separate: false, events: [] } };
+  const planner = { id: 'planner-run', agentId: 'planner', createdAt: externalRun.startedAt,
+    stage: 'Planning', startedAt: externalRun.startedAt, finishedAt: null, status: 'running' } as const;
+  const paused = caseProgress({ ...item, queuedCount: 1, pipelinePaused: true, latestRun: planner,
+    externalRuns: [{ ...externalRun, status: 'waiting' }] });
+  assert.equal(paused.decision, '1 pending decision');
+  assert.equal(paused.managed?.agentId, 'planner');
+  assert.equal(paused.external[0]?.reportedAgent, 'implementer');
+  assert.match(paused.hints.join(' '), /operator/);
+  const waiting = caseProgress({ ...item, externalRuns: [{ ...externalRun, status: 'waiting' }] });
+  assert.match(waiting.hints.join(' '), /at the source/);
+  const finished = caseProgress({ ...item, externalRuns: [{ ...externalRun, status: 'succeeded' }] });
+  assert.match(finished.hints.join(' '), /Review the result/);
+  assert.match(caseProgress({ ...item, failedCount: 1 }).hints.join(' '), /failed/);
+  assert.match(caseProgress({ ...item, status: 'closed' }).hints.join(' '), /Closed/);
+  const failed = { ...planner, status: 'failed', finishedAt: externalRun.startedAt } as const;
+  assert.match(caseProgress({ ...item, latestRun: failed }).hints.join(' '), /Inspect the run/);
+  assert.match(caseProgress({ ...item, latestRun: { ...failed, status: 'succeeded' } }).hints.join(' '), /Review the result/);
+  const merged = caseProgress({ ...item, latestRun: failed, delivery: { separate: true, events: [],
+    merged: { repo: 'example/fitness', number: 7 } }, externalRuns: [{ ...externalRun, status: 'skipped' }] });
+  assert.equal(merged.awaitingDelivery, true);
+  assert.equal(merged.attention, false);
+  assert.deepEqual(merged.hints, []);
 });
 
 function decision(id: string, type = 'mail.send') {
@@ -634,7 +1012,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
         summary: 'Synthetic tests', checks: [], screenshots: [{ label: 'Preview image' }], touchedPaths: [] };
       responses['/cases/export/verifications'] = [evidence];
       await page.goto(url + '/#/cases/export');
-      await page.getByText(/Awaiting deployment/).waitFor();
+      await page.getByText('Awaiting implementation').waitFor();
       const load = page.getByText('Load logs and screenshots');
       await load.waitFor();
       assert.equal(await page.getByAltText('Preview image').count(), 0);
@@ -645,6 +1023,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
       await page.getByRole('button', { name: 'Inspect runs' }).click();
       await page.getByText(/Test failure/).waitFor();
       await page.getByText(/Last useful result/).waitFor();
+      await page.getByText(/Start run opens a new session for the selected role/).waitFor();
       await page.getByRole('tab', { name: /Actions & Undo/ }).click();
       await page.getByText(/original mail stays delivered/).waitFor();
       await page.getByText(/Manual follow-up/).first().waitFor();

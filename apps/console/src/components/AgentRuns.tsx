@@ -218,6 +218,7 @@ function RunCard({ run, mayDecide, defaultCollapsed = false }: { run: AgentRun; 
       )}
       {mayDecide && isRunActive(run.status) && (
         <div className="row">
+          <span className="small">Stops only this managed run. External workflows continue.</span>
           <button type="button" className="button small danger" onClick={() => setConfirmOpen(true)}>
             Stop run
           </button>
@@ -226,7 +227,7 @@ function RunCard({ run, mayDecide, defaultCollapsed = false }: { run: AgentRun; 
       <ConfirmDialog
         open={confirmOpen}
         title={`Stop ${run.agentId} run?`}
-        message="The agent process will be terminated immediately and any uncommitted work in its worktree will be lost."
+        message="Trimtab cancels this managed run. Uncommitted work may be lost. External workflows and actions already proposed are unaffected."
         confirmLabel="Stop run"
         danger
         busy={busy}
@@ -334,11 +335,15 @@ export function AgentRuns({
   runs,
   runner,
   mayDecide,
+  warning,
+  historical,
 }: {
   caseId: string;
   runs: AgentRun[];
   runner: RunnerInfo | undefined;
   mayDecide: boolean;
+  warning?: string;
+  historical: boolean;
 }) {
   const { bump } = useRefresh();
   const latest = runs.find(run => isRunActive(run.status)) ?? runs[0];
@@ -349,13 +354,16 @@ export function AgentRuns({
       {latest && (
         <div className="card">
           <strong>{latest.agentId} · {latest.status.replace('_', ' ')}</strong>
-          <p>{busy ? 'Follow the active run below.' : latest.status === 'succeeded'
+          <p>{busy ? 'Follow the active run below.' : historical ? 'Earlier managed work on this case.' : latest.status === 'succeeded'
             ? 'Review the result and check for pending decisions.'
-            : 'Inspect the stopped run and its effects before starting another run.'}</p>
+            : 'Check the stopped run and any pending actions. Start run opens a new session for the selected role on this case.'}</p>
           {result?.result && <p>Last useful result from {result.agentId} · {result.result.slice(0, 240)}</p>}
         </div>
       )}
-      {mayDecide && runner?.enabled && !busy && <StartRunForm caseId={caseId} runner={runner} onStarted={bump} />}
+      {mayDecide && runner?.enabled && !busy && <>
+        {warning && <p className="callout warn">{warning}</p>}
+        <StartRunForm caseId={caseId} runner={runner} onStarted={bump} />
+      </>}
       {mayDecide && runner && !runner.enabled && runs.length === 0 && (
         <p className="muted small">
           Agent runs are not enabled yet. Configure an AI runtime under <a href="#/settings/runtimes">Settings → AI Runtimes</a>.

@@ -1,12 +1,12 @@
 import type { Action, User } from '@trimtab/core';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ApiError, api, setActiveTenant, setUnauthorizedHandler, type TenantRef } from './api.ts';
 import { ErrorNote } from './components/page.tsx';
 import { PageErrorBoundary } from './components/PageErrorBoundary.tsx';
 import { Shell } from './components/Shell.tsx';
 import { AuditContext } from './lib/audit-status.ts';
 import { RefreshContext } from './lib/refresh.ts';
-import { useResource, type Resource } from './lib/resource.ts';
+import { useOnline, useResource, type Resource } from './lib/resource.ts';
 import { useRoute, type Route } from './lib/router.ts';
 import { can, SessionContext, type SessionState } from './lib/session.ts';
 import { AccountView } from './views/AccountView.tsx';
@@ -77,18 +77,25 @@ function LoggedIn({ session }: { session: SessionState }) {
   const audit = useResource('audit-status:' + session.tenant.id, api.auditStatus, 30000);
   const queue = useResource(`nav-queue:${version}`, () => api.actions('queued'), 5000);
   const incidents = useResource(`nav-incidents:${version}`, () => api.incidents(true), 10000);
-  const apiDown = queue.error !== undefined && !(queue.error instanceof ApiError) && queue.data === undefined;
+  const online = useOnline();
+  const unreachable = !!queue.error && (!(queue.error instanceof ApiError) || queue.error.status >= 500);
+  const interrupted = useRef(false);
+  useEffect(() => {
+    if (interrupted.current && !unreachable && online) window.dispatchEvent(new Event('trimtab-reconnected'));
+    interrupted.current = unreachable;
+  }, [online, unreachable]);
 
   return (
     <SessionContext.Provider value={session}>
       <RefreshContext.Provider value={refresh}>
         <AuditContext.Provider value={audit}>
           <Shell route={route} version={version} queuedCount={queue.data?.length} incidentCount={incidents.data?.length}>
-            {apiDown ? (
+            {(!online || unreachable) && (
               <div className="error-note" role="alert">
-                Unable to reach the Trimtab server. Check that the server is running and try refreshing the page.
+                Console offline. Reports may be out of date. Trimtab will refresh when it reconnects.
               </div>
-            ) : (
+            )}
+            {queue.data === undefined && unreachable ? null : (
               <PageErrorBoundary key={JSON.stringify(route)}>
                 <Suspense fallback={<p role="status">Loading page…</p>}>
                   <Page route={route} user={session.user} queue={queue} />

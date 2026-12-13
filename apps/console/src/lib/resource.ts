@@ -1,4 +1,18 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { ApiError } from '../api.ts';
+
+function subscribe(listener: () => void) {
+  window.addEventListener('online', listener);
+  window.addEventListener('offline', listener);
+  return () => {
+    window.removeEventListener('online', listener);
+    window.removeEventListener('offline', listener);
+  };
+}
+
+export function useOnline() {
+  return useSyncExternalStore(subscribe, () => navigator.onLine);
+}
 
 export interface Resource<T> {
   data: T | undefined;
@@ -31,16 +45,21 @@ export function useResource<T>(key: string, load: () => Promise<T>, pollMs?: num
         (error: unknown) =>
           !cancelled &&
           setState((previous) => ({
-            ...previous,
+            // A later transport failure must not bring back data after access was revoked.
+            data: error instanceof ApiError && [401, 403].includes(error.status) ? undefined : previous.data,
             error: error instanceof Error ? error : new Error(String(error)),
             loadedKey: key,
           })),
       ).finally(() => { pending = false; });
     };
     run();
+    window.addEventListener('online', run);
+    window.addEventListener('trimtab-reconnected', run);
     const timer = pollMs ? setInterval(run, pollMs) : undefined;
     return () => {
       cancelled = true;
+      window.removeEventListener('online', run);
+      window.removeEventListener('trimtab-reconnected', run);
       if (timer) clearInterval(timer);
     };
   }, [key, pollMs, tick]);

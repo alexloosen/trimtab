@@ -66,7 +66,7 @@ export function KillSwitchButtons({ switches }: { switches: Resource<Switches> }
       <PromptDialog
         open={dialog === 'pipeline'}
         title="Pause pipeline"
-        description="The pipeline will stop starting new agent runs until resumed. Runs already in progress finish normally."
+        description="Pausing prevents new pipeline runs in Trimtab. Existing runs and external workflows continue."
         label="Reason (recorded in the audit log)"
         placeholder="Investigating unexpected behavior…"
         confirmLabel="Pause pipeline"
@@ -86,7 +86,7 @@ export function KillSwitchButtons({ switches }: { switches: Resource<Switches> }
       <PromptDialog
         open={dialog === 'halt'}
         title="Halt everything"
-        description="Every running agent stops immediately, no approved actions execute, and anything the policy would allow waits in the inbox until you resume."
+        description="Trimtab stops its managed runs and holds approved actions and new work. External workflows can continue. Check them at the source."
         label="Reason (recorded in the audit log)"
         placeholder="Emergency stop…"
         confirmLabel="Halt everything"
