@@ -125,6 +125,7 @@ export interface RuntimeProviderConfigView {
 }
 
 export interface RuntimesConfigView {
+  isolated?: boolean;
   enabled: AgentRuntime[];
   providers: RuntimeProviderConfigView[];
   limits: {

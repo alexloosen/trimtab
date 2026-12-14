@@ -12,8 +12,8 @@ interface UserRow {
   locked_until: Date | null;
   email: string | null;
   notify_by_email: boolean;
-  slack_user_id: string | null;
-  teams_user_id: string | null;
+  verified_slack_id: string | null;
+  verified_teams_id: string | null;
   last_login_at: Date | null;
   created_at: Date;
   updated_at: Date;
@@ -27,8 +27,8 @@ function toUser(row: UserRow): User {
     status: row.status,
     email: row.email,
     notifyByEmail: row.notify_by_email,
-    slackUserId: row.slack_user_id,
-    teamsUserId: row.teams_user_id,
+    slackUserId: row.verified_slack_id,
+    teamsUserId: row.verified_teams_id,
     lastLoginAt: row.last_login_at?.toISOString() ?? null,
     createdAt: row.created_at.toISOString(),
     updatedAt: row.updated_at.toISOString(),
@@ -250,7 +250,8 @@ export async function setUserStatus(pool: Pool, id: string, status: UserStatus, 
     const current = await lockUser(client, id);
     if (current.status === status) throw new ConflictError(`User ${id} is already ${status}`);
     const updated = await client.query<UserRow>(
-      'UPDATE users SET status = $2, failed_logins = 0, locked_until = NULL, updated_at = now() WHERE id = $1 RETURNING *',
+      `UPDATE users SET status = $2, failed_logins = 0, locked_until = NULL, updated_at = now(),
+         verified_slack_id = NULL, verified_teams_id = NULL WHERE id = $1 RETURNING *`,
       [id, status],
     );
     await assertAdminRemains(client);
@@ -259,7 +260,7 @@ export async function setUserStatus(pool: Pool, id: string, status: UserStatus, 
       actor: by,
       eventType: status === 'disabled' ? 'user.disabled' : 'user.enabled',
       subject: { type: 'user', id },
-      payload: {},
+      payload: { ...(current.verified_slack_id && { slackRevoked: true }), ...(current.verified_teams_id && { teamsRevoked: true }) },
     });
     return toUser(updated.rows[0]!);
   });
@@ -294,31 +295,22 @@ export interface ContactInput {
   /** null removes the address. */
   email: string | null;
   notifyByEmail: boolean;
-  /** Optional Slack member ID (undefined keeps existing, null clears). */
-  slackUserId?: string | null;
-  /** Optional Microsoft Teams user ID (undefined keeps existing, null clears). */
-  teamsUserId?: string | null;
   by: Actor;
 }
 
 /** Sets where a person is reached and whether they are asked by email; audited without the address itself. */
 export async function setUserContact(pool: Pool, id: string, input: ContactInput): Promise<User> {
   return withTransaction(pool, async (client) => {
-    const current = await lockUser(client, id);
-    const nextSlack = input.slackUserId === undefined ? current.slack_user_id : input.slackUserId;
-    const nextTeams = input.teamsUserId === undefined ? current.teams_user_id : input.teamsUserId;
+    await lockUser(client, id);
     let row: UserRow | undefined;
     try {
       const updated = await client.query<UserRow>(
-        'UPDATE users SET email = $2, notify_by_email = $3, slack_user_id = $4, teams_user_id = $5, updated_at = now() WHERE id = $1 RETURNING *',
-        [id, input.email, input.notifyByEmail && input.email !== null, nextSlack, nextTeams],
+        'UPDATE users SET email = $2, notify_by_email = $3, updated_at = now() WHERE id = $1 RETURNING *',
+        [id, input.email, input.notifyByEmail && input.email !== null],
       );
       row = updated.rows[0];
     } catch (error) {
       if ((error as { code?: string }).code === UNIQUE_VIOLATION) {
-        const constraint = (error as { constraint?: string }).constraint ?? '';
-        if (constraint.includes('slack_user_id')) throw new ConflictError('Another user already has this Slack user ID');
-        if (constraint.includes('teams_user_id')) throw new ConflictError('Another user already has this Teams user ID');
         throw new ConflictError('Another user already has this email address');
       }
       throw error;
@@ -340,7 +332,7 @@ export async function setUserContact(pool: Pool, id: string, input: ContactInput
 }
 
 /** Active people who may approve and want to be asked by email. */
-export async function listEmailApprovers(pool: Pool): Promise<User[]> {
+export async function listEmailApprovers(pool: Pool | PoolClient): Promise<User[]> {
   const result = await pool.query<UserRow>(
     `SELECT * FROM users
      WHERE status = 'active' AND role IN ('approver', 'admin') AND email IS NOT NULL AND notify_by_email
@@ -356,13 +348,13 @@ export async function findUserByEmail(pool: Pool, email: string): Promise<User |
 }
 
 export async function findUserBySlackId(pool: Pool, slackUserId: string): Promise<User | null> {
-  const result = await pool.query<UserRow>('SELECT * FROM users WHERE slack_user_id = $1', [slackUserId]);
+  const result = await pool.query<UserRow>('SELECT * FROM users WHERE verified_slack_id = $1', [slackUserId]);
   const row = result.rows[0];
   return row ? toUser(row) : null;
 }
 
 export async function findUserByTeamsId(pool: Pool, teamsUserId: string): Promise<User | null> {
-  const result = await pool.query<UserRow>('SELECT * FROM users WHERE lower(teams_user_id) = lower($1)', [teamsUserId]);
+  const result = await pool.query<UserRow>('SELECT * FROM users WHERE lower(verified_teams_id) = lower($1)', [teamsUserId]);
   const row = result.rows[0];
   return row ? toUser(row) : null;
 }

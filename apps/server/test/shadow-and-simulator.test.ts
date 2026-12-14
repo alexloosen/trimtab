@@ -92,6 +92,19 @@ const context = useTestApp({
 });
 const api = apiClient(context);
 
+test('a repeat breaker cannot release a blocked credential in Shadow Mode', async () => {
+  const token = await api.registerAgent('clarifier');
+  const item = await api.openCase();
+  const input = { payload: { subject: 'Status', body: 'password=OPAQUE_FIXTURE' } };
+  const first = await api.propose(token, item.id, input);
+  const repeated = await api.propose(token, item.id, input);
+  assert.equal(first.status, 'rejected');
+  assert.equal(repeated.status, 'rejected');
+  assert.match(repeated.riskReason ?? '', /repeat-mail/);
+  assert.doesNotMatch(JSON.stringify([first, repeated, await api.auditEntries()]), /OPAQUE_FIXTURE/);
+  assert.equal((await api.verify()).ok, true);
+});
+
 test('Shadow Mode allows matching actions through while recording would-have queued/denied/tripped in audit log and impact report', async () => {
   const token = await api.registerAgent('clarifier');
   const openCase = await api.openCase('Onboarding shadow case');

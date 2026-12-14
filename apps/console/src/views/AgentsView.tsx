@@ -2,7 +2,7 @@ import type { Agent, AgentRuntime } from '@trimtab/core';
 import { AGENT_RUNTIMES, RUNTIME_NAMES } from '@trimtab/core/domain';
 import { useState, type FormEvent } from 'react';
 import { api, type RunnerInfo } from '../api.ts';
-import { WorksWith } from '../components/AgentAssignments.tsx';
+import { PricingFields, readPricing, WorksWith } from '../components/AgentAssignments.tsx';
 import { LiveCases } from '../components/CaseActivity.tsx';
 import { ModelField } from '../components/ModelField.tsx';
 import { SecretNotice } from '../components/SecretNotice.tsx';
@@ -272,33 +272,21 @@ function AssignAllModal({
   const managedCount = managedIds.length;
   const allCount = allIds.length;
   const [scope, setScope] = useState<'managed' | 'all'>(managedCount > 0 ? 'managed' : 'all');
-  const [inputPrice, setInputPrice] = useState('');
-  const [outputPrice, setOutputPrice] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const priced = runtime !== 'claude-code';
   const targetCount = scope === 'managed' ? managedCount : allCount;
 
-  async function submit(event: FormEvent) {
+  async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    let pricing: { inputUsdPerMTok: number; outputUsdPerMTok: number } | null = null;
-    if (priced && (inputPrice.trim() !== '' || outputPrice.trim() !== '')) {
-      const i = Number(inputPrice);
-      const o = Number(outputPrice);
-      if (!Number.isFinite(i) || !Number.isFinite(o) || i < 0 || o < 0) {
-        setError('Enter both input and output prices in USD per million tokens, or leave both empty.');
-        return;
-      }
-      pricing = { inputUsdPerMTok: i, outputUsdPerMTok: o };
-    }
     setBusy(true);
     setError(null);
     try {
       const res = await api.assignAllAgents({
         runtime,
         model: model.trim() || null,
-        pricing,
+        pricing: readPricing(event.currentTarget),
         scope,
       });
       onApplied(res.updated.length, res.runtime, res.model);
@@ -350,7 +338,7 @@ function AssignAllModal({
             {choices.map((candidate) => (
               <option key={candidate.id} value={candidate.id} disabled={scope === 'managed' && !candidate.available}>
                 {candidate.name}
-                {candidate.available ? '' : candidate.setUp ? ' (no API key)' : ' (not set up)'}
+                {candidate.available ? '' : candidate.setUp ? ' (unavailable)' : ' (not set up)'}
               </option>
             ))}
           </select>
@@ -358,18 +346,7 @@ function AssignAllModal({
 
         <ModelField key={runtime} runtime={runtime} value={model} onChange={setModel} disabled={busy} />
 
-        {priced && (
-          <div className="form-grid-2">
-            <label className="field">
-              <span>USD / 1M input tokens (optional)</span>
-              <input type="number" min="0" step="any" inputMode="decimal" value={inputPrice} onChange={(e) => setInputPrice(e.target.value)} disabled={busy} />
-            </label>
-            <label className="field">
-              <span>USD / 1M output tokens (optional)</span>
-              <input type="number" min="0" step="any" inputMode="decimal" value={outputPrice} onChange={(e) => setOutputPrice(e.target.value)} disabled={busy} />
-            </label>
-          </div>
-        )}
+        {priced && <PricingFields key={runtime + ':' + model} runtime={runtime} model={model} disabled={busy} />}
 
         {error && (
           <p className="error-note" role="alert">

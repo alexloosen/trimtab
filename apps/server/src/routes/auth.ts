@@ -15,6 +15,7 @@ import {
 } from '@trimtab/core';
 import type { FastifyRequest } from 'fastify';
 import type { Services } from '../services/index.ts';
+import type { Boundary } from '../services/project-access.ts';
 import { tenantOfToken } from '../services/secrets.ts';
 import type { TenantServices } from '../tenant-services.ts';
 
@@ -112,23 +113,39 @@ function checkHuman(request: FastifyRequest, role: Role): void {
   }
 }
 
+/** Unclassified endpoints, including exports and administrative tools, require tenant-wide access. */
+async function checkBoundary(request: FastifyRequest, role: Role, boundary: Boundary) {
+  const caller = callerOf(request);
+  const id = (request.params as { id?: string }).id;
+  await caller.services.projects.authorize(caller, role, boundary, id);
+}
+
+export function visibleRepositories(request: FastifyRequest) {
+  const caller = callerOf(request);
+  return caller.services.projects.repositories(caller);
+}
+
 /** Route guard: humans with at least this role. */
-export function requireRole(role: Role) {
-  return async (request: FastifyRequest) => checkHuman(request, role);
+export function requireRole(role: Role, boundary: Boundary = 'tenant') {
+  return async (request: FastifyRequest) => {
+    checkHuman(request, role);
+    await checkBoundary(request, role, boundary);
+  };
 }
 
 /** Route guard: agents only. */
-export function requireAgent() {
+export function requireAgent(boundary: Boundary = 'tenant') {
   return async (request: FastifyRequest) => {
     if (callers.get(request)?.kind !== 'agent') throw new AuthenticationError('Agent token missing: send "Authorization: Bearer <token>"');
+    await checkBoundary(request, 'auditor', boundary);
   };
 }
 
 /** Route guard: any agent, or humans with at least this role. */
-export function requireAgentOrRole(role: Role) {
+export function requireAgentOrRole(role: Role, boundary: Boundary = 'tenant') {
   return async (request: FastifyRequest) => {
-    if (callers.get(request)?.kind === 'agent') return;
-    checkHuman(request, role);
+    if (callers.get(request)?.kind !== 'agent') checkHuman(request, role);
+    await checkBoundary(request, role, boundary);
   };
 }
 

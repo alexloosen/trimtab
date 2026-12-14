@@ -340,6 +340,10 @@ export class ConfigService {
     await this.#settings.update(changes, by);
   }
 
+  get #isolated(): boolean {
+    return this.#runs.requiresIsolation || (this.#options.env ?? process.env).TRIMTAB_REQUIRE_ISOLATION === 'on';
+  }
+
   async updateRuntimes(input: RuntimesConfigUpdate, by: Actor): Promise<void> {
     const changes: SettingUpdate[] = [];
     if (input.enabled !== undefined) {
@@ -350,6 +354,7 @@ export class ConfigService {
       for (const runtime of AGENT_RUNTIMES) {
         const value = input.apiKeys[runtime];
         if (value === undefined) continue;
+        if (value && this.#isolated) throw new ValidationError('Configure credentials on the isolated model proxy');
         const key = RUNTIME_API_KEYS[runtime].setting;
         if (value === null) changes.push({ key, value: null });
         else if (value !== '') changes.push({ key, value });
@@ -668,6 +673,7 @@ export class ConfigService {
           : (config?.runner?.maxBudgetUsd ?? 5);
     return {
       enabled: enabledList,
+      ...(this.#isolated ? { isolated: true } : {}),
       providers: AGENT_RUNTIMES.map((id) => {
         const keySetting = byKey.get(RUNTIME_API_KEYS[id].setting);
         const access = accessMap.get(id) ?? null;

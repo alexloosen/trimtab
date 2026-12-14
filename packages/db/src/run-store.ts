@@ -4,6 +4,7 @@ import {
   ConflictError,
   NotFoundError,
   PermissionError,
+  redactSensitiveText,
   RUNNER,
   type Actor,
   type ActorType,
@@ -11,6 +12,7 @@ import {
   type AgentRuntime,
   type ContextPackRef,
   type FinishedRunStatus,
+  type ModelPricing,
   type RunStatus,
   type SandboxMode,
 } from '@trimtab/core';
@@ -27,6 +29,8 @@ interface RunRow {
   started_by_id: string;
   workspace_repo: string | null;
   workspace_branch: string | null;
+  workspace_pull: NonNullable<AgentRun['workspace']>['pull'] | null;
+  isolated: boolean;
   sandbox_mode: SandboxMode;
   context_versions: ContextPackRef[];
   pipeline_version: string | null;
@@ -56,7 +60,10 @@ function toRun(row: RunRow): AgentRun {
     task: row.task,
     status: row.status,
     startedBy: { type: row.started_by_type, id: row.started_by_id },
-    workspace: row.workspace_repo && row.workspace_branch ? { repo: row.workspace_repo, branch: row.workspace_branch } : null,
+    workspace: row.workspace_repo && row.workspace_branch ? {
+      repo: row.workspace_repo, branch: row.workspace_branch, ...(row.workspace_pull ? { pull: row.workspace_pull } : {}),
+    } : null,
+    ...(row.isolated ? { isolated: true } : {}),
     sandboxMode: row.sandbox_mode ?? 'host',
     contextVersions: Array.isArray(row.context_versions) ? row.context_versions : [],
     trigger: row.pipeline_version && row.trigger_rule ? { pipelineVersion: row.pipeline_version, rule: row.trigger_rule } : null,
@@ -81,7 +88,8 @@ export interface CreateRunInput {
   caseId: string;
   agentId: string;
   task: string;
-  workspace: { repo: string; branch: string } | null;
+  workspace: AgentRun['workspace'];
+  isolated?: boolean;
   startedBy: Actor;
   /** What it runs on (ADR 0028). */
   runtime: AgentRuntime;
@@ -108,14 +116,14 @@ export async function createRun(pool: Pool, input: CreateRunInput): Promise<Agen
     try {
       const inserted = await client.query<RunRow>(
         `INSERT INTO agent_runs (id, case_id, agent_id, task, started_by_type, started_by_id, workspace_repo, workspace_branch,
-                                 pipeline_version, trigger_rule, runtime, model, sandbox_mode, context_versions)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::jsonb)
+                                 pipeline_version, trigger_rule, runtime, model, sandbox_mode, context_versions, isolated, workspace_pull)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::jsonb, $15, $16)
          RETURNING *`,
         [
           randomUUID(),
           input.caseId,
           input.agentId,
-          input.task,
+          redactSensitiveText(input.task),
           input.startedBy.type,
           input.startedBy.id,
           input.workspace?.repo ?? null,
@@ -126,6 +134,8 @@ export async function createRun(pool: Pool, input: CreateRunInput): Promise<Agen
           input.model,
           input.sandboxMode ?? 'host',
           JSON.stringify(input.contextVersions ?? []),
+          input.isolated ?? false,
+          input.workspace?.pull ?? null,
         ],
       );
       row = inserted.rows[0];
@@ -150,6 +160,7 @@ export async function createRun(pool: Pool, input: CreateRunInput): Promise<Agen
         runtime: run.runtime,
         model: run.model,
         sandboxMode: run.sandboxMode ?? 'host',
+        ...(run.isolated ? { isolated: true } : {}),
         ...(run.contextVersions && run.contextVersions.length > 0
           ? { contextVersions: run.contextVersions.map((c) => ({ name: c.name, version: c.version, sha256: c.sha256, repo: c.repo })) }
           : {}),
@@ -193,12 +204,12 @@ export interface RunOutcome {
   error?: string | null;
   sessionId?: string | null;
   costUsd?: number | null;
+  /** Rates and cache usage for reconstructing an estimate after published prices change. */
+  costEstimate?: { pricing: ModelPricing; cachedInputTokens: number };
   turns?: number | null;
   inputTokens?: number | null;
   outputTokens?: number | null;
 }
-
-const MAX_AUDITED_ERROR = 500;
 
 async function finish(client: PoolClient, id: string, outcome: RunOutcome, by: Actor): Promise<AgentRun | null> {
   // The token stops working with the run: its hash is gone.
@@ -211,9 +222,9 @@ async function finish(client: PoolClient, id: string, outcome: RunOutcome, by: A
     [
       id,
       outcome.status,
-      outcome.result ?? null,
-      outcome.error ?? null,
-      outcome.sessionId ?? null,
+      outcome.result == null ? null : redactSensitiveText(outcome.result),
+      outcome.error == null ? null : redactSensitiveText(outcome.error),
+      outcome.sessionId && redactSensitiveText(outcome.sessionId) === outcome.sessionId ? outcome.sessionId : null,
       outcome.costUsd ?? null,
       outcome.turns ?? null,
       outcome.inputTokens ?? null,
@@ -232,12 +243,14 @@ async function finish(client: PoolClient, id: string, outcome: RunOutcome, by: A
       agentId: run.agentId,
       status: run.status,
       costUsd: run.costUsd,
+      ...(outcome.costEstimate && {
+        costEstimate: { pricing: { ...outcome.costEstimate.pricing }, cachedInputTokens: outcome.costEstimate.cachedInputTokens },
+      }),
       turns: run.turns,
       inputTokens: run.inputTokens,
       outputTokens: run.outputTokens,
-      sessionId: run.sessionId,
       resultSha256: run.result === null ? null : sha256(run.result),
-      error: run.error === null ? null : run.error.slice(0, MAX_AUDITED_ERROR),
+      errorSha256: run.error === null ? null : sha256(run.error),
     },
   });
   return run;

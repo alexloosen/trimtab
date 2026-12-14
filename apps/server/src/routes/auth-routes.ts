@@ -1,4 +1,5 @@
-import { actorOf, AuthenticationError, DEFAULT_TENANT_ID, isTenantId, NotFoundError, type User } from '@trimtab/core';
+import { actorOf, AuthenticationError, CHAT_CHANNELS, DEFAULT_TENANT_ID, isTenantId, NotFoundError, type ChatChannel, type User } from '@trimtab/core';
+import { ID_PARAMS, type IdParams } from './schemas.ts';
 import type { FastifyPluginAsync } from 'fastify';
 import type { Services } from '../services/index.ts';
 import { tenantOfToken } from '../services/secrets.ts';
@@ -96,7 +97,7 @@ export const authRoutes: FastifyPluginAsync<AuthRoutesOptions> = async (api, { t
       ? await services.auth.signIn(typeof assertion === 'string' ? assertion : '')
       : await services.auth.login(request.body.userId.trim().toLowerCase(), request.body.password);
     reply.setCookie(sessionCookieOf(services.tenantId), session.token, { ...cookieOptions, expires: session.expiresAt });
-    return { user: session.user, tenant: await tenants.describe(services.tenantId), expiresAt: session.expiresAt.toISOString() };
+    return { user: services.projects.sessionUser(session.user), tenant: await tenants.describe(services.tenantId), expiresAt: session.expiresAt.toISOString() };
   });
 
   /**
@@ -112,11 +113,12 @@ export const authRoutes: FastifyPluginAsync<AuthRoutesOptions> = async (api, { t
     if (services.auth.gatewayRequired) throw new AuthenticationError('Use the identity gateway');
     const session = await services.firstAdmin.create(request.body);
     reply.setCookie(sessionCookieOf(services.tenantId), session.token, { ...cookieOptions, expires: session.expiresAt });
-    return reply.code(201).send({ user: session.user, tenant: await tenants.describe(services.tenantId), expiresAt: session.expiresAt.toISOString() });
+    return reply.code(201).send({ user: services.projects.sessionUser(session.user), tenant: await tenants.describe(services.tenantId), expiresAt: session.expiresAt.toISOString() });
   });
 
-  api.get('/auth/session', { onRequest: requireRole('auditor') }, async (request) => ({
-    user: humanOf(request).user,
+  api.get('/auth/session', { onRequest: requireRole('auditor', 'self') }, async (request) => ({
+    user: servicesOf(request).projects.sessionUser(humanOf(request).user),
+    ...(servicesOf(request).auth.gatewayRequired ? { gateway: true } : {}),
     tenant: await tenants.describe(servicesOf(request).tenantId),
   }));
 
@@ -139,16 +141,39 @@ export const authRoutes: FastifyPluginAsync<AuthRoutesOptions> = async (api, { t
     return sessions.sort((a, b) => a.tenant.id.localeCompare(b.tenant.id));
   });
 
-  api.post('/auth/logout', { onRequest: requireRole('auditor') }, async (request, reply) => {
+  api.post('/auth/logout', { onRequest: requireRole('auditor', 'self') }, async (request, reply) => {
     const { user, sessionToken, services } = humanOf(request);
     await services.auth.logout(sessionToken, user);
     reply.clearCookie(sessionCookieOf(services.tenantId), cookieOptions);
     return { ok: true };
   });
 
+  const self = { onRequest: requireRole('auditor', 'self') };
+  const params = { type: 'object', required: ['channel'], properties: { channel: { enum: CHAT_CHANNELS } } };
+  type LinkRequest = { Params: { channel: ChatChannel } };
+  api.get('/auth/chat-links', self, async (request, reply) => {
+    const { user, services, sessionToken } = humanOf(request);
+    reply.header('cache-control', 'no-store');
+    return services.chatApprovals.links(user, sessionToken);
+  });
+  api.post<LinkRequest>('/auth/chat-links/:channel/start', { ...self, schema: { params } }, async (request, reply) => {
+    const { user, services, sessionToken } = humanOf(request);
+    const challenge = await services.chatApprovals.startLink(user.id, sessionToken, request.params.channel);
+    return reply.header('cache-control', 'no-store').code(201).send(challenge);
+  });
+  api.post<LinkRequest & { Body: IdParams }>('/auth/chat-links/:channel/confirm',
+    { ...self, schema: { params, body: ID_PARAMS } }, async request => {
+      const { user, services, sessionToken } = humanOf(request);
+      return services.chatApprovals.confirmLink(user.id, sessionToken, request.params.channel, request.body.id);
+    });
+  api.delete<LinkRequest>('/auth/chat-links/:channel', { ...self, schema: { params } }, async request => {
+    const { user, services } = humanOf(request);
+    return services.chatApprovals.unlink(user.id, request.params.channel, actorOf(user));
+  });
+
   api.post<{ Body: ContactBody }>(
     '/auth/contact',
-    { schema: { body: CONTACT_BODY }, onRequest: requireRole('auditor') },
+    { schema: { body: CONTACT_BODY }, onRequest: requireRole('auditor', 'self') },
     async (request) => {
       const { user } = humanOf(request);
       return servicesOf(request).users.setContact(user.id, request.body, actorOf(user));
@@ -157,7 +182,7 @@ export const authRoutes: FastifyPluginAsync<AuthRoutesOptions> = async (api, { t
 
   api.post<{ Body: PasswordBody }>(
     '/auth/password',
-    { schema: { body: PASSWORD_BODY }, onRequest: requireRole('auditor') },
+    { schema: { body: PASSWORD_BODY }, onRequest: requireRole('auditor', 'self') },
     async (request) => {
       const { user, sessionToken } = humanOf(request);
       await servicesOf(request).auth.changePassword(user, sessionToken, request.body.currentPassword, request.body.newPassword);

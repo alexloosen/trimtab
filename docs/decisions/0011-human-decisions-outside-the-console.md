@@ -3,6 +3,8 @@
 Status: Accepted (implemented in phase 2, work packages 3 and 4)
 Date: 2026-11-24
 
+[ADR 0053](0053-data-boundary.md) replaces the embedded before and after bodies with hashes for new amendment events.
+
 ## Context
 
 Two things make approvals practical: fixing an agent's draft instead of rejecting it, and deciding without opening the console. Both widen what a human decision can be, so both must stay as traceable as a click in the console.

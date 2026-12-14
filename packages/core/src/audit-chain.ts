@@ -32,6 +32,11 @@ export interface AuditEntry extends AuditEntryContent {
   hash: string;
 }
 
+/** Evidence for operational content that should not be copied into an immutable entry. */
+export function evidenceHash(value: JsonObject): string {
+  return createHash('sha256').update(canonicalize(value)).digest('hex');
+}
+
 export function computeEntryHash(content: AuditEntryContent, prevHash: string): string {
   const material = canonicalize({
     v: HASH_VERSION,

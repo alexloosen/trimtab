@@ -10,7 +10,7 @@ import { useToast } from '../components/ui/Toast.tsx';
 import { Time } from '../components/values.tsx';
 import { useRefresh } from '../lib/refresh.ts';
 import { useResource } from '../lib/resource.ts';
-import { can, useSession } from '../lib/session.ts';
+import { can, canWork, useSession } from '../lib/session.ts';
 
 type CaseFilter = 'all' | 'waiting' | 'paused';
 
@@ -34,11 +34,12 @@ function NewCaseDrawer({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const roles = runner?.enabled ? runner.roles : [];
-  const selectedRole = roles.find((role) => role.id === startRole) ?? null;
-  const repos = runner?.repos ?? [];
+  const { user } = useSession();
+  const repos = user.projects ? Object.keys(user.projects.repositories).filter(name => canWork(user, 'approver', name)) : runner?.repos ?? [];
   const effectiveRepo = repo || repos[0] || '';
-  const needsRepoPicker = Boolean(selectedRole?.workspace && repos.length > 1);
+  const roles = runner?.enabled ? runner.roles.filter(role => !user.projects || role.repository === effectiveRepo) : [];
+  const selectedRole = roles.find((role) => role.id === startRole) ?? null;
+  const needsRepoPicker = Boolean(!user.projects && selectedRole?.workspace && repos.length > 1);
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -52,6 +53,7 @@ function NewCaseDrawer({
       const trimmedUrl = url.trim();
       const { data: opened, status } = await api.openCase({
         title: trimmedTitle,
+        ...(user.projects && { repository: effectiveRepo }),
         source: 'console',
         ...(trimmedDescription ? { description: trimmedDescription } : {}),
         ...(trimmedRef ? { externalRef: trimmedRef } : {}),
@@ -101,6 +103,15 @@ function NewCaseDrawer({
       }
     >
       <form id="new-case-form" className="stack" onSubmit={submit}>
+        {user.projects && (
+          <label className="field">
+            <span>Repository</span>
+            <select value={effectiveRepo} onChange={event => { setRepo(event.target.value); setStartRole(''); }} disabled={busy}>
+              {repos.map(name => <option key={name}>{name}</option>)}
+            </select>
+            <span className="muted small">The repository determines who can see and approve this work. It stays fixed after creation.</span>
+          </label>
+        )}
         <label className="field">
           <span>Title</span>
           <input
@@ -204,7 +215,7 @@ export function CasesView({ create = false }: { create?: boolean }) {
   const cases = casesRes.data ?? [];
   const waitingCount = cases.filter((c) => c.queuedCount > 0).length;
   const pausedCount = cases.filter((c) => c.pipelinePaused).length;
-  const mayCreate = can(user, 'approver');
+  const mayCreate = user.projects ? Object.keys(user.projects.repositories).some(repo => canWork(user, 'approver', repo)) : can(user, 'approver');
   const trimmed = query.trim().toLowerCase();
   const visible = cases.filter((c) => {
     if (filter === 'waiting' && c.queuedCount === 0) return false;
@@ -212,6 +223,7 @@ export function CasesView({ create = false }: { create?: boolean }) {
     if (!trimmed) return true;
     return (
       c.title.toLowerCase().includes(trimmed) ||
+      c.repository?.includes(trimmed) ||
       caseReference(c.number).toLowerCase().includes(trimmed) ||
       (c.externalRef?.toLowerCase().includes(trimmed) ?? false) ||
       (c.stage?.toLowerCase().includes(trimmed) ?? false) ||
@@ -311,7 +323,7 @@ export function CasesView({ create = false }: { create?: boolean }) {
                       </code>
                       {c.title}
                     </a>
-                    <p className="muted small">{[c.source, c.externalRef].filter(Boolean).join(' · ')}</p>
+                    <p className="muted small">{[c.repository, c.source, c.externalRef].filter(Boolean).join(' · ')}</p>
                   </td>
                   <td>
                     <CaseActivity item={c} stale={!!casesRes.error} />

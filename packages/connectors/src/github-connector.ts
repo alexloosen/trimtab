@@ -2,7 +2,7 @@ import type { Action, CommitRef, JsonObject } from '@trimtab/core';
 import { actionType } from './action-types.ts';
 import type { ActionTypeSpec, Connector, ConnectorDescription, ConnectorResult, ExecutionContext, UndoMethod } from './connector.ts';
 import { GitWorkspace, type CommitInfo } from './git-workspace.ts';
-import { GithubApi, GithubApiError } from './github-api.ts';
+import { GithubApi, GithubApiError, type GithubComment } from './github-api.ts';
 
 export interface GithubConnectorSettings {
   /** Used for the API and for pushing; agents never see it. */
@@ -263,10 +263,31 @@ export class GithubConnector implements Connector {
     return { summary, url: comment.html_url, commentId: comment.id, verdict, headSha };
   }
 
-  async #comment(action: Action, repo: string, number: number): Promise<ConnectorResult> {
+  async reconcile(action: Action): Promise<ConnectorResult | null> {
+    if (action.type !== 'pr.comment' && action.type !== 'issue.comment') return null;
+    const repo = this.#allowedRepo(String(action.target.repo));
+    const number = Number(action.type === 'pr.comment' ? action.target.pr : action.target.issue);
+    const comment = await this.#priorComment(action, repo, number);
+    return comment ? { summary: `Comment on ${repo}#${number}`, url: comment.html_url, commentId: comment.id } : null;
+  }
+
+  async #priorComment(action: Action, repo: string, number: number): Promise<GithubComment | null> {
+    // A public marker can be copied. Only accept one exact comment from the authenticated account.
     const marker = actionMarker(action.id);
-    const earlier = (await this.#api.listComments(repo, number)).find((comment) => comment.body.includes(marker));
-    const comment = earlier ?? (await this.#api.createComment(repo, number, `${String(action.payload.body)}\n\n${marker}`));
+    const matches = (await this.#api.listComments(repo, number)).filter(item => item.body.includes(marker));
+    const comment = matches[0];
+    if (!comment) return null;
+    const login = await this.#api.currentLogin();
+    if (matches.length !== 1 || !login || comment.user?.login !== login || !Number.isSafeInteger(comment.id) ||
+        comment.id <= 0 || !comment.html_url || comment.body !== `${String(action.payload.body)}\n\n${marker}`) {
+      throw new Error('Cannot verify the GitHub comment for this action');
+    }
+    return comment;
+  }
+
+  async #comment(action: Action, repo: string, number: number): Promise<ConnectorResult> {
+    const earlier = await this.#priorComment(action, repo, number);
+    const comment = earlier ?? (await this.#api.createComment(repo, number, `${String(action.payload.body)}\n\n${actionMarker(action.id)}`));
     return { summary: `Comment on ${repo}#${number}${earlier ? ' (posted before a retry)' : ''}`, url: comment.html_url, commentId: comment.id };
   }
 

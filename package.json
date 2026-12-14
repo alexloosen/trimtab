@@ -32,6 +32,9 @@
     "test:browser": "npm run build && node --test apps/console/test/*.browser.ts",
     "test:activity": "npm run build && node --env-file-if-exists=.env --test apps/console/test/activity.integration.ts",
     "test:package": "node --env-file-if-exists=.env --test distribution/package.integration.ts",
+    "test:recovery": "node --test apps/server/test/recovery.integration.ts",
+    "test:staging": "node --env-file-if-exists=.env --test apps/server/test/staging.drill.ts",
+    "test:isolation": "node --env-file-if-exists=.env --test --test-concurrency=1 apps/server/test/isolation.drill.ts apps/server/test/isolated-workflow.drill.ts",
     "test:n8n": "node --test apps/console/test/workflow-n8n.integration.ts",
     "screenshots": "npm run build && node apps/console/test/screenshots.ts",
     "check": "npm run lint && npm run typecheck && npm test"

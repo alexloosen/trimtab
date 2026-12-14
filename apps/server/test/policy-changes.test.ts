@@ -7,7 +7,7 @@ import type { FastifyInstance } from 'fastify';
 import { buildApp } from '../src/app.ts';
 import { loadConfig } from '../src/config.ts';
 import { createServices, StoredPolicy, type Services } from '../src/services/index.ts';
-import { apiClient, sessionHeaders, useTestApp, type Who } from './helpers.ts';
+import { interruptCompletion, apiClient, sessionHeaders, useTestApp, type Who } from './helpers.ts';
 
 const context = useTestApp();
 const api = apiClient(context);
@@ -103,8 +103,11 @@ test('a change based on a version that was replaced meanwhile fails, and the pol
 test('a retried execution does not activate the change twice', async () => {
   const action = await propose();
   await decide(action, 'approver');
+  await interruptCompletion(context.pool, services, action.id);
   await services.execution.drain();
+  assert.equal((await services.actions.get(action.id)).status, 'executed');
   const before = await services.policyVersions.history();
+  assert.equal(before.length, 2);
   const again = await services.policyVersions.activate({ source: reworded(), reason: 'Retry.', by: SERVER, replaces: 1, actionId: action.id });
   assert.equal(again.seq, before[0]?.seq);
   assert.equal((await services.policyVersions.history()).length, before.length);

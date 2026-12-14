@@ -3,6 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import type { Message } from '@trimtab/core';
 import type { IncomingMessage } from '@trimtab/db';
+import { tablesWithText } from '@trimtab/db/testing';
 import { parseMail } from '../src/mail/parse-mail.ts';
 import { apiClient, useTestApp } from './helpers.ts';
 
@@ -43,6 +44,26 @@ test('a new mail opens a case, recorded as system:mail without its body', async 
   assert.equal(received.from, 'customer@example.com');
   assert.equal(received.bodySha256, createHash('sha256').update('Hi, is there a way to export my workouts?').digest('hex'));
   assert.ok(!JSON.stringify(received).includes('is there a way'), 'the body stays out of the audit log');
+});
+
+test('imported mail and issue comments retain threading and useful text without storing credentials', async () => {
+  const token = 'tt_' + 'X'.repeat(43);
+  const text = 'Keep this context ' + token + ' password=UNSAFE_FIXTURE';
+  const input = mail({ subject: text, text, from: { name: text, address: 'customer@example.com' } });
+  const { messages } = context.services;
+  const received = await messages.receive(input);
+  assert.ok(received);
+  assert.match(received.case.title, /Keep this context/);
+  assert.equal(await messages.receive(input), null);
+  const comment = { repo: 'team/alpha', issue: 1, commentId: 2, author: 'writer', body: text,
+    occurredAt: new Date(), fromTrimtab: false, url: 'https://example.test/issue/1' };
+  assert.ok(await messages.recordIssueComment(received.case.id, comment));
+  assert.equal(await messages.recordIssueComment(received.case.id, comment), null);
+  const thread = await messages.ofCase(received.case.id);
+  assert.equal(thread.length, 2);
+  for (const message of thread) assert.match(message.text, /Keep this context/);
+  assert.deepEqual(await tablesWithText(context.pool, [token, 'UNSAFE_FIXTURE']), []);
+  assert.equal((await api.verify()).ok, true);
 });
 
 test('a reply joins its case through In-Reply-To or References', async () => {

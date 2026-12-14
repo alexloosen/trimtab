@@ -7,7 +7,7 @@ import { ImapFlow } from 'imapflow';
 import { simpleParser } from 'mailparser';
 import { ImapMailWatcher, type ImapSettings } from '../src/mail/imap-watcher.ts';
 import { createServices, type Services } from '../src/services/index.ts';
-import { apiClient, useTestApp, fixedPolicy } from './helpers.ts';
+import { interruptCompletion, apiClient, useTestApp, fixedPolicy } from './helpers.ts';
 
 // Needs the local GreenMail server: `npm run services:up`. Everything goes to the one test mailbox
 // support@trimtab.test, which plays both the customer's and Trimtab's side.
@@ -197,6 +197,7 @@ test('undoing a sent mail sends a retraction in the same thread, once, and files
   const sent = await proposeAndApprove(opened.id, 'mail.send');
   const undo = await services.undo.undo(sent.id, 'Sent to the wrong customer.', { type: 'human', id: 'approver' }, { body: 'Please ignore our last mail.' });
   if (undo.status === 'queued') await services.actions.decide(undo.id, { revision: undo.revision, approve: true, by: { type: 'human', id: 'second-approver' } });
+  await interruptCompletion(context.pool, services, undo.id);
   await services.execution.drain();
   const retracted = await services.actions.get(undo.id);
   assert.equal(retracted.status, 'executed', retracted.execution?.error ?? '');

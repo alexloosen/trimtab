@@ -10,7 +10,7 @@ import Fastify, { type FastifyInstance } from 'fastify';
 import { loadN8nSettings } from '../src/n8n-config.ts';
 import type { Mailer, SystemMail } from '../src/mail/mailer.ts';
 import { createServices, DEFAULT_NOTIFICATION_OPTIONS, type Services } from '../src/services/index.ts';
-import { apiClient, fixedPolicy, TEST_SETUP, useTestApp } from './helpers.ts';
+import { interruptCompletion, apiClient, fixedPolicy, TEST_SETUP, useTestApp } from './helpers.ts';
 
 const context = useTestApp();
 const api = apiClient(context);
@@ -19,7 +19,7 @@ const SECRET = 'shared-with-the-workflows';
 /** A stand-in for n8n: records every call, checks its signature, and answers as a workflow would. */
 let fake: FastifyInstance;
 let baseUrl: string;
-const calls: { path: string; body: JsonObject; signed: boolean; token: string | undefined }[] = [];
+const calls: { path: string; body: JsonObject; signed: boolean; token: string | undefined; key: string }[] = [];
 let failNext = false;
 const GOOD_PULL = { repo: 'acme/game', number: 13, url: 'https://github.com/acme/game/pull/13', head: 'agent/cu-42-dash', base: 'develop', draft: true };
 let publishAnswer: JsonObject = { pullRequest: GOOD_PULL };
@@ -32,7 +32,8 @@ before(async () => {
     const raw = String(request.body);
     const body = JSON.parse(raw) as JsonObject;
     const token = request.headers['x-trimtab-token'];
-    calls.push({ path: request.url, body, signed: request.headers['x-trimtab-signature'] === signN8nBody(SECRET, raw), token: typeof token === 'string' ? token : undefined });
+    calls.push({ path: request.url, body, signed: request.headers['x-trimtab-signature'] === signN8nBody(SECRET, raw),
+      token: typeof token === 'string' ? token : undefined, key: String(request.headers['idempotency-key'] ?? '') });
     if (failNext) {
       failNext = false;
       return reply.code(500).send('ClickUp said no');
@@ -107,6 +108,21 @@ const move = (extra: Record<string, unknown> = {}) =>
   });
 const approver = { type: 'human' as const, id: 'approver' };
 
+test('a workflow accepted before a storage outage waits for evidence and is never posted again', async () => {
+  const action = await move();
+  await services.actions.decide(action.id, { revision: action.revision, approve: true, by: approver });
+  await interruptCompletion(context.pool, services, action.id);
+  await services.execution.drain();
+  const failed = await services.actions.get(action.id);
+  assert.equal(failed.execution?.reconciliation, 'required');
+  assert.equal(failed.execution.attempts, 1);
+  const resolved = await api.inject({ method: 'POST', url: '/api/actions/' + action.id + '/reconcile',
+    payload: { attemptId: failed.execution.attemptId, outcome: 'absent', note: 'Checked the remote activity log' } });
+  assert.equal(resolved.statusCode, 200);
+  assert.equal(await services.execution.drain(), 0);
+  assert.deepEqual(calls.map(call => call.key), [action.id]);
+});
+
 test('an approved action calls its workflow, signed and with the action id; the answer is the result', async () => {
   const action = await move();
   assert.equal(action.status, 'queued');
@@ -152,6 +168,7 @@ test('a type with an undo webhook can be undone; the undo workflow gets what the
   await services.execution.drain();
   assert.equal((await services.actions.get(undo.id)).status, 'executed');
   const call = calls.find((candidate) => candidate.path === '/webhook/ticket-move-undo');
+  assert.equal(call?.key, undo.id);
   assert.deepEqual([call?.body.event, call?.body.actionId, call?.body.result], ['undo', action.id, { summary: 'Moved CU-42', list: 'Done' }]);
 });
 
@@ -185,6 +202,24 @@ test('a waiting workflow is called back once its action is carried out, or once 
   assert.equal(calls.filter((call) => call.path.startsWith('/webhook-waiting/')).length, 2);
   // The URL stays out of the action: it works like a key to the workflow run.
   assert.equal(JSON.stringify(await services.actions.get(executed.id)).includes('webhook-waiting'), false);
+});
+
+test('a failed resume is recorded without exposing its URL or advancing a waiting workflow twice', async () => {
+  const errors: string[] = [];
+  const replacement = createServices(context.pool, fixedPolicy(POLICY), {
+    callbacks: { sender: connector, pollMs: 1000, onError: error => errors.push(String(error)) },
+  });
+  await services.callbacks.runOnce();
+  const action = await move({ callbackUrl: baseUrl + '/webhook-waiting/private-marker' });
+  await services.actions.decide(action.id, { revision: action.revision, approve: false, by: approver, comment: 'Closed' });
+  failNext = true;
+  await Promise.all([replacement.callbacks.runOnce(), replacement.callbacks.runOnce()]);
+  await services.callbacks.runOnce();
+  assert.equal(calls.length, 1);
+  assert.equal(errors.length, 1);
+  const log = await api.auditEntries();
+  assert.deepEqual(log.filter(e => e.eventType.startsWith('callback.')).map(e => e.eventType), ['callback.started', 'callback.unconfirmed']);
+  assert.doesNotMatch(JSON.stringify({ log, errors }), /private-marker/);
 });
 
 test('Trimtab calls back only the tenant own n8n, never an address a proposal names', async () => {

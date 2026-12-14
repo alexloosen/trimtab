@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { SERVER, type Action, type StepClaimResult } from '@trimtab/core';
 import {
-  claimNextAction, completeAction, findPullRequestByNumber, recordDelivery, recordPullRequestEvents, trackPullRequest,
+  claimNextAction, completeAction, failAction, findPullRequestByNumber, recordDelivery, recordPullRequestEvents, trackPullRequest,
 } from '@trimtab/db';
 import { pipelineEventOf } from '../src/services/pipeline-events.ts';
 import { apiClient, useTestApp } from './helpers.ts';
@@ -298,6 +298,25 @@ test('only an administrator with the observed sequence can confirm a disconnecte
   assert.deepEqual(event?.actor, { type: 'human', id: 'admin' });
   assert.equal((await api.verify()).ok, true);
 });
+
+for (const outcome of ['observed', 'absent'] as const) {
+  test('a failed external step can advance only with a new revision and verified absence, recorded as ' + outcome, async () => {
+    const { id, token, poll, report } = await setup();
+    const start = await poll(41);
+    assert.equal(start.outcome, 'start');
+    const proposal = await api.propose(token, id, { externalRunId: start.externalRunId });
+    await beginExecution(proposal);
+    const failed = await failAction(context.pool, proposal.id, 'No receipt', true);
+    await report(41, 'failed');
+    assert.equal((await poll(42, 2)).outcome, 'needs_reconciliation');
+    const result = await api.inject({ method: 'POST', url: '/api/actions/' + proposal.id + '/reconcile',
+      payload: { attemptId: failed.execution?.attemptId, outcome, note: 'Checked the remote mail queue.' } });
+    assert.equal(result.statusCode, 200);
+    assert.equal((await poll(43)).outcome, 'needs_reconciliation');
+    assert.equal((await poll(44, 2)).outcome, outcome === 'absent' ? 'start' : 'needs_reconciliation');
+    assert.equal((await api.verify()).ok, true);
+  });
+}
 
 test('only the proposer can recover a missed callback by action ID without proposing again', async () => {
   const { id, token } = await setup();

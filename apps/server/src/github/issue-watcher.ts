@@ -51,6 +51,7 @@ export class IssueWatcher {
   async #syncIssue(repo: string, issue: GithubIssue): Promise<number> {
     let recorded = 0;
     const opened = await this.#cases.open({
+      repository: repo,
       title: issue.title,
       source: 'github',
       externalRef: `${repo}#${issue.number}`,

@@ -11,6 +11,7 @@ test('detects AWS, GitHub, OpenAI, Anthropic, Google, Slack, Trimtab, JWT, and P
     { rule: 'google_api_key', value: 'AIzaSyA1234567890abcdefghijklmnopqrstuv' },
     { rule: 'slack_token', value: 'xoxb-1234567890-abcdef123456' },
     { rule: 'trimtab_token', value: 'tt_abcdefghijklmnopqrstuvwxyz1234567890' },
+    { rule: 'trimtab_token', value: 'ttl_abcdefghijklmnopqrstuvwxyz1234567890' },
     { rule: 'jwt_token', value: 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyMTIzNDUifQ.signaturevalue123456' },
     { rule: 'private_key_pem', value: '-----BEGIN RSA PRIVATE KEY-----\nMIIE...' },
   ];
@@ -34,6 +35,26 @@ test('detects AWS, GitHub, OpenAI, Anthropic, Google, Slack, Trimtab, JWT, and P
     });
     assert.equal(JSON.stringify(redacted).includes(sample.value), false, 'redacted payload must not contain raw secret');
   }
+});
+
+test('redaction removes the contents of complete and interrupted private keys and named credentials', () => {
+  const { payload } = redactSecretsInPayload({ target: {}, payload: {
+    body: 'start\n-----BEGIN PRIVATE KEY-----\nPRIVATE_FIXTURE\n-----END PRIVATE KEY-----\nsafe suffix',
+    interrupted: '-----BEGIN OPENSSH PRIVATE KEY-----\nPARTIAL_FIXTURE',
+    diagnostic: 'password="two words" https://worker:URL_FIXTURE@example.test/ health',
+    nested: [{ apiKey: 'OPAQUE_FIXTURE' }, { Authorization: 'Basic AUTH_FIXTURE' }],
+  } });
+  assert.doesNotMatch(JSON.stringify(payload), /FIXTURE|two words|PRIVATE KEY/);
+  assert.match(String(payload.body), /safe suffix/);
+  assert.match(String(payload.diagnostic), /health/);
+});
+
+test('a credential used as a property name cannot escape through a finding or redacted data', () => {
+  const marker = 'tt_' + 's'.repeat(43);
+  const input = { target: {}, payload: { [marker]: 'bearer ' + 'q'.repeat(31) } };
+  const findings = scanPayloadForGuardrails(input);
+  assert.ok(findings.some(f => f.rule === 'trimtab_token'));
+  assert.ok(!JSON.stringify({ findings, data: redactSecretsInPayload(input) }).includes(marker));
 });
 
 test('validates Luhn credit cards, ISO 13616 IBANs, and US SSNs while ignoring non-PII numbers and commit SHAs', () => {

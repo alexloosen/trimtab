@@ -11,6 +11,33 @@ Use a dedicated Windows host and a dedicated account. Install the Node.js 24 or 
 
 The browser needs only HTTPS access to Trimtab. In **Settings → Overview → Open Trimtab on another workstation**, follow the address, project and bookmark or install instructions. Sign in separately on each computer. No database or agent credentials belong on either workstation. Browser installation does not provide offline operation. Closing both clients leaves the server and n8n running.
 
+## Offline backup and upgrade
+
+Pause workflow triggers, disable automatic restarts and stop Trimtab gracefully. Keep Postgres running. Preserve the old package, volume and restricted data directory. Extract the new ZIP at its permanent location and restore the data directory with its permissions for the same service account. From the new package folder run `node start.ts --verify` to prepare the workspace links and check dependencies without launching the server.
+
+Use the service account's protected environment to supply `DATABASE_URL` for the existing installation. The standard package uses role `trimtab`, host `127.0.0.1`, port `55432`, database `trimtab` and the password from the restricted `data/installation.json`. Keep credentials out of commands and logs. Identify the running Postgres container with `docker ps` using the saved project name and port.
+
+1. Run `node apps/server/src/cli.ts db backup <new-directory> <container-id>` on a restricted, encrypted backup drive. The dump contains sensitive data. Retain the report. Preserve the settings key and each tenant's complete anchor file separately from the dump.
+2. Supply the recovered key through `TRIMTAB_SECRET_KEY_FILE` and the independent anchor copy through `TRIMTAB_ANCHOR_FILE`. If `TRIMTAB_SECRET_KEY` is set it takes precedence over the file. Run `node apps/server/src/cli.ts db rehearse <directory>`. This uses a temporary local Postgres 17 container and removes it. Check the reported sequences against the newest independent evidence.
+3. Only after a successful rehearsal, confirm the original database and volume, then run `node apps/server/src/cli.ts db migrate` followed by `node apps/server/src/cli.ts db verify-recovery <directory>`. Stop on any error or unexplained difference. Preserve all originals and never replace missing anchors or keys.
+4. Restore the normal service environment and writable anchor locations. Reconcile interrupted external work. Update the scheduler and proxy paths. Start the server and check readiness, history, settings and audit verification before resuming workflows. Keep the original backup until verified. A fresh interactive setup in an empty folder creates a different installation.
+
+**Chat links after upgrade.** Migration 047 retires any Slack or Teams ID that someone entered in a contact form. Use the console for decisions until each approver verifies their account. With a configured signing secret, open **Account → Chat approvals**, send the one-time command privately to the configured app, check for a reply and confirm the displayed sender in the same browser session within five minutes. Remove unexpected links immediately. Disabling an account also revokes links. Installations using the identity gateway or repository restrictions keep decisions in the console.
+
+**Managing access.** Under **Users → Contact**, an administrator can remove an existing verified link. The user must verify a new one personally. With gateway sign-in enabled, the installation operator must map new tenant accounts to their provider identities. Password changes and resets belong with the identity provider.
+
+**Optional staging.** The package grants no deployment access by default. Keep production credentials off this host. A separately enrolled Docker staging environment requires two operator-provisioned containers and a pinned CI reporter. Approval of a rollback restores the previous baseline only after an incident is linked. The source change stays merged.
+
+## Optional repository restrictions
+
+The n8n walkthrough uses a tenant with the default access rules. If the service owner sets TRIMTAB_PROJECT_ACCESS for a repository pilot, keep general n8n workflows in a separate tenant. Save the deployment configuration separately with your recovery instructions. A missing entry for a repository with case history stops the service at startup.
+
+## Before connecting a service
+
+Review **Settings → Integrations → Configure** and confirm the test destination before sending any credentials. The preview updates locally. Testing can use a saved password or token at the address you enter. Review each model endpoint and its retention terms before enabling an AI runtime. Agents may share instructions, case context, code and tool output with that provider.
+
+Use synthetic input. Keep credentials out of cases, links, source code and configuration documents. Project restrictions block recognized sensitive proposals and screenshots and limit live output to status. Filtered messages, final results and diagnostics can still contain personal information. Audit history is permanent. Keep report downloads, postmortems, backups and logs in restricted storage and agree when to dispose of each copy.
+
 ## Workflow owner
 
 Allow n8n to reach Trimtab over HTTPS. For approvals allow Trimtab back to the published n8n webhook over HTTPS. Use DNS names resolvable from the servers, including from containers. Each side must trust the other's certificate. Keep all workflow and provider credentials in the respective server credential stores.
@@ -32,6 +59,20 @@ Keep the approval exercise isolated. Pause source triggers and finish all open o
 5. For a missed response read the original action in Trimtab. Check both the source execution and the receipt before replacing anything. A failed attempt without a receipt can be closed under **Cases → Runs & Pipeline → Reconcile a stopped workflow** after the administrator stops the source, checks for effects and supplies evidence. Never confirm if uncertain. A corrected request requires a new revision.
 6. To disconnect, pause triggers first. Decide or reject queued proposals, let executing work finish, and reconcile open runs. Keep the executor and credentials available until everything is settled. Use **Disconnect safely** in Settings. Then retire the source nodes and rotate dedicated credentials. Reconnect the same connection and repeat verification to preserve the original keys.
 
+## Check an uncertain action
+
+1. Pause the source of the request. Open **Cases → Actions & Undo**. Find **Provider outcome unconfirmed** and copy the attempt ID. The part before the final colon is the action ID. Compare the original target and request with the provider’s history. For mail look for the matching Message-ID. For a webhook check the receiving workflow and destination.
+2. If a guided test write failed, use **Runs & Pipeline → Reconcile a stopped workflow**. Stop the source execution and check the test ledger. Confirmation requires an empty receipt check and the current run sequence. The original revision stays reserved.
+3. For other connectors an administrator can choose whether the effect occurred and record where they checked. Leave the outcome open if there is any doubt. Keep credentials, private data and callback URLs out of this permanent note.
+4. Check **Timeline**. The failed attempt stays in history. Recording the outcome sends nothing and starts no automation. If the effect occurred, repair any missing downstream records separately. If it was absent, submit a fresh proposal only after verifying the previous worker stopped.
+
+An undelivered approval or pull request notice and a missing artifact index have their own retries. Check **Audit** for `followup.failed` and `followup.recovered`. After five failures inspect the service and use the case directly. Never repeat the original action to repair a notification. A missed n8n resume requires the proposer to read the outcome by the original action ID.
+
 ## Handover check
 
-Have a second operator repeat setup on a different workstation without developer help. Ask them to identify which step can be blocked, compare the same case under both roles, close both clients, send a progress report and reopen the case. Record elapsed time, mistakes and any help needed. Use synthetic data until the installation and participant checks have passed.
+Use synthetic data and a separate n8n host. Keep a private record of the ZIP digest, workstation and server roles, elapsed times, errors, assistance and results. Exclude credentials and participant names from shared evidence.
+
+1. Have an administrator and an auditor on separate workstations open the same case. Compare the case ID and visible controls. Confirm that only the administrator can change the connection. Close both clients, report progress and reopen the case. Repeat after an unattended reboot.
+2. With a stopped planner and a live worker on a test case, ask a participant to name the active agent, stage and last confirmation from the case header. Time from when the header is visible until the answer. Repeat at phone width. Record accuracy, whether they opened history and whether each answer took ten seconds or less.
+3. Give a new operator the guide and a synthetic invoice workflow. Have them connect Observe from the separate n8n host, check two references, and diagnose a missing reference, a rotated token and a failed connection. Record any developer intervention.
+4. Have a second operator repeat the approval exercise independently. Ask them to identify which step Trimtab can block and demonstrate a safe disconnect. Compare ledger receipts, decisions and duplicate attempts with the expected results above. Stop the rollout if the operator misidentifies the approval boundary or the target.

@@ -218,6 +218,8 @@ export class N8nConnector implements Connector {
         'content-type': 'application/json',
         [SIGNATURE_HEADER]: signN8nBody(this.#settings.secret, text),
         'x-trimtab-action-id': String(body.actionId),
+        ...(body.event === 'execute' || body.event === 'undo'
+          ? { 'idempotency-key': String(body.undoActionId ?? body.actionId) } : {}),
         ...(this.#settings.token ? { [TOKEN_HEADER]: this.#settings.token } : {}),
       },
       body: text,

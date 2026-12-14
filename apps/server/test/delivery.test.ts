@@ -7,6 +7,7 @@ import { defaultCatalog, N8nConnector, signN8nBody } from '@trimtab/connectors';
 import { createServices } from '../src/services/index.ts';
 import { buildApp } from '../src/app.ts';
 import { hashToken } from '../src/services/secrets.ts';
+import { releaseFeeds } from '../src/services/delivery-service.ts';
 import { apiClient, fixedPolicy, useTestApp } from './helpers.ts';
 
 const context = useTestApp();
@@ -14,6 +15,18 @@ const api = apiClient(context);
 const repo = 'example/app';
 const commit = 'a'.repeat(40);
 const artifact = 'sha256:' + 'b'.repeat(64);
+
+test('Docker staging requires separate full container IDs per tenant and refuses production', () => {
+  const baseline = 'a'.repeat(64);
+  const candidate = 'b'.repeat(64);
+  const feed = { repo, environment: 'staging', tokenHash: hashToken('ci'), docker: { baseline, candidate } };
+  const parse = (overrides = {}) => releaseFeeds(JSON.stringify({ default: { ...feed, ...overrides } }));
+  assert.throws(() => parse({ environment: 'production' }), /staging/);
+  assert.throws(() => parse({ docker: { baseline, candidate: baseline } }), /staging/);
+  assert.throws(() => parse({ docker: { baseline, candidate: '--help' } }), /staging/);
+  assert.throws(() => releaseFeeds(JSON.stringify({ default: feed, second: feed })), /staging/);
+  assert.deepEqual(parse().get('default'), feed);
+});
 
 for (const failed of [false, true]) {
   test(failed ? 'failed health blocks delivery and recovery records the restored artifact' :
@@ -51,6 +64,9 @@ for (const failed of [false, true]) {
     async function authorize(verb: string) {
       const action = await propose(verb);
       assert.equal(action.status, 'queued');
+      await assert.rejects(services.actions.amend(action.id, {
+        target: { ...action.target, environment: 'production' }, by: { type: 'human', id: 'approver' },
+      }), /new proposal/);
       await services.actions.decide(action.id, { revision: action.revision, approve: true, by: { type: 'human', id: 'approver' } });
       await services.execution.drain();
       assert.equal(calls.at(-1), '/webhook/staging-' + verb);

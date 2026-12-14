@@ -2,6 +2,7 @@
 
 How Trimtab works in detail, and every command, setting and route. For a first look and the setup, start with the [README](../README.md).
 
+- [Project access](#project-access)
 - [Command line](#command-line)
 - [Inbound mail](#inbound-mail)
 - [Policy](#policy)
@@ -23,6 +24,15 @@ Use `POST /api/policy/check` as an auditor or higher with `agentId`, `type` and 
 
 The console passes positive integer `replaces` to policy proposals, incident policy proposals and restores. A stale base returns 409. Replay reports `incompleteCount` and up to 100 incomplete examples separately from compared actions. See [ADR 0038](decisions/0038-policy-review-and-replay.md).
 
+## Project access
+
+`TRIMTAB_PROJECT_ACCESS` is optional deployment JSON keyed by tenant ID. See [Configure two projects](pilot-runbook.md#configure-two-projects) for the format, allowed operations and rollout steps. The role table and API permissions below describe the default tenant. In a restricted tenant the [access matrix](pilot-runbook.md#authority) further limits those roles.
+
+- Login and `GET /api/auth/session` return `user.projects` for restricted tenants. Its `tenantWide` flag identifies named, active tenant administrators. Its `repositories` object maps repository names to effective roles. Tenant configuration, aggregate reports and tenant-wide audit access require a named administrator. Project members can request `GET /api/audit?caseId=<uuid>` for their own cases.
+- `POST /api/cases` accepts `repository` in a restricted tenant. A scoped caller with one writable repository may omit it. A named tenant administrator can omit it to create unbound work. Only named tenant administrators can see unbound cases, including older work. Reusing an `externalRef` finds a case within the same repository. The repository cannot change.
+- Case and action lists and detail responses identify bound work with `repository`. Lists filter before applying limits. A caller without the necessary permission gets 403. A caller who can access that kind of work in another repository gets 404 for an inaccessible ID.
+- For operations requiring two people, `firstApprovalBy` starts at `null`. The first `POST /api/actions/:id/approve` records `action.approval_recorded` and returns a queued action with the voter's ID. Another eligible person must approve the same revision. Duplicate votes and stale revisions return 409. An amendment clears the vote. One rejection ends the request. The console is the only supported decision channel for these tenants.
+
 ## Command line
 
 On Windows, if PowerShell refuses to run `npm` ("running scripts is disabled"), use `npm.cmd` or allow local scripts with `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`.
@@ -32,7 +42,8 @@ On Windows, if PowerShell refuses to run `npm` ("running scripts is disabled"), 
 |---|---|
 | `npm run build` then `npm start` | Run Trimtab: one process serves the API and the console at http://127.0.0.1:4100, migrates the database on start, and restarts when an admin presses **Restart now** on the Setup page ([ADR 0033](decisions/0033-one-process-that-restarts-itself.md)) |
 | `npm run dev` | For working on Trimtab: API server and console with hot reload, the console on http://127.0.0.1:5173. Not next to an installed service, which already has port 4100 |
-| `npm run check` | Lint, typecheck and all tests (the tests need Postgres running; they use `DATABASE_URL_TEST` from `.env`, a database whose name ends in `_test`) |
+| `npm run check` | Lint, typecheck and run the standard tests. They use GreenMail and the disposable Postgres database named by `DATABASE_URL_TEST`, ending in `_test`. |
+| `npm run test:recovery` | Populate an earlier build, restore and upgrade two tenants in temporary local Postgres containers. Requires Git history, tar and `postgres:17-alpine`. |
 | `npm run demo:seed` | Add the demo cases again (new ones on every run; agents only once) |
 | `npm run trimtab -- agent add <id> --description "…"` | Register an agent and print its token, once |
 | `npm run trimtab -- agent list` · `pause <id> --reason "…"` · `resume <id>` · `rotate <id>` | Manage agents; `rotate` issues a new token and invalidates the old one |
@@ -47,7 +58,12 @@ On Windows, if PowerShell refuses to run `npm` ("running scripts is disabled"), 
 | `npm run trimtab -- policy activate --reason "…"` | Make the policy file the active policy at once (setup and recovery) |
 | `npm run trimtab -- pipeline check` | Validate the pipeline file against the known events and roles |
 | `npm run trimtab -- db migrate` | Apply pending migrations, to the shared schema and every tenant; the server also does it on every start |
-| `npm run trimtab -- tenant add <id> --name "…"` · `tenant list` | Add a tenant with its own schema and audit log ([ADR 0021](decisions/0021-tenants-as-schemas.md)); every command takes `--tenant <id>`, the default tenant otherwise |
+| `npm run trimtab -- db backup <new-directory> <container>` | Check every tenant offline and write a Postgres dump and authenticated manifest into a new directory. Set `DATABASE_URL` explicitly. |
+| `npm run trimtab -- db rehearse <directory>` | Authenticate a backup, restore to a fresh local Postgres container, verify, migrate, verify again and remove the container. Ignores `DATABASE_URL`. |
+| `npm run trimtab -- db verify-recovery <directory>` | Check the offline, migrated installation at the explicit `DATABASE_URL` against the backup without changing it. |
+| `npm run trimtab -- tenant add <id> --name "…"` · `tenant list` | Add a tenant with its own schema and audit log ([ADR 0021](decisions/0021-tenants-as-schemas.md)). Tenant-specific commands use `--tenant <id>` or the default tenant. |
+
+Database commands cover the whole installation. The three [recovery commands](installation.md#7-backups-and-checks) require the existing settings key and independent anchors. They print JSON on success and exit with a nonzero status on failure. The database dump contains sensitive data. Protect it separately from the key and anchor history.
 
 Configuration via environment variables or `.env`, see [.env.example](../.env.example).
 
@@ -142,11 +158,13 @@ Once a streak is long enough, Trimtab proposes a policy change that adds a rule 
 
 **Role improvements.** On each agent's page (`GET /api/agents/:id/improvements`), Trimtab analyzes recurring human amendments and rejections per action type, surfaces the amended fields, human comments and linked example cases, and lets approvers draft a concrete `## Learned guidelines` diff for `agents/roles/<id>.md` (`POST /api/agents/:id/improvements`). Applying a proposal requires admin approval (`POST /api/role-improvements/:id/approve`), which validates and saves `doc:role:<id>` through live-reloaded settings and records `role_improvement.proposed` / `role_improvement.approved` / `role_improvement.rejected` in the audit log.
 
-**Chat approvals (Slack & Microsoft Teams).** Configure per-tenant webhook URLs and HMAC signing secrets (`TRIMTAB_SLACK_WEBHOOK_URL`, `TRIMTAB_SLACK_SIGNING_SECRET`, `TRIMTAB_TEAMS_WEBHOOK_URL`, `TRIMTAB_TEAMS_SIGNING_SECRET`) and link approvers' Slack/Teams user IDs under **Account** or **Users**. Queued T2 actions deliver Block Kit / Adaptive Cards with interactive Approve and Reject buttons whose signed callbacks (`POST /api/integrations[/<tenant>]/slack|teams/interact`) record `channel: 'slack' | 'teams'` in the audit log; T3 actions link only into the console for four-eyes review.
+**Chat approvals.** Configure separate webhook URLs and signing secrets per tenant (`TRIMTAB_SLACK_WEBHOOK_URL`, `TRIMTAB_SLACK_SIGNING_SECRET`, `TRIMTAB_TEAMS_WEBHOOK_URL`, `TRIMTAB_TEAMS_SIGNING_SECRET`). Approvers [verify their own accounts](#chat-ownership). Eligible T2 cards accept signed decisions at `POST /api/integrations[/<tenant>]/slack/interact` or `teams/interact`. The audit entry records the authenticated person and channel. T3 cards link to the console. The identity gateway and restricted projects disable external decisions.
 
 **Shadow Mode & policy replay simulator.** Set `TRIMTAB_SHADOW_MODE=on` (and optionally `TRIMTAB_SHADOW_MATCH=mail.*,ticket.*`) to onboard existing agent workflows in observe-only mode: matching actions run while `action.evaluated` records `shadowed: true` with what Trimtab would have queued, denied, or tripped (`policy.change`, `workflow.write` and `halt` are never shadowed), summarized at `GET /api/policy/shadow-report` and on the **Policy** page. Before proposing or activating a policy change, admins can dry-run any draft YAML against up to 500 recent historical actions via `POST /api/policy/simulate` or directly inside the **Policy Editor**.
 
 **Payload guardrails.** The Action Gateway deterministically scans outbound actions (`mail.send`, `mail.draft`, `pr.open`, `pr.comment`, `pr.review`, `issue.comment`, and all `n8n` webhooks, or custom patterns in `guardrails.match`) on both `propose` and `amend` for leaked secrets (AWS/GitHub/OpenAI/Anthropic/Google/Slack/Trimtab tokens, JWTs, PEM private keys, Bearer headers) and checksum-validated PII (Luhn credit cards, IBANs, SSNs, plus `guardrails.customPatterns`). By default secrets are denied (`limitedBy: 'guardrail'`) and redacted before anything is written to Postgres or the audit log, and PII escalates to `T3`. Configure `guardrails:` in policy YAML to adjust `secrets` / `pii` (`deny`, `escalate`, or `off`).
+
+With `TRIMTAB_PROJECT_ACCESS` configured for a tenant, both categories always deny across all action types. Edits are checked again. A denial stores a filtered proposal or refuses the edit. Outside restricted tenants, escalation retains the actionable input for review. Credential fields, credential assignments, private keys and URL user information are also recognized. [Data handling](data-handling.md) covers limitations and retention.
 
 For setup and recovery, `npm run trimtab -- policy activate --reason "…"` activates the file at once, recorded as `system:cli`. The server's log and `policy status` say when the file and the active policy differ.
 
@@ -232,7 +250,13 @@ can be cleared only when the ledger has no receipt. The original revision stays 
 
 The original external proposer can `GET /api/actions/:id/outcome`. The fields are `event` (`pending` or `finished`), `actionId`,
 `type`, `status`, `decision`, `reason`, `result` and `error`. A read never reissues the action or records another decision.
-Use it after a callback and after a missed callback. Managed credentials cannot read this endpoint.
+An uncertain or manually checked attempt also includes `reconciliation`. Use the outcome endpoint after a callback and after a missed callback. Managed credentials cannot read this endpoint.
+
+### Connector recovery
+
+The action UUID identifies one effect. The `execution` object includes `connectorId` (nullable for older actions), `attemptId` (action UUID followed by a colon and the dispatch number) and `reconciliation`. The last field is `null` unless a failed action needs a check (`required`) or an administrator recorded the provider result (`observed` or `absent`). Checking for a receipt retains the attempt ID. n8n execution requests carry `Idempotency-Key` equal to the action UUID. Undo uses the undo UUID for that header and keeps the original UUID in `x-trimtab-action-id`. Workflows should deduplicate by the signed `actionId` or `undoActionId`.
+
+For an unresolved attempt, `POST /api/actions/:id/reconcile` accepts `attemptId`, `outcome` (`observed` or `absent`) and a nonempty `note` up to 500 characters. Use a short description of the evidence without sensitive content. The first valid decision records the administrator, policy version and evidence in `action.reconciled`. A stale or already settled attempt returns 409. Guided writes require the [stopped workflow check](shared-setup.md#check-an-uncertain-action). No recovery request re-executes an action or changes a failed action to executed.
 
 ### Guided workflow API
 
@@ -286,9 +310,21 @@ Malformed input, identity overrides and sensitive identifiers return `400`. Miss
 
 ## Agent runs
 
+For an isolated review, open the case and choose **Runs & Pipeline → Pull request revision**. The selector shows the PR number and abbreviated commit. The console sends the full SHA in `headSha` alongside `pr`. A stale selection fails before a job starts. Run history links to the original commit.
+
+**Mandatory isolation.** On installations with `TRIMTAB_REQUIRE_ISOLATION=on` the [isolated job settings](pilot-runbook.md#isolated-jobs) override per-role sandbox choices and host credentials. In `POST /api/cases/:id/runs` an approver can include an integer `pr` for a workspace role. Select an open PR belonging to this case and repository. With one open PR the server selects it automatically. With several, supply the number. With none and no selection the checkout starts on the current default branch. The response includes `isolated: true` and, for a selected PR, `workspace.pull` with `pr`, `base` and `headSha`. Pipeline jobs use their triggering PR revision. Stale or incomplete revisions require a fresh request.
+
+The job can propose `pr.review` only for that PR and SHA. A writer can continue a PR on the assigned case branch and propose `git.push` for the full SHA-1 at `HEAD`. Keep the new history linear, at most 100 commits, with a Git bundle of at most 16 MiB. Draft `pr.open` requests must target the repository default branch from the assigned branch. To change one of these proposals, reject it and submit a fresh one. See [ADR 0055](decisions/0055-isolated-runs.md).
+
 Trimtab can start agents itself ([ADR 0010](decisions/0010-agent-runner-and-run-tokens.md)). `TRIMTAB_RUNNER` names the runtimes the server has: `claude-code` (Anthropic's Claude Code), `codex` (OpenAI's Codex CLI, for ChatGPT's models) and `gemini` (Google's Gemini CLI), each installed and logged in, or with its API key set, for the account that runs the server. An approver picks a role and a task on a case page under **Agent runs**. Each role is a file in [`agents/roles`](../agents/roles): a description, the tools it may use (in Claude Code's names), and its instructions. Trimtab starts the role's runtime headless with a token valid only for that run and that case, passed in the environment, never on the command line; the agent's process doesn't inherit the server's secrets. Everything the agent does outside goes through the MCP tools and the policy, as with any agent. Roles that write code (`implementer`, `reviewer`) work in a git worktree on the case's branch `agent/tt-<n>` and need GitHub configured. Runs are queued, limited in number (`TRIMTAB_RUN_CONCURRENCY`), time (`TRIMTAB_RUN_TIMEOUT_MINUTES`) and cost (`TRIMTAB_RUN_MAX_USD`), can be stopped from the case page, and are recorded with their runtime, model, result, turns, tokens and cost.
 
-**Who works on what** ([ADR 0028](decisions/0028-runtimes-and-models-per-role.md)). Each role is a task of the pipeline, and an admin decides on the **Agents** page which runtime and model take it on: say Claude for implementing, a ChatGPT model through Codex for planning, and Gemini for a second opinion in review. Models are offered from each runtime's common ones (aliases such as `opus` or `pro` follow the maker's latest model), and any other name the runtime takes can be typed. A role file may set its own `runtime` and `model`; the page overrides it, every change is in the audit log, and runs already waiting keep what they were started with. Each runtime authenticates with its API key, entered on the **Setup** page, or with the server account's login where the program has one (Claude Code, `codex login`), or a cloud; only runtimes that can authenticate are offered ([ADR 0032](decisions/0032-one-way-to-give-runtimes-their-keys.md)). Each runtime is held to what it can enforce: Claude Code to the role's tool list, Codex to its sandbox (the worktree writable for roles that write code, read-only otherwise, no network), Gemini CLI to the role's tools mapped to its own. Codex and Gemini report tokens but no cost, so the assignment takes the model's prices per million tokens; under cost budgets, a role on them runs only with prices set.
+**Who works on what** ([ADR 0028](decisions/0028-runtimes-and-models-per-role.md)). Each role is a task of the pipeline, and an admin decides on the **Agents** page which runtime and model take it on: say Claude for implementing, a ChatGPT model through Codex for planning, and Gemini for a second opinion in review. Models are offered from each runtime's common ones (aliases such as `opus` or `pro` follow the maker's latest model), and any other name the runtime takes can be typed. A role file may set its own `runtime` and `model`; the page overrides it, every change is in the audit log, and runs already waiting keep what they were started with. Each runtime authenticates with its API key, entered on the **Setup** page, or with the server account's login where the program has one (Claude Code, `codex login`), or a cloud; only runtimes that can authenticate are offered ([ADR 0032](decisions/0032-one-way-to-give-runtimes-their-keys.md)). Each runtime is held to what it can enforce: Claude Code to the role's tool list, Codex to its sandbox (the worktree writable for roles that write code, read-only otherwise, no network), Gemini CLI to the role's tools mapped to its own.
+
+**Cost estimates.** The **Agents** page shows published standard API prices for supported Codex models, including GPT-6.3 Astra. Both individual and bulk assignments use these automatically. Existing assignments with `pricing: null` and role defaults also pick them up. Select **Use custom prices** to override both rates, or clear the checkbox to return to automatic pricing. A manual input price applies equally to fresh and cached tokens. When a runtime reports only tokens and no prices are available for the selected model, a policy with cost budgets requires both rates before a managed run can start.
+
+Trimtab counts cached input once at its published rate when available. Run history and budget totals use the runtime's reported cost if present. Otherwise the `agent.run_finished` audit entry includes the prices and cached token count used for the estimate. The estimate can differ from billing, for example on a subscription, a long request or a different service tier. A Codex run can exceed the remaining allowance before the next budget check. See [ADR 0028](decisions/0028-runtimes-and-models-per-role.md).
+
+**Retrying work.** Inspect the last result and pending actions first. **Start run** creates a fresh session for the selected role on the same case. Include the unfinished task and what the role should check before repeating work. For a failed external workflow, use that workflow's retry mechanism. **Restart case** skips pending triggers and can reject queued actions.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/agent-assignments-dark.png">
@@ -307,8 +343,11 @@ A `pr.review` payload must carry `commit`. A `pr.merge` target requires `repo`, 
 
 See the [pilot runbook](pilot-runbook.md) for identity gateway sign-in, isolation and key rotation. [Release evidence](#release-evidence) covers separate deployment projects.
 
-Every proposal is first checked against the connector catalog ([`packages/connectors`](../packages/connectors/src/action-types.ts)): its type must exist and its target and payload must match that type's schema, otherwise it is refused with a `400` naming every problem. Then the policy decides. Approved actions, whether approved by the policy or by a person, are carried out by the executor in the server process: `approved → executing → executed` or `failed`, each step in the audit log. Unless held by the installation controls, each action type runs through its real connector if configured, otherwise through a simulation that records the effect in the **Outbox** page. Real so far: mail (`mail.send` over SMTP, `mail.draft` into an IMAP folder), enabled by `TRIMTAB_SMTP_*` and `TRIMTAB_MAIL_FROM`, and GitHub (`git.push`, `pr.open`, `pr.comment`, `pr.merge`), enabled by `TRIMTAB_GITHUB_TOKEN` and `TRIMTAB_GITHUB_REPOS` (see [.env.example](../.env.example)). Sent mail carries the case reference `[TT-<n>]` in its subject, answers the customer's latest mail in the case (`In-Reply-To`/`References`), and is filed into the case's conversation; a retried execution does not send it twice. Every result has a one-line `summary` and says whether it was `simulated`.
+The [connector catalog](../packages/connectors/src/action-types.ts) checks the action type, target and payload before evaluation. An invalid proposal returns 400 with the validation problems. After the policy decision and any required approval, the server records `approved → executing → executed` or `failed` in the audit log. A configured connector carries out the action. An unavailable required connector holds the proposal. Simulations record the effect in **Outbox**.
 
+Mail uses SMTP for `mail.send` and an IMAP folder for `mail.draft`. See `TRIMTAB_SMTP_*` and `TRIMTAB_MAIL_FROM` in [.env.example](../.env.example). Sent mail carries the case reference `[TT-<n>]` in its subject, follows the conversation with `In-Reply-To` and `References` and is filed in the case. Recovery looks for the filed Message-ID. Missing proof requires a [provider check](#connector-recovery). A second real write with the same case, type, target and payload fails before dispatch while the first is executing or awaiting reconciliation.
+
+Set `TRIMTAB_GITHUB_TOKEN` and `TRIMTAB_GITHUB_REPOS` to enable GitHub.
 On GitHub, agents never hold credentials ([ADR 0013](decisions/0013-github-connector-and-pull-request-tracking.md)). They commit in Trimtab's working copy of the repository (`<TRIMTAB_WORKSPACE_DIR>/<owner>/<name>`, a clone you create once) and propose `git.push` with the branch and the exact commit; Trimtab pushes that commit, never forced, with its own token. Pull requests are opened as drafts unless `draft: false`. Trimtab then watches every pull request a case opened: comments, reviews and the merge appear on the case page, and agents read them with `case_pull_requests`.
 
 ## Stopping things
@@ -348,7 +387,11 @@ Once an incident is resolved, an approver writes its **postmortem** on the incid
 
 On a fresh installation the console asks for the setup code the server wrote to `data/setup-code.txt` and creates the first admin with it ([ADR 0030](decisions/0030-first-admin-in-the-console.md)); after that, admins create accounts under **Users**. Passwords are stored as salted scrypt hashes and need at least 12 characters. A login lasts 12 hours (`TRIMTAB_SESSION_HOURS`) in an `HttpOnly`, `SameSite=Strict` cookie; ten wrong passwords in a row lock the account for 15 minutes. Disabling a user or resetting their password ends their sessions at once. The last active admin can't be demoted or disabled. Logins, failed logins and every account change are in the audit log.
 
+With the [signed MFA gateway](pilot-runbook.md#identity-and-offboarding) enabled, the server requires a mapped provider subject. Use an existing administrator to provision local roles and have the installation operator bind each new subject. The gateway replaces password login and bootstrap. Account creation through the API returns only the account. Disable departing users in Trimtab as well as at the provider. This ends their Trimtab sessions, cancels pending chat challenges and revokes [verified chat links](#chat-ownership).
+
 ### Approving by email reply
+
+These settings apply when the installation allows email decisions. Gateway and restricted project installations use console decisions.
 
 With SMTP configured, approvers who entered an email address and turned on notifications (under their name in the sidebar, or by an admin under **Users**) get a mail for every action that waits for a decision. For T2 actions its subject carries a one-time code, `[Trimtab approval XXXX-XXXX]`; replying with **APPROVE** or **REJECT** as the first word decides, and the rest of the reply becomes the comment. Quoted text is ignored. A reply only counts if it comes from the address the code was sent to, the code is unused and less than 72 hours old, and the action is still queued; otherwise nothing is decided and the attempt is audited. The approver gets a short confirmation either way. T3 actions only get a notice: they are decided in the console. The same people get a notice when an action opens a pull request, with its link and whether it is a draft. Inbound mail must be configured too, since replies arrive through the watched mailbox ([ADR 0011](decisions/0011-human-decisions-outside-the-console.md)).
 
@@ -387,11 +430,11 @@ All routes are under `/api`. Agents authenticate with `Authorization: Bearer <to
 | `GET` | `/cases/:id/delivery` | auditor | Confirmed merge, separate delivery setting and release milestones |
 | `POST` | `/cases/:id/delivery` | pinned CI agent | Record an ordered release event |
 | `GET` | `/cases/:id/verifications?summary=true` | auditor | Exclude screenshots and check output. Use `?artifact=<uuid>` to load one full record. |
-| `POST` | `/auth/login` · `/auth/logout` | anyone · logged in | Start or end a session (`userId`, `password`, optional `tenant`); browsers then name the tenant in `x-trimtab-tenant` |
+| `POST` | `/auth/login` · `/auth/logout` | anyone · logged in | Sign in with `userId` and `password` or use `gateway: true` with a fresh signed MFA assertion. Include `tenant` for a named tenant. Browsers then send `x-trimtab-tenant`. Logout ends the current session. |
 | `GET` · `POST` | `/auth/first-admin` (`setupCode`, `id`, `displayName`, `password`) | anyone | Whether the installation still needs its first admin; create it with the setup code and log in ([ADR 0030](decisions/0030-first-admin-in-the-console.md)) |
-| `GET` | `/auth/session` | logged in | The current user and tenant |
+| `GET` | `/auth/session` | logged in | The current user and tenant, plus `gateway: true` when the installation requires the identity gateway |
 | `GET` | `/auth/tenants` | anyone | The tenants this browser is logged in to |
-| `POST` | `/auth/password` | logged in | Change one's own password (`currentPassword`, `newPassword`) |
+| `POST` | `/auth/password` | logged in | Change one's own password (`currentPassword`, `newPassword`) when local sign-in is enabled |
 | `POST` | `/auth/contact` | logged in | Set one's own `email` (or `null`) and `notifyByEmail` |
 | `GET` | `/context-packs` (`?all=true` for full history) | auditor | Active shared project context packs (or full version history) |
 | `POST` · `DELETE` | `/context-packs` · `/context-packs/:name` | admin | Publish a new immutable context pack version (tenant-wide or repo-scoped) or archive an active pack, audited with SHA-256 digest |
@@ -421,12 +464,13 @@ All routes are under `/api`. Agents authenticate with `Authorization: Bearer <to
 | `GET` | `/pipeline/catalog` | auditor | Supported event names and the field types accepted in conditions |
 | `POST` | `/pipeline/preview` | auditor | Test `name`, `attributes` and an optional `repo` against the loaded pipeline. Returns ordered matches, role availability and active guideline versions without starting work |
 | `POST` | `/cases/:id/pipeline/pause` · `/resume` | approver | Stop or restart the pipeline for one case |
-| `POST` | `/cases` | agent or approver | Open a case (`title`, optional `source`, `externalRef`, `url`, `description`). If `description` is set, it is stored as the case's opening brief message. With an `externalRef` (e.g. `clickup:<task id>` or `owner/repo#42`) that a case has already, that case comes back with `200` instead: one ticket, one case ([ADR 0026](decisions/0026-cases-for-things-in-other-systems.md)) |
+| `POST` | `/cases` | agent or approver | Open a case with `title` and optional `source`, `externalRef`, `url`, `description` and [project repository](#project-access). A description becomes the opening brief. An existing reference in the same scope returns the original case with 200 ([ADR 0026](decisions/0026-cases-for-things-in-other-systems.md)). |
 | `POST` | `/actions` | agent | Propose an action as the agent of the token (`caseId`, `type`, `target`, `payload`, `reason`, optional `compensation`, and `callbackUrl` for an n8n workflow waiting for the outcome); the policy decides at once |
 | `GET` | `/actions?status=&caseId=` · `/actions/:id` · `/actions/:id/review-gate` | auditor | Actions, oldest first; `plan.review` targets require `planActionId` and `planRevision` ([ADR 0039](decisions/0039-action-revisions.md)). Automated plan-review status & findings for `plan.propose` ([ADR 0037](decisions/0037-structured-plans-and-plan-review.md)) |
 | `GET` | `/actions/:id/outcome` | original external proposer | [Recover a callback](#workflow-recovery) with the action ID, without requesting another execution |
 | `POST` | `/cases/:id/external-runs/:runId/confirm-stopped` | admin | [Confirm a stop without an effect](#workflow-recovery) using the reviewed report sequence and evidence |
 | `POST` | `/actions/:id/approve` · `/actions/:id/reject` | approver | Supply the displayed `revision` and optional `comment`. Missing or stale revisions return 409. Refresh and review before retrying. |
+| `POST` | `/actions/:id/reconcile` | admin with project access | [Record provider evidence](#connector-recovery) for the exact failed attempt |
 | `POST` | `/actions/:id/amend` | approver | Change a queued action's `target` and/or `payload` before deciding (optional `comment`); re-checked by catalog and policy, both versions audited |
 | `GET` | `/audit?afterSeq=&limit=&caseId=` · `/audit/verify` | auditor | Read the audit log page by page; verify the hash chain and its anchors |
 | `POST` | `/audit/anchor` | admin | Anchor the newest entry now |
@@ -444,9 +488,9 @@ All routes are under `/api`. Agents authenticate with `Authorization: Bearer <to
 | `POST` | `/incidents/:id/policy-changes` | admin | Propose a policy change as a follow-up of the incident (`source`, `summary`) |
 | `POST` | `/switches/halt` (`reason`) · `/switches/halt/release` | admin | Halt everything; lift the halt |
 | `POST` | `/switches/pipeline` (`reason`) · `/switches/pipeline/release` | approver | Pause and resume the pipeline |
-| `GET` · `POST` | `/users` | admin | List users; create one (`id`, `displayName`, `role`), its password returned once |
+| `GET` · `POST` | `/users` | admin | List users or create one (`id`, `displayName`, `role`). Local sign-in returns an initial password once. The MFA gateway requires a separate identity binding and returns no password. |
 | `PATCH` | `/users/:id` | admin | Change `role` or `status` |
-| `POST` | `/users/:id/reset-password` | admin | New random password, returned once |
+| `POST` | `/users/:id/reset-password` | admin | New random password, returned once. The gateway disables local resets and changes. |
 | `POST` | `/users/:id/contact` | admin | Set a user's `email` and `notifyByEmail` |
 | `GET` | `/catalog` | auditor | The action types that can be executed, with their target and payload schemas |
 | `GET` | `/outbox` | auditor | What the simulated connector has done, newest first |
@@ -459,15 +503,46 @@ All routes are under `/api`. Agents authenticate with `Authorization: Bearer <to
 
 Agents also have the MCP endpoint `POST /mcp` (outside `/api`), authenticated with their token; see [Agents](#agents).
 
+In project-restricted tenants, tenant-wide reports and postmortem exports require a named tenant administrator. Report JSON, HTML, PDF and postmortem Markdown responses set `Cache-Control: no-store`. The `X-Report-SHA256` header covers the filtered report object across formats.
+
 ## Audit log
+
+New entries use the following payload fields. Consumers should still accept historical events with embedded content. Retrieve current details from the authorized action or run.
+
+| Event | Content evidence |
+| --- | --- |
+| `action.proposed` | `contentSha256` for `{target, payload}` and `rationaleSha256` for `{reason, compensation}` |
+| `action.amended` | `beforeSha256` and `afterSha256` for each `{target, payload}`, plus the resulting revision, tier and filtered comment |
+| `action.executed` | `resultSha256` for the result object and a separate `mode` |
+| `action.failed` | `errorSha256` for `{error}` |
+| `agent.run_requested` and `agent.run_finished` | `taskSha256` at request time, then nullable `resultSha256` and `errorSha256`. The session ID stays on the run. |
+
+Object digests use SHA-256 over canonical JSON. Run text digests use SHA-256 over UTF-8. Both cover the stored, filtered representation. See [ADR 0053](decisions/0053-data-boundary.md).
 
 Each entry contains the SHA-256 hash of its content and the hash of the previous entry. The content is serialized as canonical JSON before hashing. An entry is always written in the same transaction as the change it records. An advisory lock makes concurrent writers form one gapless chain. A database trigger blocks `UPDATE`, `DELETE` and `TRUNCATE`.
 
 The chain detects changed, removed and reordered entries. On its own it can't detect cut-off newest entries or a log that was edited and completely re-hashed. For that the server **anchors** the newest entry's number and hash outside the database: at startup, every 15 minutes and on shutdown, into `data/audit-anchors.jsonl` by default ([ADR 0008](decisions/0008-audit-anchoring.md)). Verification checks the chain and every anchor. Point `TRIMTAB_ANCHOR_FILE` at a different disk or share than the database; the anchors are only as trustworthy as their separation from it.
 
+## Chat ownership
+
+1. Sign in, open **Account → Chat approvals** and choose the provider. Send the one-time command privately to the configured app. The code expires after five minutes. Replacing it, signing out or disabling the account invalidates it. Never paste the command into tickets or public channels.
+2. Select **Check for reply**. Check the displayed account ID against your own provider profile before confirming in the session that issued the command. An unexpected reply is a reason to cancel. A signed reply alone grants no authority.
+3. Use **Remove link** to stop decisions from that account. An administrator can remove a link under **Users → Contact**. Approvers must repeat verification after migration 047, after offboarding or when changing accounts. A chat ID in a contact update is refused.
+
+The authenticated console uses `GET /api/auth/chat-links` to read availability, verified IDs and its own pending challenges. `POST /api/auth/chat-links/:channel/start` returns `id`, `expiresAt` and the code once. `POST /api/auth/chat-links/:channel/confirm` accepts only the challenge `id`. `DELETE /api/auth/chat-links/:channel` cancels or revokes. Administrators may call `DELETE /api/users/:id/chat-links/:channel`. Channels are `slack` and `teams`.
+
+Set the callback base to `/api/integrations` for the default tenant or `/api/integrations/<tenant>` for a named tenant. Keep bodies and credentials out of request logs. Use the same timestamp and signature scheme as the corresponding decision callback. Both reject timestamps more than five minutes away.
+
+| Provider | Private command and callback |
+| --- | --- |
+| Slack | Configure `/trimtab-link` to POST to `<base>/slack/link`. The signed form supplies `command`, `user_id` and the code in `text`. Verify the untouched form body with `X-Slack-Request-Timestamp` and `X-Slack-Signature`. |
+| Teams relay | Accept `trimtab-link <code>` in a private message. Derive `userId` from the authenticated provider sender. POST `{"command":"trimtab-link","code":"<code>","userId":"<sender>"}` to `<base>/teams/link`. Set `X-Trimtab-Teams-Timestamp` to epoch seconds and `X-Trimtab-Teams-Signature` to `sha256=` plus the hex HMAC-SHA256 of `<timestamp>:<raw-body>`. Use the same authenticated ID for decisions. |
+
+Use one trusted workspace and signing authority per integration. Revoke existing mappings and cancel pending challenges before changing workspaces. [ADR 0056](decisions/0056-chat-ownership.md) explains the trust boundary.
+
 ## Release evidence
 
-After a reported failure, **Open recovery incident** lets an approver review and submit an incident linked to the case. Its initial summary identifies the repository, PR, environment and artifact. Check existing incidents first. A rollback still needs a separate governed proposal, a human decision and a CI report.
+After a reported failure, **Open recovery incident** lets an approver review and submit an incident linked to the case. Its initial summary identifies the repository, PR, environment and artifact. Check existing incidents first. A rollback needs a separate governed proposal, a human decision and confirmation from the configured deployment path. To change a staging target, reject the action and request a new proposal.
 
 Default tenants retain the merge-only workflow. To separate delivery from merge, pin one CI credential per tenant in the installation environment. `TRIMTAB_RELEASE_FEEDS` maps each tenant ID to `repo`, `environment` and `tokenHash` (hex SHA-256 of a dedicated agent token). The CI reporter must authenticate as that agent. Grant it no proposal rights. Pinning prevents another registered agent, a run or a rotated token from attesting the release. Rotate the hash together with the credential.
 
@@ -476,3 +551,14 @@ In a configured tenant, replace the reporting rule's `on: pr.merged` with `on: d
 POST one JSON object per event to `/api/cases/:id/delivery`. Include `repo`, `pr`, `commit` (merged PR source head), `artifact` (`sha256:` and 64 lowercase hex characters), `environment` and `stage`. Send `tested`, `deployed`, `verified` then `delivered` in order. Exact retries return `recorded: false`. Out-of-order or conflicting evidence returns 409. A failure after deployment or verification takes `failed` then `rolled_back`, with a linked `incidentId` and distinct `restoredArtifact` on the latter. One artifact and PR per case are supported. The CI system attests the build provenance, health and recovery. No provider is configured by default.
 
 For an isolated staging rehearsal, register signed n8n actions `deployment.promote` and `deployment.rollback`. Both accept an empty payload and an exact target containing `environment` set to `staging`, `repo`, `artifact` and `commit`. Grant only the designated agent those types. Queue both for human review and use workflows with only staging credentials. The receiving workflow must deduplicate the action UUID, check the digest and emit health evidence through the independent CI reporter. Rollback restores the prior deployment and leaves Git history unchanged. See [the fixture](../apps/server/test/delivery.test.ts).
+
+### Docker Engine
+
+The optional [Docker staging configuration](pilot-runbook.md#docker-staging) reserves those two action types. Omit their n8n definitions. Submit `tested` for the candidate container's exact `.Image` digest. Trimtab checks the enrolled pair and adds `provider`, `deploymentId` and `previousArtifact` to case evidence. Retrieve it through `GET /api/cases/:id/delivery`. CI retains responsibility for testing the image and tying it to the merged commit.
+
+| Action | Exact target with an empty payload | What advances the case |
+| --- | --- | --- |
+| `deployment.promote` | `repo`, `environment: "staging"`, `commit`, `artifact` and `previousArtifact` from the tested event | Docker starts the candidate. Trimtab records `deployed` followed by `verified` or `failed`. An executed switch can still fail health. |
+| `deployment.rollback` | The same repo, environment, commit and failed artifact, plus `restoredArtifact` equal to the previous image and `incidentId` linked to the case | A healthy probe on the restored baseline records `rolled_back` and the restored image. The merged commit remains in Git. |
+
+The connector supplies `actionId`, `approvedBy` and the observed `health` on the outcome. The pinned reporter can submit `delivered` or a downstream `failed` after verification. CI cannot report a Docker switch, successful probe or rollback. The failed release stays undelivered after recovery. Prepare a new case and fresh candidate for a corrected release. See [the staging drill](../apps/server/test/staging.drill.ts).

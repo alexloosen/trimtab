@@ -10,6 +10,7 @@ import { Disclosure, Tabs } from '../components/ui/Primitives.tsx';
 import { ActorName, Time } from '../components/values.tsx';
 import { useRefresh } from '../lib/refresh.ts';
 import { useResource, type Resource } from '../lib/resource.ts';
+import { decisionGroup, decisionGroups, useSession } from '../lib/session.ts';
 
 type TierFilter = 'all' | 'T3' | 'T2';
 
@@ -87,6 +88,7 @@ function isEditableTarget(target: EventTarget | null): boolean {
  * (j/k navigate, a approve, r reject, e edit, o open case).
  */
 export function InboxView({ queue }: { queue: Resource<Action[]> }) {
+  const { user } = useSession();
   const { version } = useRefresh();
   const cases = useResource(`cases:${version}`, api.cases);
   const titles = useMemo(() => new Map((cases.data ?? []).map((c) => [c.id, c.title])), [cases.data]);
@@ -106,7 +108,7 @@ export function InboxView({ queue }: { queue: Resource<Action[]> }) {
 
   const visible = useMemo(() => {
     const trimmed = query.trim().toLowerCase();
-    return items.filter((action) => {
+    const matches = items.filter((action) => {
       if (tierFilter !== 'all' && action.riskTier !== tierFilter) return false;
       if (agentFilter !== 'all' && action.agentId !== agentFilter) return false;
       if (!trimmed) return true;
@@ -114,11 +116,13 @@ export function InboxView({ queue }: { queue: Resource<Action[]> }) {
       return (
         action.type.toLowerCase().includes(trimmed) ||
         action.agentId.toLowerCase().includes(trimmed) ||
+        action.repository?.includes(trimmed) ||
         action.reason.toLowerCase().includes(trimmed) ||
         caseTitle.toLowerCase().includes(trimmed)
       );
-    }).sort((a, b) => Number(!!a.waitingForReview) - Number(!!b.waitingForReview));
-  }, [items, tierFilter, agentFilter, query, titles]);
+    });
+    return decisionGroups.flatMap(group => matches.filter(action => decisionGroup(user, action) === group));
+  }, [items, tierFilter, agentFilter, query, titles, user]);
 
   if (selection === undefined && visible[0]) select(visible[0]);
   const selectedIndex = visible.findIndex(item => item.id === selection?.id && item.revision === selection.revision);
@@ -167,7 +171,7 @@ export function InboxView({ queue }: { queue: Resource<Action[]> }) {
               className="search-input"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Filter by action, case, agent, reason…"
+              placeholder={user.projects ? 'Filter by repository, action, case, agent…' : 'Filter by action, case, agent, reason…'}
               aria-label="Filter queued actions"
             />
           </div>
@@ -214,11 +218,13 @@ export function InboxView({ queue }: { queue: Resource<Action[]> }) {
             <nav className="inbox-list" aria-label="Queued actions">
               {visible.map((action, index) => {
                 const isSelected = selectedIndex === index;
-                const startGroup = index === 0 || !!visible[index - 1]?.waitingForReview !== !!action.waitingForReview;
+                const group = decisionGroup(user, action);
+                const previous = visible[index - 1];
+                const startGroup = !previous || decisionGroup(user, previous) !== group;
                 const caseTitle = titles.get(action.caseId) ?? 'Unknown case';
                 return (
                   <div key={action.id}>
-                    {startGroup && <h2 className="inbox-group">{action.waitingForReview ? 'Waiting for review' : 'Ready for decision'}</h2>}
+                    {startGroup && <h2 className="inbox-group">{group}</h2>}
                     <button
                       id={'queue-' + action.id}
                       type="button"
@@ -238,6 +244,7 @@ export function InboxView({ queue }: { queue: Resource<Action[]> }) {
                         </span>
                       </div>
                       <div className="inbox-row-title">{caseTitle}</div>
+                      {action.repository && <div className="small">{action.repository}{action.firstApprovalBy && ' · 1 of 2 approvals'}</div>}
                       <div className="inbox-row-meta muted small">
                         <span>by {action.agentId}</span>
                         <span>·</span>

@@ -21,6 +21,12 @@ export class PolicyConnector implements Connector {
     return { name: 'Trimtab policy', real: true, details: [{ label: 'Effect', value: 'Activates a new policy version once it is approved' }] };
   }
 
+  async reconcile(action: Action): Promise<ConnectorResult | null> {
+    const version = (await this.#versions.history()).find(item => item.change?.actionId === action.id);
+    if (!version) return null;
+    return { summary: `Activated ${version.version} as policy version ${version.seq}`, seq: version.seq, version: version.version };
+  }
+
   async execute(action: Action): Promise<ConnectorResult> {
     const { source, replaces, summary } = action.payload;
     if (typeof source !== 'string' || typeof replaces !== 'number' || typeof summary !== 'string') {

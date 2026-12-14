@@ -1,5 +1,5 @@
-import type { AgentRun, RunOutputChunk, RunStatus } from '@trimtab/core';
-import { githubBranchUrl, githubRepoUrl, isRunActive } from '@trimtab/core/domain';
+import type { AgentRun, PullRequest, RunOutputChunk, RunStatus } from '@trimtab/core';
+import { githubBranchUrl, githubCommitUrl, githubRepoUrl, isRunActive } from '@trimtab/core/domain';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { api, type RunnerInfo } from '../api.ts';
 import { useRefresh } from '../lib/refresh.ts';
@@ -167,7 +167,11 @@ function RunCard({ run, mayDecide, defaultCollapsed = false }: { run: AgentRun; 
             rule <code>{run.trigger.rule}</code>
           </span>
         )}
-        {run.workspace && (
+        {run.workspace?.pull ? (
+          <a className="small" href={githubCommitUrl(run.workspace.repo, run.workspace.pull.headSha)} target="_blank" rel="noreferrer">
+            {run.workspace.repo} #{run.workspace.pull.pr} · <code>{run.workspace.pull.headSha.slice(0, 8)}</code>
+          </a>
+        ) : run.workspace && (
           <span className="muted small">
             <a href={githubBranchUrl(run.workspace.repo, run.workspace.branch)} target="_blank" rel="noreferrer">
               <code>{run.workspace.branch}</code>
@@ -238,9 +242,12 @@ function RunCard({ run, mayDecide, defaultCollapsed = false }: { run: AgentRun; 
   );
 }
 
-function StartRunForm({ caseId, runner, onStarted }: { caseId: string; runner: RunnerInfo; onStarted: () => void }) {
+function StartRunForm({ caseId, runner, pulls, onStarted }: {
+  caseId: string; runner: RunnerInfo; pulls?: PullRequest[]; onStarted: () => void;
+}) {
   const [agentId, setAgentId] = useState(runner.roles[0]?.id ?? '');
   const [repo, setRepo] = useState(runner.repos[0] ?? '');
+  const [selection, setSelection] = useState('');
   const [task, setTask] = useState('');
   const [state, setState] = useState<{ busy: boolean; error: string | null }>({ busy: false, error: null });
   const role = runner.roles.find((r) => r.id === agentId);
@@ -249,16 +256,26 @@ function StartRunForm({ caseId, runner, onStarted }: { caseId: string; runner: R
   const paused = agents.data?.some(agent => agent.id === agentId && agent.status !== 'active');
   const grants = policy.data?.agents;
   const runtimeReady = runner.runtimes.some(runtime => runtime.id === role?.assignment.runtime && runtime.available);
+  const isolatedWorkspace = runner.isolated && role?.workspace;
+  const open = isolatedWorkspace ? pulls?.filter(p => p.repo === repo && p.state === 'open') ?? [] : [];
+  const revision = (p: PullRequest) => p.id + '/' + p.headSha;
+  const selected = selection ? open.find(p => revision(p) === selection) : open.length === 1 ? open[0] : undefined;
+  const missingRevision = isolatedWorkspace && (!pulls || ((selection || open.length > 0) && !selected?.headSha));
   const blocker = paused ? 'This agent is paused.' : !runtimeReady ? 'The assigned runtime is unavailable.'
     : role?.workspace && !repo ? 'This role needs a configured repository.' : null;
   const needsRepoPicker = Boolean(role?.workspace && runner.repos.length > 1);
 
   async function submit(event: FormEvent) {
     event.preventDefault();
+    if (missingRevision) return;
     setState({ busy: true, error: null });
     try {
-      await api.startRun(caseId, { agentId, task: task.trim(), ...(needsRepoPicker && repo ? { repo } : {}) });
+      await api.startRun(caseId, {
+        agentId, task: task.trim(), ...((needsRepoPicker || isolatedWorkspace) && repo ? { repo } : {}),
+        ...(selected?.headSha ? { pr: selected.number, headSha: selected.headSha } : {}),
+      });
       setTask('');
+      setSelection('');
       setState({ busy: false, error: null });
       onStarted();
     } catch (e) {
@@ -282,7 +299,7 @@ function StartRunForm({ caseId, runner, onStarted }: { caseId: string; runner: R
         {needsRepoPicker && (
           <label className="field">
             <span>Repository</span>
-            <select value={repo} onChange={(e) => setRepo(e.target.value)} disabled={state.busy}>
+            <select value={repo} onChange={(e) => { setRepo(e.target.value); setSelection(''); }} disabled={state.busy}>
               {runner.repos.map((candidate) => (
                 <option key={candidate} value={candidate}>
                   {candidate}
@@ -297,7 +314,25 @@ function StartRunForm({ caseId, runner, onStarted }: { caseId: string; runner: R
           Works with <WorksWith runtime={role.assignment.runtime} model={role.assignment.model} />
         </p>
       )}
-      {role?.workspace && repo && <p className="hint">Workspace · {repo} on the case branch</p>}
+      {isolatedWorkspace && open.length > 0 && (
+        <label className="field">
+          <span>Pull request revision</span>
+          <select aria-label="Pull request revision" value={selected ? revision(selected) : ''} disabled={state.busy}
+            onChange={event => setSelection(event.target.value)} required>
+            <option value="" disabled>Choose an open PR</option>
+            {open.map(p => <option key={p.id} value={revision(p)} disabled={!p.headSha}>
+              #{p.number} · {p.headSha?.slice(0, 8) ?? 'Revision unknown'}
+            </option>)}
+          </select>
+        </label>
+      )}
+      {isolatedWorkspace && !pulls && <p role="status">Waiting for the current PR list.</p>}
+      {isolatedWorkspace && selection && !selected && (
+        <p role="alert">The selected revision changed or closed. <button className="button small" type="button"
+          onClick={() => setSelection('')}>Reset selection</button></p>
+      )}
+      {role?.workspace && repo && <p className="hint">Workspace · {repo}
+        {isolatedWorkspace ? (open.length ? ' · Isolated PR checkout' : ' · Isolated default branch checkout') : ' on the case branch'}</p>}
       {blocker && <p role="status">{blocker} <a href={`#/agents/${encodeURIComponent(agentId)}`}>Review agent setup</a></p>}
       {policy.error || agents.error ? <p role="alert">Could not verify the current agent or policy. Refresh before starting work.</p>
         : grants && !grants[agentId]?.may?.length
@@ -320,7 +355,7 @@ function StartRunForm({ caseId, runner, onStarted }: { caseId: string; runner: R
         </p>
       )}
       <div className="row">
-        <button type="submit" className="button primary" disabled={state.busy || !agentId || !!blocker || !policy.data || !agents.data || !!agents.error || !!policy.error}>
+        <button type="submit" className="button primary" disabled={state.busy || !agentId || !!blocker || !!missingRevision || !policy.data || !agents.data || !!agents.error || !!policy.error}>
           {state.busy ? 'Starting…' : 'Start run'}
         </button>
         <span className="muted small">Every external effect goes through the active policy.</span>
@@ -332,6 +367,7 @@ function StartRunForm({ caseId, runner, onStarted }: { caseId: string; runner: R
 /** The agents Trimtab started on a case (ADR 0010), newest first, and, for approvers, a form to start one. */
 export function AgentRuns({
   caseId,
+  pulls,
   runs,
   runner,
   mayDecide,
@@ -339,6 +375,7 @@ export function AgentRuns({
   historical,
 }: {
   caseId: string;
+  pulls?: PullRequest[];
   runs: AgentRun[];
   runner: RunnerInfo | undefined;
   mayDecide: boolean;
@@ -362,7 +399,7 @@ export function AgentRuns({
       )}
       {mayDecide && runner?.enabled && !busy && <>
         {warning && <p className="callout warn">{warning}</p>}
-        <StartRunForm caseId={caseId} runner={runner} onStarted={bump} />
+        <StartRunForm caseId={caseId} runner={runner} pulls={pulls} onStarted={bump} />
       </>}
       {mayDecide && runner && !runner.enabled && runs.length === 0 && (
         <p className="muted small">

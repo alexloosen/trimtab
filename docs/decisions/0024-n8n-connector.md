@@ -3,6 +3,8 @@
 Status: Accepted
 Date: 2026-11-25
 
+[ADR 0054](0054-effect-recovery.md) supersedes the original retry and callback assumptions. A real request can finish without a local receipt. A resume is attempted at most once and the workflow can recover its outcome by polling.
+
 ## Context
 
 Many teams already run agent pipelines on n8n: workflows that call a model, then write to a ticket system, a chat or GitHub with credentials stored in n8n. Phase 5 puts such a pipeline under Trimtab's governance without rebuilding it. Its external effects have to become actions, rated by the tenant's policy and approved where it says so. The workflows have to wait for the outcome without polling. And Trimtab must not get the pipeline's credentials, nor be made to call arbitrary addresses.

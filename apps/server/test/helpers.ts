@@ -2,7 +2,7 @@
 import { after, before, beforeEach } from 'node:test';
 import type { Action, Actor, AuditEntry, Case, JsonObject, Role } from '@trimtab/core';
 import { createPool, createUser, migrate, recordLoginSuccess, type Pool } from '@trimtab/db';
-import { resetDatabase, testDatabaseUrl } from '@trimtab/db/testing';
+import { ageExecution, resetDatabase, simulateCompletionOutage, testDatabaseUrl } from '@trimtab/db/testing';
 import type { Policy } from '@trimtab/policy';
 import type { FastifyInstance, InjectOptions } from 'fastify';
 import { buildApp, type AppOptions } from '../src/app.ts';
@@ -17,6 +17,17 @@ process.env.TRIMTAB_PASSWORD_HASH_COST = '14';
 export const TEST_SETUP: Actor = { type: 'system', id: 'test-setup' };
 /** The password of every user the helpers create. */
 export const TEST_PASSWORD = 'correct horse battery staple';
+
+export async function interruptCompletion(pool: Pool, services: Services, actionId: string): Promise<void> {
+  await simulateCompletionOutage(pool, true);
+  try {
+    await assert.rejects(services.execution.runOnce(), /simulate_storage_outage/);
+    assert.equal((await services.actions.get(actionId)).status, 'executing');
+  } finally {
+    await simulateCompletionOutage(pool, false);
+  }
+  await ageExecution(pool, actionId);
+}
 
 /** Target and payload that the default catalog accepts, per action type used in the tests. */
 export const SAMPLES: Record<string, { target: JsonObject; payload: JsonObject }> = {

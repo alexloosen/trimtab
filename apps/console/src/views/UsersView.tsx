@@ -2,6 +2,7 @@ import type { Role, User } from '@trimtab/core';
 import { useState, type FormEvent } from 'react';
 import { api } from '../api.ts';
 import { ContactForm } from '../components/ContactForm.tsx';
+import { AdminChatLinks } from '../components/ChatLinks.tsx';
 import { Empty, ErrorNote, PageHeader } from '../components/page.tsx';
 import { SecretNotice } from '../components/SecretNotice.tsx';
 import { Drawer } from '../components/ui/Drawer.tsx';
@@ -24,7 +25,8 @@ interface Secret {
   value: string;
 }
 
-function AddUserModal({ open, onClose, onCreated }: { open: boolean; onClose: () => void; onCreated: (secret: Secret) => void }) {
+function AddUserModal({ open, onClose, onCreated }: { open: boolean; onClose: () => void; onCreated: (secret: Secret | null) => void }) {
+  const { gateway } = useSession();
   const [id, setId] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [role, setRole] = useState<Role>('approver');
@@ -40,7 +42,7 @@ function AddUserModal({ open, onClose, onCreated }: { open: boolean; onClose: ()
       setId('');
       setDisplayName('');
       setRole('approver');
-      onCreated({ title: `Initial password for ${user.id}`, value: password });
+      onCreated(password && !gateway ? { title: `Initial password for ${user.id}`, value: password } : null);
       onClose();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -50,7 +52,8 @@ function AddUserModal({ open, onClose, onCreated }: { open: boolean; onClose: ()
   }
 
   return (
-    <Modal open={open} title="Add user" subtitle="A random password is generated and shown once." onClose={busy ? () => undefined : onClose}>
+    <Modal open={open} title="Add user" onClose={busy ? () => undefined : onClose}
+      subtitle={gateway ? 'The installation operator must map this user to a verified identity before sign-in.' : 'A random password is generated and shown once.'}>
       <form className="stack" onSubmit={submit}>
         <label className="field">
           <span>User id</span>
@@ -99,7 +102,7 @@ interface UserRowProps {
 function UserRow({ user, isSelf, onEditContact, onAskReset, onError }: UserRowProps) {
   const { bump } = useRefresh();
   const toast = useToast();
-  const { tenant } = useSession();
+  const { tenant, gateway, user: me } = useSession();
   const [confirmDisable, setConfirmDisable] = useState(false);
   const [busy, setBusy] = useState(false);
 
@@ -145,7 +148,9 @@ function UserRow({ user, isSelf, onEditContact, onAskReset, onError }: UserRowPr
       </td>
       <td className="nowrap">
         {user.email ?? <span className="muted">none</span>}
-        {user.notifyByEmail && <span className="muted small"> · notified</span>}
+        {user.notifyByEmail && !gateway && !me.projects && <span className="muted small"> · notified</span>}
+        {user.slackUserId && <div className="small">Slack linked</div>}
+        {user.teamsUserId && <div className="small">Teams linked</div>}
       </td>
       <td className="muted nowrap">{user.lastLoginAt ? <Time iso={user.lastLoginAt} /> : 'never'}</td>
       <td className="nowrap">
@@ -163,7 +168,7 @@ function UserRow({ user, isSelf, onEditContact, onAskReset, onError }: UserRowPr
           <ConfirmDialog
             open={confirmDisable}
             title={`Disable ${user.displayName}?`}
-            message={`This ends all sessions for ${user.id} in ${tenant.name} and prevents new sign-ins here. Other tenants keep their own accounts.`}
+            message={`This ends all sessions for ${user.id} in ${tenant.name}, revokes chat links and prevents new sign-ins here. Other tenants keep their own accounts.`}
             confirmLabel="Disable account"
             danger
             busy={busy}
@@ -172,11 +177,11 @@ function UserRow({ user, isSelf, onEditContact, onAskReset, onError }: UserRowPr
               .finally(() => setConfirmDisable(false))}
           />
           <button type="button" className="button small" disabled={busy} onClick={onEditContact}>
-            Email
+            Contact
           </button>
-          <button type="button" className="button small" disabled={busy} onClick={onAskReset}>
+          {!gateway && <button type="button" className="button small" disabled={busy} onClick={onAskReset}>
             Reset password
-          </button>
+          </button>}
         </div>
       </td>
     </tr>
@@ -243,7 +248,7 @@ export function UsersView() {
                 <th>Name</th>
                 <th>Role</th>
                 <th>Status</th>
-                <th>Email</th>
+                <th>Contact</th>
                 <th>Last login</th>
                 <th />
               </tr>
@@ -276,11 +281,16 @@ export function UsersView() {
 
       <Drawer
         open={editingContact !== null}
-        title={editingContact ? `Email settings for ${editingContact.displayName}` : 'Email settings'}
+        title={editingContact ? `Contact settings for ${editingContact.displayName}` : 'Contact settings'}
         subtitle={editingContact ? `Account: ${editingContact.id}` : undefined}
         narrow
         onClose={() => setEditingContact(null)}
       >
+        {editingContact && <AdminChatLinks user={editingContact} onChanged={() => {
+          setEditingContact(null);
+          bump();
+          toast.success('Chat link removed.');
+        }} />}
         {editingContact && (
           <ContactForm
             key={editingContact.id}

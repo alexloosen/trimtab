@@ -180,6 +180,18 @@ test('a run past its time limit is stopped and recorded as timed out', async () 
   assert.deepEqual([ended.status, ended.error], ['timed_out', 'No result after 0.002 minutes']);
 });
 
+test('a queued isolated job fails before launching if a restart removed mandatory isolation', async () => {
+  const job = await createRun(context.pool, { caseId, agentId: 'clarifier', task: 'Stay isolated', workspace: null,
+    startedBy: TEST_SETUP, runtime: 'claude-code', model: null, isolated: true, sandboxMode: 'container' });
+  const services = createServices(context.pool, fixedPolicy(context.policy), { runner: RUNNER });
+  await services.runs.resume();
+  await services.runs.settled();
+  const stopped = await services.runs.get(job.id);
+  assert.equal(stopped.status, 'failed');
+  assert.match(stopped.error ?? '', /mandatory isolation/);
+  assert.equal(launcher.launches.length, 0);
+});
+
 test('runs left running by a stopped server are interrupted when it starts again', async () => {
   const run = await createRun(context.pool, { caseId, agentId: 'clarifier', task: 'Orphan.', workspace: null, startedBy: TEST_SETUP, runtime: 'claude-code', model: null });
   await claimNextQueuedRun(context.pool, { hash: 'x'.repeat(64), expiresAt: new Date(Date.now() + 60_000) });

@@ -18,7 +18,7 @@ import {
 } from '@trimtab/core';
 import type { FastifyPluginAsync } from 'fastify';
 import { assertMayOpenCase, assertRunScope } from '../services/index.ts';
-import { actorOfCaller, callerOf, humanOf, agentCallerOf, requireAgent, requireAgentOrRole, requireRole, servicesOf } from './auth.ts';
+import { actorOfCaller, callerOf, humanOf, agentCallerOf, requireAgent, requireAgentOrRole, requireRole, servicesOf, visibleRepositories } from './auth.ts';
 import { ID_PARAMS, UUID, type IdParams } from './schemas.ts';
 
 interface AddNoteBody {
@@ -160,6 +160,7 @@ const UPDATE_CASE_LINK_BODY = {
 } as const;
 
 interface OpenCaseBody {
+  repository?: string;
   title: string;
   source?: string;
   externalRef?: string;
@@ -173,6 +174,7 @@ const OPEN_CASE_BODY = {
   additionalProperties: false,
   properties: {
     title: { type: 'string', minLength: 1, maxLength: 500 },
+    repository: { type: 'string', minLength: 1, maxLength: 200 },
     source: { type: 'string', minLength: 1, maxLength: 200 },
     externalRef: { type: 'string', minLength: 1, maxLength: 300 },
     // Shown as a link in the console, so only web addresses.
@@ -186,7 +188,7 @@ const OPEN_CASE_BODY = {
  * them. With an external reference, opening is idempotent: the case that has it comes back with 200.
  */
 export const caseRoutes: FastifyPluginAsync = async (api) => {
-  const read = { onRequest: requireRole('auditor') };
+  const read = { onRequest: requireRole('auditor', 'case') };
 
   api.get<{ Params: IdParams }>('/cases/:id/external-runs', { ...read, schema: { params: ID_PARAMS } },
     request => servicesOf(request).cases.externalRuns(request.params.id));
@@ -194,7 +196,7 @@ export const caseRoutes: FastifyPluginAsync = async (api) => {
   const counter = { type: 'integer', minimum: 1, maximum: 2147483647 };
   api.post<{ Params: { id: string; runId: string }; Body: { sequence: number; evidence: string } }>(
     '/cases/:id/external-runs/:runId/confirm-stopped', {
-      onRequest: requireRole('admin'),
+      onRequest: requireRole('admin', 'case'),
       schema: {
         params: { type: 'object', required: ['id', 'runId'], properties: { id: UUID, runId: UUID } },
         body: { type: 'object', additionalProperties: false, required: ['sequence', 'evidence'],
@@ -205,13 +207,13 @@ export const caseRoutes: FastifyPluginAsync = async (api) => {
   );
   const executionId = { type: 'string', pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$' };
   const workflowId = { type: 'string', pattern: '^[A-Za-z0-9_-]{1,128}$' };
-  api.get('/external-runs/capabilities', { onRequest: requireAgent() }, request => {
+  api.get('/external-runs/capabilities', { onRequest: requireAgent('work') }, request => {
     const caller = agentCallerOf(request);
     return caller.services.cases.externalCapabilities(caller);
   });
 
   api.post<{ Params: IdParams; Body: StepClaimRequest }>('/cases/:id/external-claims', {
-    onRequest: requireAgent(),
+    onRequest: requireAgent('case'),
     schema: { params: ID_PARAMS, body: {
       type: 'object', additionalProperties: false, required: ['executionId', 'attempt', 'step', 'requestRevision'],
       properties: {
@@ -225,7 +227,7 @@ export const caseRoutes: FastifyPluginAsync = async (api) => {
   });
 
   api.post<{ Params: IdParams; Body: ExternalRunReport }>('/cases/:id/external-runs', {
-    onRequest: requireAgent(),
+    onRequest: requireAgent('case'),
     schema: { params: ID_PARAMS, body: {
       type: 'object', additionalProperties: false, required: ['executionId', 'attempt', 'sequence', 'status'],
       properties: {
@@ -259,7 +261,7 @@ export const caseRoutes: FastifyPluginAsync = async (api) => {
 
   const digest = { type: 'string', pattern: '^sha256:[a-f0-9]{64}$' };
   api.post<{ Params: IdParams; Body: DeliveryEvent }>('/cases/:id/delivery', {
-    onRequest: requireAgent(),
+    onRequest: requireAgent('case'),
     schema: { params: ID_PARAMS, body: {
       type: 'object', additionalProperties: false, required: ['stage', 'repo', 'pr', 'commit', 'artifact', 'environment'],
       properties: {
@@ -275,11 +277,11 @@ export const caseRoutes: FastifyPluginAsync = async (api) => {
     return services.delivery.record(request.params.id, request.body, agent.id, token);
   });
 
-  api.get('/cases', read, async (request) => servicesOf(request).cases.list());
+  api.get('/cases', { onRequest: requireRole('auditor', 'work') }, async (request) => servicesOf(request).cases.list(visibleRepositories(request)));
 
   api.post<{ Body: OpenCaseBody; Querystring: { includeAssignment?: boolean } }>(
     '/cases',
-    { onRequest: requireAgentOrRole('approver'), schema: { body: OPEN_CASE_BODY, querystring: { type: 'object', properties: { includeAssignment: { type: 'boolean' } } } } },
+    { onRequest: requireAgentOrRole('approver', 'work'), schema: { body: OPEN_CASE_BODY, querystring: { type: 'object', properties: { includeAssignment: { type: 'boolean' } } } } },
     async (request, reply) => {
       const caller = callerOf(request);
       if (caller.kind === 'agent') assertMayOpenCase(caller.run);
@@ -298,7 +300,7 @@ export const caseRoutes: FastifyPluginAsync = async (api) => {
 
   api.patch<{ Params: IdParams; Body: UpdateCaseLinkBody }>(
     '/cases/:id',
-    { onRequest: requireRole('approver'), schema: { params: ID_PARAMS, body: UPDATE_CASE_LINK_BODY } },
+    { onRequest: requireRole('approver', 'case'), schema: { params: ID_PARAMS, body: UPDATE_CASE_LINK_BODY } },
     async (request) => servicesOf(request).cases.updateLink(request.params.id, request.body, actorOf(humanOf(request).user)),
   );
 
@@ -316,7 +318,7 @@ export const caseRoutes: FastifyPluginAsync = async (api) => {
 
   api.post<{ Params: IdParams; Body: RecordVerificationBody }>(
     '/cases/:id/verifications',
-    { onRequest: requireAgentOrRole('approver'), schema: { params: ID_PARAMS, body: RECORD_VERIFICATION_BODY } },
+    { onRequest: requireAgentOrRole('approver', 'case'), schema: { params: ID_PARAMS, body: RECORD_VERIFICATION_BODY } },
     async (request, reply) => {
       const caller = callerOf(request);
       if (caller.kind === 'agent') assertRunScope(caller.run, request.params.id);
@@ -332,12 +334,13 @@ export const caseRoutes: FastifyPluginAsync = async (api) => {
 
   api.post<{ Params: IdParams; Body: RestartCaseBody }>(
     '/cases/:id/restart',
-    { onRequest: requireRole('admin'), schema: { params: ID_PARAMS, body: RESTART_CASE_BODY } },
+    { onRequest: requireRole('admin', 'case'), schema: { params: ID_PARAMS, body: RESTART_CASE_BODY } },
     async (request) => {
       const services = servicesOf(request);
       const actor = actorOf(humanOf(request).user);
       const caseId = request.params.id;
       const body = request.body ?? {};
+      if (body.agentId) await services.projects.checkRun(caseId, body.agentId, body.repo);
       const existingRuns = await services.runs.ofCase(caseId);
       for (const run of existingRuns) {
         if (isRunActive(run.status)) await services.runs.cancel(run.id, actor);
@@ -362,7 +365,7 @@ export const caseRoutes: FastifyPluginAsync = async (api) => {
 
   api.delete<{ Params: IdParams }>(
     '/cases/:id',
-    { onRequest: requireRole('admin'), schema: { params: ID_PARAMS } },
+    { onRequest: requireRole('admin', 'case'), schema: { params: ID_PARAMS } },
     async (request) => {
       const services = servicesOf(request);
       const actor = actorOf(humanOf(request).user);
@@ -386,12 +389,13 @@ export const caseRoutes: FastifyPluginAsync = async (api) => {
 
   api.post<{ Params: IdParams; Body: AddNoteBody }>(
     '/cases/:id/notes',
-    { onRequest: requireRole('approver'), schema: { params: ID_PARAMS, body: ADD_NOTE_BODY } },
+    { onRequest: requireRole('approver', 'case'), schema: { params: ID_PARAMS, body: ADD_NOTE_BODY } },
     async (request, reply) => {
       const { user } = humanOf(request);
       const services = servicesOf(request);
       const actor = actorOf(user);
       const text = request.body.text.trim();
+      if (request.body.startRole) await services.projects.checkRun(request.params.id, request.body.startRole, request.body.repo);
       const message = await services.messages.addSteeringNote(request.params.id, text, user.displayName, actor);
       let run = null;
       if (request.body.startRole) {
@@ -412,14 +416,14 @@ export const caseRoutes: FastifyPluginAsync = async (api) => {
   );
 
   api.get<{ Params: IdParams; Querystring: { patches?: boolean } }>('/pull-requests/:id/inspect', {
-    ...read, schema: { params: ID_PARAMS, querystring: { type: 'object', properties: { patches: { type: 'boolean' } } } },
+    onRequest: requireRole('auditor', 'pullRequest'), schema: { params: ID_PARAMS, querystring: { type: 'object', properties: { patches: { type: 'boolean' } } } },
   }, async (request) =>
     servicesOf(request).pullRequests.inspect(request.params.id, request.query.patches),
   );
 
   api.post<{ Params: IdParams; Body: SubmitReviewBody }>(
     '/pull-requests/:id/review',
-    { onRequest: requireRole('approver'), schema: { params: ID_PARAMS, body: SUBMIT_REVIEW_BODY } },
+    { onRequest: requireRole('approver', 'pullRequest'), schema: { params: ID_PARAMS, body: SUBMIT_REVIEW_BODY } },
     async (request, reply) => {
       const { user } = humanOf(request);
       const event = await servicesOf(request).pullRequests.submitReview(request.params.id, {

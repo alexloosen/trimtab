@@ -28,6 +28,9 @@ Target architecture. What exists today is listed in the [roadmap](roadmap.md).
 
 ## Building blocks
 
+- **[Approval identity](decisions/0056-chat-ownership.md)** ties the deployment's signed MFA subject to a local tenant account. Gateway or project restrictions keep decisions in the console. Elsewhere, the chat service verifies signed replies and the session owner confirms the returned account. Only verified mappings participate in the locked decision check.
+- **[Docker staging](decisions/0057-docker-staging.md)** is an opt-in connector for an operator-enrolled pair of containers. The delivery service checks the CI release and linked incident. The connector checks the real slots and observes health. The execution store records the resulting delivery evidence and approval references in the transaction completing the action.
+
 - **Action gateway:** the only place where anything has an external effect. Agents get their tools as an **MCP server** from Trimtab and nothing else. Every tool call becomes an action that the policy engine decides on. That makes the governance work for any agent that speaks MCP: Claude Code, Codex CLI, Gemini CLI, the Agent SDK and third-party agents.
 - **Policy engine:** checks capabilities, budgets and risk tier and returns `allow`, `queue` or `deny` with a reason. Policies are written in YAML; the active version and its history live in the database ([ADR 0018](decisions/0018-policy-versions-in-the-database.md)), seeded from the file in the repository, and services read the active version whenever they decide.
 - **Connectors:** each wraps one system, with execution and compensation, and describes what it reaches (never its secrets) for the console's settings pages, where admins configure them, run dry-run connection tests before saving, and apply changes via per-tenant live reload ([ADR 0029](decisions/0029-setup-page-and-models-to-choose-from.md), [ADR 0034](decisions/0034-structured-configuration-and-live-reload.md)). The n8n connector is the glue for everything that has no dedicated connector yet, which also lets an existing agent pipeline be put under Trimtab's governance.
@@ -87,11 +90,27 @@ Each tenant's data lives in a Postgres schema of its own; services get that tena
 ## Open design decisions
 
 1. **Policy language:** custom YAML (simple, readable for non-developers) or OPA/Rego or Cedar (powerful, standard). Proposal: custom YAML mapped onto a small evaluator; switching later remains possible.
-2. **Agent isolation:** decided in [ADR 0036](decisions/0036-containerized-agent-sandbox.md). Git worktrees remain the lightweight default on hosts without Docker; setting `TRIMTAB_SANDBOX_ENABLED=on` or `sandbox: container` on a role runs the agent inside an ephemeral, capability-dropped, read-only-root Docker container mounting only the case's worktree with CPU/memory/PID bounds and MCP-only gateway bridging.
+2. **Agent isolation.** Personal installations can use host worktrees or the optional [container sandbox](decisions/0036-containerized-agent-sandbox.md). [Mandatory isolation](decisions/0055-isolated-runs.md) overrides role settings. The runner persists the boundary and PR snapshot, prepares an independent checkout and starts a digest-pinned, non-root container on an inspected internal bridge. An isolated model proxy and the MCP gateway handle separate requests. The action service checks a run's proposal against the live checkout. Git verifies exported commits in a temporary bare repository before the connector can push the approved SHA.
 3. **Console audience:** a single operator first, or several roles right away (operator, approver, auditor). Proposal: put the role model into the data model, but build the UI for one person first.
+
+## Project access
+
+[ProjectAccess](../apps/server/src/services/project-access.ts) evaluates deployment grants alongside the authenticated principal's current role. In a restricted tenant, routes default to tenant-wide authority. Routes handling individual work declare the resource they need. The [project store](../packages/db/src/project-store.ts) resolves its repository through the stored case. REST and MCP use the same rules. List queries filter authorized repositories before applying limits. Startup checks the configured repositories against current cases and their recorded openings, including cases later deleted.
+
+The [action store](../packages/db/src/case-action-store.ts) locks the current revision for each decision. For two-person approvals it checks both voters against active accounts and project grants. Each vote and its audit event commit together. Only the final decision releases the action. See [ADR 0052](decisions/0052-project-access.md) for the trust placed in tenant administrators and the deployment owner.
+
+## Data handling
+
+[Core guardrails](../packages/core/src/guardrails.ts) scan JSON values, keys and free text. Services reject unsafe references and apply deployment restrictions. Action rating filters the rationale with the policy locked for that decision. Stores filter narrative fields before inserting them and calculate evidence hashes from the stored representation. The audit store filters the event payload before computing its hash inside the write transaction.
+
+The console reads execution details from the authorized action for new events and supports the older event format. The reporting service filters exported text before calculating the report hash. Recovery preserves stored history exactly. See [ADR 0053](decisions/0053-data-boundary.md) and the [data inventory](data-handling.md).
 
 ## Worker and evidence boundaries
 
-The server takes an installation lock before recovery. Per-tenant services share incremental chain verification and durable retry records for failed approval mail and artifact indexing. Real connectors can reconcile interrupted effects read-only. [ADR 0041](decisions/0041-operational-safety.md) explains the failure windows.
+The server takes the [installation lock](decisions/0041-operational-safety.md) before migration and startup recovery. Tenant workers check interrupted connector attempts against [specific receipts](decisions/0054-effect-recovery.md). The action UUID identifies the effect. Each dispatch adds an attempt number. Recovery retains that attempt. Unconfirmed effects stay visible in readiness and the case until an authorized administrator records evidence.
+
+The producing transaction queues approval mail, chat notices, PR notices and artifact indexing in Postgres. A [separate worker loop](../apps/server/src/services/followup-service.ts) claims due jobs by lease, rechecks eligibility and records results independently of execution. A workflow resume uses a one-shot reservation because repeating it could advance another workflow.
+
+The [offline recovery service](../apps/server/src/services/recovery-service.ts) takes the same lock without starting workers. It checks every tenant's history, independent anchors and encrypted settings. The Postgres adapter imports an exported snapshot for the dump and restores only into a new disposable database. [ADR 0051](decisions/0051-offline-recovery.md) defines the manifest and the checks before and after migration.
 
 [ADR 0042](decisions/0042-pilot-boundaries.md) covers deployment-owned identity mappings, isolation and the CI reporter. The release service validates the authenticated feed and the store locks the case and merged pull request before advancing evidence and appending the event. Delivery rules consume the resulting audit entry. Staging requests use the existing governed n8n connector.

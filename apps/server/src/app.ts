@@ -13,6 +13,7 @@ import { auditRoutes } from './routes/audit-routes.ts';
 import { identifyCaller } from './routes/auth.ts';
 import type { ReleaseFeed } from './services/delivery-service.ts';
 import type { IdentityGateway } from './services/identity-gateway.ts';
+import type { ProjectRules } from './services/project-access.ts';
 import { authRoutes } from './routes/auth-routes.ts';
 import { caseRoutes } from './routes/case-routes.ts';
 import { workflowRoutes } from './routes/workflow-routes.ts';
@@ -133,6 +134,7 @@ export interface AppOptions extends TenantOptions {
   secureCookies?: boolean;
   sessionHours?: number;
   gateway?: IdentityGateway;
+  projectAccess?: ReadonlyMap<string, ProjectRules>;
   releaseFeeds?: Map<string, ReleaseFeed>;
   /** Options of the MCP endpoint for agents at /mcp. */
   mcp?: McpOptions;
@@ -233,6 +235,7 @@ export function buildApp(options: AppOptions): FastifyInstance {
     const services = createServices(tenantPool, tenantPolicy, {
       tenantId,
       auth: { sessionHours, gateway: options.gateway },
+      projectRules: options.projectAccess?.get(tenantId),
       releaseFeed: options.releaseFeeds?.get(tenantId),
       execution: { ...DEFAULT_EXECUTION_OPTIONS, onError: logged(`Executor error${label}`) },
       anchoring: { intervalMs: anchorIntervalMs, onError: logged(`Anchoring error${label}`) },
@@ -260,7 +263,7 @@ export function buildApp(options: AppOptions): FastifyInstance {
       ...(tenant.chat ? { chat: tenant.chat } : {}),
       ...(tenant.shadowMode ? { shadowMode: tenant.shadowMode } : {}),
     } satisfies Partial<ServiceOptions>);
-    const mailWatcher = tenant.mail
+    const mailWatcher = tenant.mail && !services.projects.restricted
       ? new ImapMailWatcher(tenant.mail.imap, deliverMail(services, tenant.mail.opensCases), {
           pollMs: tenant.mail.pollMs,
           onError: logged(`Mail watcher error${label}`),

@@ -1,7 +1,8 @@
-import { defaultCatalog, type ConnectorCatalog, type GithubApi } from '@trimtab/connectors';
+import { defaultCatalog, DockerStagingConnector, type ConnectorCatalog, type GithubApi } from '@trimtab/connectors';
 import { DEFAULT_TENANT_ID, normalizeRepoPaths, type PlanReviewGate, type RiskTier } from '@trimtab/core';
 import type { Pool } from '@trimtab/db';
 import { ActionService } from './action-service.ts';
+import { ProjectAccess, type ProjectRules } from './project-access.ts';
 import { WorkflowService } from './workflow-service.ts';
 import { AgentRunService, DEFAULT_RUNNER_OPTIONS, type RunnerOptions } from './agent-run-service.ts';
 import { AgentService } from './agent-service.ts';
@@ -42,6 +43,7 @@ import { UndoService } from './undo-service.ts';
 import { UserService } from './user-service.ts';
 import { VerificationService } from './verification-service.ts';
 import type { Mailer } from '../mail/mailer.ts';
+import { isolationIssues } from '../runner/container-sandbox.ts';
 
 export * from './action-service.ts';
 export * from './anchor-sinks.ts';
@@ -91,6 +93,7 @@ export interface Services {
   undo: UndoService;
   users: UserService;
   auth: AuthService;
+  projects: ProjectAccess;
   /** Creating the first admin of a fresh installation (ADR 0030). */
   firstAdmin: FirstAdminService;
   cases: CaseService;
@@ -137,6 +140,7 @@ export interface ServiceOptions {
   /** The tenant these services work for; `pool` must be that tenant's (ADR 0021). Default: the default tenant. */
   tenantId: string;
   auth: AuthOptions;
+  projectRules?: ProjectRules;
   releaseFeed?: ReleaseFeed;
   /** The connectors that carry out actions; everything simulated by default. */
   catalog: ConnectorCatalog;
@@ -181,16 +185,21 @@ export const DEFAULT_AUTH_OPTIONS: AuthOptions = { sessionHours: 12 };
 
 /** `policy` is where every service reads the policy: in production the one stored in the database (StoredPolicy). */
 export function createServices(pool: Pool, policy: PolicySource, options: Partial<ServiceOptions> = {}): Services {
-  const consoleOnly = Boolean(options.auth?.gateway);
+  const projects = new ProjectAccess(pool, options.projectRules);
+  const consoleOnly = Boolean(options.auth?.gateway || projects.restricted);
   const directActivate = options.policyDirectActivate ?? options.config?.config?.policyDirectActivate ?? false;
-  const shadowMode = options.shadowMode ?? options.config?.config?.shadowMode ?? { enabled: false, match: [] };
+  const configuredShadow = projects.restricted ? undefined : options.shadowMode ?? options.config?.config?.shadowMode;
+  const shadowMode = configuredShadow ?? { enabled: false, match: [] };
   const policyVersions = new PolicyService(pool, { directActivate, shadowMode, independent: consoleOnly });
   const audit = new AuditService(pool, options.anchors ?? new MemoryAnchorSink(), options.anchoring ?? DEFAULT_ANCHORING_OPTIONS);
   const callbacks = new CallbackService(pool, options.callbacks ?? DEFAULT_CALLBACK_OPTIONS);
   // Policy changes are carried out by Trimtab itself, whatever the other connectors are.
-  const catalog = (options.catalog ?? defaultCatalog()).with(new PolicyConnector(policyVersions));
+  const tenantId = options.tenantId ?? DEFAULT_TENANT_ID;
+  const feed = options.releaseFeed;
+  const staging = feed?.docker ? new DockerStagingConnector(tenantId, feed.repo, feed.docker) : undefined;
+  const catalog = (options.catalog ?? defaultCatalog()).with(new PolicyConnector(policyVersions), ...(staging ? [staging] : []));
   const requiredRealActions = options.config?.config?.requiredRealActions ?? [];
-  const delivery = new DeliveryService(pool, options.releaseFeed);
+  const delivery = new DeliveryService(pool, feed, staging);
   const pipelineOptions = {
     separateRelease: Boolean(options.releaseFeed),
     ...(options.pipeline ?? DEFAULT_PIPELINE_OPTIONS),
@@ -198,8 +207,7 @@ export function createServices(pool: Pool, policy: PolicySource, options: Partia
   };
   const automatedReviewEnabled = () =>
     Boolean(pipelineOptions.pipeline?.rules.some((rule) => rule.run === 'reviewer' && (rule.on === 'pr.opened' || rule.on === 'pr.updated')));
-  const tenantId = options.tenantId ?? DEFAULT_TENANT_ID;
-  const runs = new AgentRunService(pool, options.runner ?? DEFAULT_RUNNER_OPTIONS, async () => (await policy.current()).costBudgets, tenantId);
+  const runs = new AgentRunService(pool, options.runner ?? DEFAULT_RUNNER_OPTIONS, async () => (await policy.current()).costBudgets, tenantId, projects);
   const planReviewPolicy = {
     automatedPlanReviewEnabled: (tier: RiskTier | null) => automatedPlanReviewEnabled(pipelineOptions.pipeline, tier),
     hasActiveReviewer: (caseId: string) => runs.hasActiveRun(caseId, 'reviewer'),
@@ -209,15 +217,17 @@ export function createServices(pool: Pool, policy: PolicySource, options: Partia
     automatedReviewEnabled,
     hasActiveReviewer: (caseId) => runs.hasActiveRun(caseId, 'reviewer'),
   });
+  const { mailer, ...notificationOptions } = options.notifications ?? DEFAULT_NOTIFICATION_OPTIONS;
+  const canMail = !!mailer && !consoleOnly;
   const execution = new ExecutionService(pool, catalog, options.execution ?? DEFAULT_EXECUTION_OPTIONS, {
     checkDelivery: action => delivery.assertAllowed(action),
-    retryNotice: (action, recipient) => approvals.retry(action, recipient),
+    retryNotices: async () => {
+      if (consoleOnly) return;
+      await Promise.all([approvals.deliver('approval_mail'), approvals.deliver('pull_request_mail'), chatApprovals.deliver()]);
+    },
     requiredRealActions,
     beforeMerge: action => pullRequests.assertMergeAllowed(action),
-    pullRequestTracked: (action, pullRequest) => {
-      // Hold human PR notifications until automated review finishes when a reviewer pipeline rule is active.
-      if (!automatedReviewEnabled()) void approvals.notifyPullRequest(action, pullRequest);
-    },
+    pullRequestTracked: canMail && !automatedReviewEnabled() ? action => void approvals.notifyPullRequest(action) : undefined,
     pullRequestReviewed: (_action, pullRequest) => {
       // If a pr.merge was already queued while review was pending, release its notification now that review passed.
       if (pullRequest.reviewStatus !== 'approved') return;
@@ -232,7 +242,7 @@ export function createServices(pool: Pool, policy: PolicySource, options: Partia
             }
           }
         })
-        .catch(() => undefined);
+        .catch(notificationOptions.onError);
     },
     planReviewed: (reviewAction) => {
       // Release held human notifications for the queued plan now that automated plan review finished.
@@ -246,13 +256,15 @@ export function createServices(pool: Pool, policy: PolicySource, options: Partia
             void chatApprovals.notifyQueued(plan);
           }
         })
-        .catch(() => undefined);
+        .catch(notificationOptions.onError);
     },
   });
-  const { mailer, ...notificationOptions } = options.notifications ?? DEFAULT_NOTIFICATION_OPTIONS;
   // Actions and approvals depend on each other (notifications and replies), as do actions and
   // breakers (a held proposal trips one, a trip pauses the agent); the callbacks run later.
   const actions: ActionService = new ActionService(pool, policy, catalog, {
+    notices: () => ({ mail: canMail, chat: chatApprovals.recipients() }),
+    prepareRunProposal: command => runs.prepareProposal(command),
+    projects,
     consoleOnly,
     checkDelivery: action => delivery.assertAllowed(action),
     // The executor only acts if its loop was started (see buildApp's runBackgroundJobs).
@@ -322,8 +334,8 @@ export function createServices(pool: Pool, policy: PolicySource, options: Partia
   });
   const switches = new SwitchService(pool, runs);
   const agents = new AgentService(pool, tenantId);
-  const cases = new CaseService(pool, options.callbacks?.sender?.origin, options.releaseFeed?.repo);
-  const verifications = new VerificationService(pool);
+  const cases = new CaseService(pool, options.callbacks?.sender?.origin, options.releaseFeed?.repo, projects);
+  const verifications = new VerificationService(pool, projects.restricted);
   const contextPacks = new ContextPackService(pool);
   const policyChanges = new PolicyChangeService(actions, agents, cases, policyVersions);
   const trustRamp: TrustRampService = new TrustRampService(pool, policy, policyVersions, policyChanges, actions, options.trustRamp ?? DEFAULT_TRUST_RAMP_OPTIONS);
@@ -342,6 +354,7 @@ export function createServices(pool: Pool, policy: PolicySource, options: Partia
   });
   return {
     tenantId,
+    projects,
     agents,
     runs,
     pipeline: new PipelineService(pool, runs, switches, pipelineOptions, actions),
@@ -371,7 +384,8 @@ export function createServices(pool: Pool, policy: PolicySource, options: Partia
       const issues: string[] = [];
       if (metrics.queueSeconds > 300) issues.push('Approved action waiting longer than five minutes');
       if (metrics.failedNotices || metrics.failedArtifacts) issues.push('Follow-up failures');
-      if (metrics.uncertain || metrics.staleRuns) issues.push('Stale jobs');
+      if (metrics.staleRuns) issues.push('Stale jobs');
+      if (metrics.uncertain) issues.push('Check provider outcomes for interrupted or uncertain actions');
       if (status.state !== 'current') issues.push('Audit verification ' + status.state);
       const chain = status.chain;
       if (chain?.ok && chain.lastSeq && (!chain.latestAnchor || (chain.lastSeq > chain.latestAnchor.seq &&
@@ -379,7 +393,10 @@ export function createServices(pool: Pool, policy: PolicySource, options: Partia
         issues.push('Audit anchor missing or overdue');
       }
       if (execution.heldTypes().length) issues.push('Required connectors unavailable');
-      if (options.runner?.sandbox?.required && options.runner.sandbox.network === 'none') issues.push('Offline isolated runner cannot reach MCP');
+      if (options.runner?.sandbox?.required) {
+        issues.push(...await isolationIssues(options.runner.sandbox));
+        if (!runs.enabled) issues.push('No enabled runtime supports the configured isolated model proxy');
+      }
       return { ready: issues.length === 0, issues, metrics };
     },
     execution,

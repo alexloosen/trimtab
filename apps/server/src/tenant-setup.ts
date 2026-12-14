@@ -49,11 +49,18 @@ function launchersFrom(runner: Config['runner'], env: NodeJS.ProcessEnv, allowHo
   if (!runner) return [];
   return AGENT_RUNTIMES.flatMap((runtime) => {
     const program = runner.runtimes[runtime];
-    return program ? [LAUNCHERS[runtime]({ ...program, maxBudgetUsd: runner.maxBudgetUsd, allowHostAuth }, env)] : [];
+    if (!program) return [];
+    const isolated = runner.sandbox.required;
+    return [LAUNCHERS[runtime]({
+      ...program, maxBudgetUsd: runner.maxBudgetUsd, allowHostAuth: !isolated && allowHostAuth,
+      isolatedGateway: isolated && !!runner.sandbox.modelUrl && runner.sandbox.network !== 'none',
+    }, env)];
   });
 }
 
-const ACCESS_NAMES: Record<RuntimeAccess, string> = { 'api-key': 'API key', login: "the server account's login", cloud: 'cloud credentials' };
+const ACCESS_NAMES: Record<RuntimeAccess, string> = {
+  'api-key': 'API key', login: "the server account's login", cloud: 'cloud credentials', gateway: 'the isolated model proxy',
+};
 
 function area(name: string, on: boolean, detail: string, settings: string[]): SetupArea {
   return { name, state: on ? 'on' : 'off', detail, settings };
@@ -67,7 +74,9 @@ function areasOf(
   const { runner, github, imap } = config;
   // Each runtime set up here, and how it authenticates (ADR 0032).
   const runtimes = built.launchers.map(({ runtime, access }) =>
-    access ? `${RUNTIME_NAMES[runtime]} with ${ACCESS_NAMES[access]}` : `${RUNTIME_NAMES[runtime]} without an API key (can't run)`,
+    access ? `${RUNTIME_NAMES[runtime]} with ${ACCESS_NAMES[access]}`
+      : runner?.sandbox.required ? `${RUNTIME_NAMES[runtime]} unavailable with the isolated model proxy`
+      : `${RUNTIME_NAMES[runtime]} without an API key (can't run)`,
   );
   const agentsMail = config.simulateMail ? "agents' mail stays simulated (TRIMTAB_SIMULATE_MAIL)" : "agents' mail is sent";
   let pipelineDetail = 'Off (TRIMTAB_PIPELINE=off): nothing starts agents when things happen on cases';
@@ -161,7 +170,8 @@ export async function setUpTenant(
     pipeline,
     pipelineFrom: documents.pipeline ? 'the console' : (config.pipelineFile ?? ''),
   });
-  const modelSources = Object.fromEntries(
+  // Host CLI discovery and provider keys must stay outside the isolated runtime path.
+  const modelSources = runner?.sandbox.required ? {} : Object.fromEntries(
     AGENT_RUNTIMES.map((runtime) => [
       runtime,
       {
@@ -180,7 +190,7 @@ export async function setUpTenant(
       workspace: config.github ? new GitWorkspace(config.github) : null,
       repos: config.github?.repos ?? [],
       runsDir: config.runsDir,
-      mcpUrl: config.runnerMcpUrl,
+      mcpUrl: runner?.sandbox.required ? `http://trimtab-gateway:${config.port}/mcp` : config.runnerMcpUrl,
       timeoutMinutes: runner?.timeoutMinutes ?? 30,
       concurrency: runner?.concurrency ?? 1,
       sandbox: runner?.sandbox ?? null,

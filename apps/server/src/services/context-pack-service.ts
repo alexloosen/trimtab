@@ -1,4 +1,5 @@
 import { ValidationError, type Actor, type ContextPack } from '@trimtab/core';
+import { requireSafeFields } from './data-boundary.ts';
 import {
   activeContextPacksForRepo,
   archiveContextPack,
@@ -44,6 +45,7 @@ export class ContextPackService {
   }
 
   async publish(command: PublishContextPackCommand): Promise<ContextPack> {
+    requireSafeFields(command.name, command.repo, command.description, command.content);
     const name = command.name.trim();
     if (!PACK_NAME.test(name)) {
       throw new ValidationError(`Context pack name "${name}" must use lowercase letters, digits, ".", "_" or "-"`);

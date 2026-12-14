@@ -8,6 +8,7 @@ import { consoleBuildWarning } from './console-build.ts';
 import { FileAnchorSink, PolicyService, StoredPolicy, type Services } from './services/index.ts';
 import { releaseFeeds } from './services/delivery-service.ts';
 import { identityGateway } from './services/identity-gateway.ts';
+import { checkProjectConfiguration, projectAccess } from './services/project-access.ts';
 import { SecretBox } from './settings/secret-box.ts';
 import { RESTART_EXIT_CODE, SUPERVISED_VARIABLE } from './supervisor.ts';
 import { assembleTenant, readStoredConfiguration, settingsOptionsFor } from './tenant-assembly.ts';
@@ -18,6 +19,7 @@ import { tenantsDirOf } from './tenant-config.ts';
 const config = loadInstallationConfig();
 const gateway = identityGateway(process.env);
 const feeds = releaseFeeds(process.env.TRIMTAB_RELEASE_FEEDS);
+const projects = projectAccess(process.env.TRIMTAB_PROJECT_ACCESS);
 const installation = new Installation(config.databaseUrl);
 // Acquire before migrations, tenant construction and any attempt to recover abandoned runs.
 await installation.acquireOwnership(() => {
@@ -37,6 +39,9 @@ for (const [schema, names] of Object.entries(migrated)) {
   report.push({ tenantId: DEFAULT_TENANT_ID, level: 'info', line: `Database: applied ${names.join(', ')} to ${schema}` });
 }
 const tenantList = await installation.tenants();
+for (const id of projects.keys()) await installation.tenant(id);
+for (const id of feeds.keys()) await installation.tenant(id);
+for (const { id } of tenantList) await checkProjectConfiguration(installation.pool(id), projects.get(id));
 const consoleWarning = await consoleBuildWarning(config.consoleDir);
 if (consoleWarning) report.push({ tenantId: DEFAULT_TENANT_ID, level: 'warn', line: consoleWarning });
 
@@ -60,7 +65,9 @@ async function seedPolicy(tenantId: string, policyFile: string, logToReport: boo
 
 // The default tenant works with the environment; every other tenant with its file in the tenants
 // directory, or simulated without one (ADR 0023); what was set in the console goes over either (ADR 0031).
-const { box, created: keyCreated } = await SecretBox.load(process.env.TRIMTAB_SECRET_KEY, config.secretKeyFile);
+const { box, created: keyCreated } = await SecretBox.load(
+  process.env.TRIMTAB_SECRET_KEY, config.secretKeyFile, config.requireSettingsKey ? 'require' : 'create',
+);
 if (keyCreated) {
   report.push({
     tenantId: DEFAULT_TENANT_ID,
@@ -141,6 +148,7 @@ const app = buildApp({
   sessionHours: config.sessionHours,
   gateway,
   releaseFeeds: feeds,
+  projectAccess: projects,
   consoleDir: config.consoleDir,
   anchorIntervalMs: config.anchorMinutes * 60_000,
   runBackgroundJobs: true,

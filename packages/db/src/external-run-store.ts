@@ -5,6 +5,7 @@ import {
   type PreviousStep, type StepClaim, type StepClaimRequest, type StepClaimResult,
 } from '@trimtab/core';
 import { appendAudit } from './audit-store.ts';
+import { reconcileGuidedWrite } from './execution-store.ts';
 import { withTransaction, type Pool, type PoolClient } from './pool.ts';
 import { getSwitches } from './switch-store.ts';
 import { confirmedMerge } from './release-status.ts';
@@ -166,7 +167,8 @@ async function previousStep(
   const actions = await client.query<{ status: ActionStatus; merged: boolean; written: boolean; cleared: boolean }>(
     `SELECT a.status, p.id IS NOT NULL AND ${confirmedMerge} AS merged,
        a.status = 'executed' AND a.execution_mode = 'real' AND receipt.action_id IS NOT NULL AS written,
-       a.type = 'workflow.write' AND a.status = 'failed' AND w.reconciled_at IS NOT NULL AS cleared
+       a.status = 'failed' AND CASE WHEN a.type = 'workflow.write' THEN w.reconciled_at IS NOT NULL
+         ELSE a.reconciliation IS NOT DISTINCT FROM 'absent' END AS cleared
      FROM actions a
      LEFT JOIN workflow_attempts w ON w.run_id = a.external_run_id
      LEFT JOIN workflow_receipts receipt ON receipt.action_id = a.id
@@ -241,9 +243,11 @@ export function confirmStopped(pool: Pool, caseId: string, id: string, sequence:
     }
     const effects = await client.query(
       `SELECT 1 FROM actions WHERE external_run_id = $1 AND status <> 'rejected'
+       AND reconciliation IS DISTINCT FROM 'absent'
        AND NOT (type = 'workflow.write' AND status = 'failed' AND
          NOT EXISTS (SELECT 1 FROM workflow_receipts WHERE action_id = actions.id))`, [id]);
     if (effects.rowCount) throw new ConflictError('Reconcile linked actions first. A write might still take effect.');
+    if (guided.rowCount) await reconcileGuidedWrite(client, id, actor, evidence);
     await client.query('UPDATE workflow_attempts SET reconciled_at = statement_timestamp() WHERE run_id = $1', [id]);
     await client.query("UPDATE external_runs SET status = 'cancelled', stage = 'Confirmed stopped by administrator' WHERE id = $1", [id]);
     await appendAudit(client, {

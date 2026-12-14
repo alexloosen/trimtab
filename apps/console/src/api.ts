@@ -16,6 +16,8 @@ import type {
   CasePipeline,
   CaseSummary,
   ChainStatus,
+  ChatLinkState,
+  ChatChannel,
   AuditStatus,
   CockpitOverview,
   ConnectionTestResult,
@@ -179,10 +181,12 @@ export interface EffectiveAssignment {
 
 export interface RunnerInfo {
   enabled: boolean;
+  isolated?: boolean;
   repos: string[];
   runtimes: { id: AgentRuntime; name: string; setUp: boolean; access: RuntimeAccess | null; available: boolean }[];
   roles: {
     id: string;
+    repository?: string;
     description: string;
     workspace: boolean;
     tools: string[];
@@ -238,7 +242,7 @@ export interface SettingUpdate {
 }
 
 export const api = {
-  session: () => request<{ user: User; tenant: TenantRef }>('GET', '/auth/session'),
+  session: () => request<{ user: User; tenant: TenantRef; gateway?: boolean }>('GET', '/auth/session'),
   login: (tenant: string, userId: string, password: string) =>
     request<{ user: User; tenant: TenantRef }>('POST', '/auth/login', { ...(tenant ? { tenant } : {}), userId, password }),
   gatewayLogin: (tenant: string) => request<{ user: User; tenant: TenantRef }>('POST', '/auth/login', { tenant, gateway: true }),
@@ -249,15 +253,22 @@ export const api = {
   logout: () => request<{ ok: true }>('POST', '/auth/logout'),
   changePassword: (currentPassword: string, newPassword: string) =>
     request<{ ok: true }>('POST', '/auth/password', { currentPassword, newPassword }),
-  setOwnContact: (contact: { email: string | null; notifyByEmail: boolean; slackUserId?: string | null; teamsUserId?: string | null }) =>
+  chatLinks: () => request<ChatLinkState[]>('GET', '/auth/chat-links'),
+  startChatLink: (channel: ChatChannel) =>
+    request<{ id: string; code: string; expiresAt: string }>('POST', `/auth/chat-links/${channel}/start`),
+  confirmChatLink: (channel: ChatChannel, id: string) =>
+    request<{ ok: true }>('POST', `/auth/chat-links/${channel}/confirm`, { id }),
+  removeChatLink: (channel: ChatChannel, userId?: string) =>
+    request<{ ok: true }>('DELETE', `/${userId ? 'users/' + userId : 'auth'}/chat-links/${channel}`),
+  setOwnContact: (contact: { email: string | null; notifyByEmail: boolean }) =>
     request<User>('POST', '/auth/contact', contact),
 
   users: () => request<User[]>('GET', '/users'),
   createUser: (id: string, displayName: string, role: Role) =>
-    request<{ user: User; password: string }>('POST', '/users', { id, displayName, role }),
+    request<{ user: User; password?: string }>('POST', '/users', { id, displayName, role }),
   updateUser: (id: string, change: { role: Role } | { status: UserStatus }) => request<User>('PATCH', `/users/${id}`, change),
   resetPassword: (id: string) => request<{ user: User; password: string }>('POST', `/users/${id}/reset-password`),
-  setContact: (id: string, contact: { email: string | null; notifyByEmail: boolean; slackUserId?: string | null; teamsUserId?: string | null }) =>
+  setContact: (id: string, contact: { email: string | null; notifyByEmail: boolean }) =>
     request<User>('POST', `/users/${id}/contact`, contact),
 
   agents: () => request<Agent[]>('GET', '/agents'),
@@ -305,7 +316,7 @@ export const api = {
   proposePolicyChange: (source: string, summary: string, replaces: number) => request<Action>('POST', '/policy/changes', { source, summary, replaces }),
   outbox: () => request<OutboxEntry[]>('GET', '/outbox'),
   cases: () => request<CaseSummary[]>('GET', '/cases'),
-  openCase: (body: { title: string; source?: string; externalRef?: string; url?: string; description?: string }) =>
+  openCase: (body: { title: string; repository?: string; source?: string; externalRef?: string; url?: string; description?: string }) =>
     requestWithStatus<Case>('POST', '/cases', body),
   restartCase: (id: string, body: { agentId?: string; task?: string; repo?: string; clearQueued?: boolean } = {}) =>
     request<{ case: Case; rejectedQueuedCount: number; skippedTriggersCount: number; run: AgentRun | null }>('POST', `/cases/${id}/restart`, body),
@@ -372,7 +383,8 @@ export const api = {
       }
     })();
   },
-  startRun: (caseId: string, run: { agentId: string; task: string; repo?: string }) => request<AgentRun>('POST', `/cases/${caseId}/runs`, run),
+  startRun: (caseId: string, run: { agentId: string; task: string; repo?: string; pr?: number; headSha?: string }) =>
+    request<AgentRun>('POST', `/cases/${caseId}/runs`, run),
   cancelRun: (id: string) => request<AgentRun>('POST', `/runs/${id}/cancel`),
   runner: () => request<RunnerInfo>('GET', '/runner'),
   runnerModels: (refresh = false) =>
@@ -439,6 +451,8 @@ export const api = {
   actions: (status?: ActionStatus) => request<Action[]>('GET', status ? `/actions?status=${status}` : '/actions'),
   actionReviewGate: (id: string) => request<PlanReviewGate>('GET', `/actions/${id}/review-gate`),
   approve: (id: string, revision: number, comment: string) => request<Action>('POST', `/actions/${id}/approve`, { revision, comment: comment || undefined }),
+  reconcileAction: (id: string, input: { attemptId: string; outcome: 'observed' | 'absent'; note: string }) =>
+    request<Action>('POST', `/actions/${id}/reconcile`, input),
   reject: (id: string, revision: number, comment: string) => request<Action>('POST', `/actions/${id}/reject`, { revision, comment: comment || undefined }),
   amend: (id: string, change: { target?: JsonObject; payload?: JsonObject; comment?: string }) =>
     request<Action>('POST', `/actions/${id}/amend`, change),

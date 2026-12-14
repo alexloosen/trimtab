@@ -24,6 +24,12 @@ test('loadInstallationConfig ignores incomplete tenant settings in the environme
   assert.equal(install.runnerMcpUrl, 'http://127.0.0.1:4200/mcp');
 });
 
+test('requiring a provisioned settings key is opt-in and rejects invalid flags', () => {
+  assert.equal(loadInstallationConfig({}).requireSettingsKey, false);
+  assert.equal(loadInstallationConfig({ TRIMTAB_REQUIRE_SETTINGS_KEY: 'on' }).requireSettingsKey, true);
+  assert.throws(() => loadInstallationConfig({ TRIMTAB_REQUIRE_SETTINGS_KEY: 'yes' }), /TRIMTAB_REQUIRE_SETTINGS_KEY/);
+});
+
 test('explicit enabled=off flags disable env-backed integrations cleanly', () => {
   const cfg = loadConfig({
     ...SMTP,

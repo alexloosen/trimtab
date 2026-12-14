@@ -1,12 +1,14 @@
 import { actorOf, AGENT_ID_PATTERN_SOURCE, AGENT_RUNTIMES, isRunActive, RUNTIME_NAMES, type AgentRuntime, type ModelPricing } from '@trimtab/core';
 import type { FastifyPluginAsync } from 'fastify';
-import { humanOf, requireRole, servicesOf } from './auth.ts';
+import { humanOf, requireRole, servicesOf, visibleRepositories } from './auth.ts';
 import { ID_PARAMS, type IdParams } from './schemas.ts';
 
 interface StartRunBody {
   agentId: string;
   task: string;
   repo?: string;
+  pr?: number;
+  headSha?: string;
 }
 
 const START_RUN_BODY = {
@@ -17,6 +19,8 @@ const START_RUN_BODY = {
     agentId: { type: 'string', pattern: AGENT_ID_PATTERN_SOURCE },
     task: { type: 'string', minLength: 1, maxLength: 20000 },
     repo: { type: 'string', minLength: 1, maxLength: 200 },
+    pr: { type: 'integer', minimum: 1 },
+    headSha: { type: 'string', pattern: '^[a-f0-9]{40}$' },
   },
 } as const;
 
@@ -69,19 +73,23 @@ const ASSIGN_ALL_BODY = {
  */
 export const runRoutes: FastifyPluginAsync = async (api) => {
   const read = { onRequest: requireRole('auditor') };
-  const approver = { onRequest: requireRole('approver') };
+  const readRun = { onRequest: requireRole('auditor', 'run') };
 
   // The roles without their instructions: those are in the repository.
-  api.get('/runner', read, async (request) => {
-    const { runs } = servicesOf(request);
+  api.get('/runner', { onRequest: requireRole('auditor', 'work') }, async (request) => {
+    const { runs, projects } = servicesOf(request);
+    const repos = visibleRepositories(request);
+    const visible = (id: string) => !repos || repos.includes(projects.agentRepository(id) ?? '');
     const access = runs.runtimeAccess();
     return {
       enabled: runs.enabled,
-      repos: runs.repos(),
+      ...(runs.requiresIsolation ? { isolated: true } : {}),
+      repos: runs.repos().filter(repo => !repos || repos.includes(repo)),
       // Available: set up here and able to authenticate; access says how (ADR 0032).
       runtimes: AGENT_RUNTIMES.map((id) => ({ id, name: RUNTIME_NAMES[id], setUp: access.has(id), access: access.get(id) ?? null, available: (access.get(id) ?? null) !== null })),
-      roles: (await runs.assignments()).map(({ role: { id, description, workspace, tools, allow, runtime, model }, assignment }) => ({
+      roles: (await runs.assignments()).filter(({ role }) => visible(role.id)).map(({ role: { id, description, workspace, tools, allow, runtime, model }, assignment }) => ({
         id,
+        repository: projects.agentRepository(id),
         description,
         workspace,
         tools,
@@ -91,7 +99,7 @@ export const runRoutes: FastifyPluginAsync = async (api) => {
         assignment,
       })),
       // Every agent with a role or an assignment, for the agents list.
-      worksWith: await runs.worksWith(),
+      worksWith: (await runs.worksWith()).filter(item => visible(item.agentId)),
     };
   });
 
@@ -114,27 +122,27 @@ export const runRoutes: FastifyPluginAsync = async (api) => {
     async (request) => servicesOf(request).runs.assign({ ...request.body, agentId: request.params.id, by: actorOf(humanOf(request).user) }),
   );
 
-  api.get<{ Params: IdParams }>('/cases/:id/runs', { ...read, schema: { params: ID_PARAMS } }, async (request) =>
+  api.get<{ Params: IdParams }>('/cases/:id/runs', { onRequest: requireRole('auditor', 'case'), schema: { params: ID_PARAMS } }, async (request) =>
     servicesOf(request).runs.ofCase(request.params.id),
   );
 
   api.post<{ Params: IdParams; Body: StartRunBody }>(
     '/cases/:id/runs',
-    { ...approver, schema: { params: ID_PARAMS, body: START_RUN_BODY } },
+    { onRequest: requireRole('approver', 'case'), schema: { params: ID_PARAMS, body: START_RUN_BODY } },
     async (request, reply) => {
       const run = await servicesOf(request).runs.start({ ...request.body, caseId: request.params.id, by: actorOf(humanOf(request).user) });
       return reply.code(201).send(run);
     },
   );
 
-  api.get<{ Params: IdParams }>('/runs/:id', { ...read, schema: { params: ID_PARAMS } }, async (request) => servicesOf(request).runs.get(request.params.id));
+  api.get<{ Params: IdParams }>('/runs/:id', { ...readRun, schema: { params: ID_PARAMS } }, async (request) => servicesOf(request).runs.get(request.params.id));
 
-  api.get<{ Params: IdParams }>('/runs/:id/output', { ...read, schema: { params: ID_PARAMS } }, async (request) => {
+  api.get<{ Params: IdParams }>('/runs/:id/output', { ...readRun, schema: { params: ID_PARAMS } }, async (request) => {
     const { run, chunks } = await servicesOf(request).runs.outputOf(request.params.id);
     return { runId: run.id, status: run.status, active: isRunActive(run.status), chunks };
   });
 
-  api.get<{ Params: IdParams }>('/runs/:id/stream', { ...read, schema: { params: ID_PARAMS } }, async (request, reply) => {
+  api.get<{ Params: IdParams }>('/runs/:id/stream', { ...readRun, schema: { params: ID_PARAMS } }, async (request, reply) => {
     const runs = servicesOf(request).runs;
     const { run, chunks } = await runs.outputOf(request.params.id);
 
@@ -183,7 +191,7 @@ export const runRoutes: FastifyPluginAsync = async (api) => {
     request.raw.on('close', cleanup);
   });
 
-  api.post<{ Params: IdParams }>('/runs/:id/cancel', { ...approver, schema: { params: ID_PARAMS } }, async (request) =>
+  api.post<{ Params: IdParams }>('/runs/:id/cancel', { onRequest: requireRole('approver', 'run'), schema: { params: ID_PARAMS } }, async (request) =>
     servicesOf(request).runs.cancel(request.params.id, actorOf(humanOf(request).user)),
   );
 };

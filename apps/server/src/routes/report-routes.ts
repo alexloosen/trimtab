@@ -31,7 +31,7 @@ export const reportRoutes: FastifyPluginAsync = async (api) => {
     const format = request.query.format ?? 'json';
     const { report, sha256 } = await servicesOf(request).reports.generate({ from: request.query.from, to: request.query.to }, format, actorOf(humanOf(request).user));
     const name = `trimtab-report-${report.tenant.id}-${report.period.from}-to-${report.period.to}`;
-    reply.header('x-report-sha256', sha256);
+    reply.header('cache-control', 'no-store').header('x-report-sha256', sha256);
     if (format === 'html') return reply.type('text/html; charset=utf-8').send(renderReportHtml(report, sha256));
     if (format === 'pdf') {
       return reply

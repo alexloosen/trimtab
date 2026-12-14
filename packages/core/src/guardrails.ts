@@ -83,7 +83,8 @@ export function isValidIban(raw: string): boolean {
 }
 
 const SECRET_RULES: readonly BuiltinRule[] = [
-  { name: 'private_key_pem', kind: 'secret', regex: /-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----/g },
+  // An interrupted process can return only the beginning of a key. Hide the rest of that output.
+  { name: 'private_key_pem', kind: 'secret', regex: /-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED |PGP )?PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END (?:RSA |EC |DSA |OPENSSH |ENCRYPTED |PGP )?PRIVATE KEY(?: BLOCK)?-----|$)/g },
   { name: 'aws_access_key', kind: 'secret', regex: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g },
   {
     name: 'github_token',
@@ -94,10 +95,19 @@ const SECRET_RULES: readonly BuiltinRule[] = [
   { name: 'openai_api_key', kind: 'secret', regex: /\bsk-(?:proj-|live-|test-)?[A-Za-z0-9_-]{20,}\b/g },
   { name: 'google_api_key', kind: 'secret', regex: /\bAIza[0-9A-Za-z_-]{35}\b/g },
   { name: 'slack_token', kind: 'secret', regex: /\bxox[baprs]-[0-9A-Za-z-]{10,}\b/g },
-  { name: 'trimtab_token', kind: 'secret', regex: /\btt[rs]?_(?:[a-z][a-z0-9_]{1,39}\.)?[A-Za-z0-9_-]{20,}\b/g },
+  { name: 'trimtab_token', kind: 'secret', regex: /tt[rsl]?_(?:[a-z][a-z0-9_]{0,39}\.)?[A-Za-z0-9_-]{20,}/g },
   { name: 'jwt_token', kind: 'secret', regex: /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g },
-  { name: 'bearer_credential', kind: 'secret', regex: /\bBearer\s+[A-Za-z0-9._~+/=-]{20,}\b/g },
+  { name: 'bearer_credential', kind: 'secret', regex: /\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{12,}/gi },
+  { name: 'url_credential', kind: 'secret', regex: /:\/\/[^/\s?#@]+@/g },
+  { name: 'credential_assignment', kind: 'secret', regex: /\b(?:password|passwd|(?:access[_-]?|refresh[_-]?)?token|secret|api[_-]?key|client[_-]?secret|signature|x-amz-signature)\b["']?\s*[:=]\s*(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;&]+)/gi },
 ];
+
+const CREDENTIAL_FIELD = /^(?:password|passwd|(?:access[_-]?|refresh[_-]?)?token|secret|api[_-]?key|client[_-]?secret|authorization|cookie|set-cookie)$/i;
+
+function containsCredential(key: string, value: JsonValue): boolean {
+  // Settings events use a boolean to indicate that a secret was configured.
+  return CREDENTIAL_FIELD.test(key) && value !== null && value !== '' && typeof value !== 'boolean';
+}
 
 const PII_RULES: readonly BuiltinRule[] = [
   {
@@ -153,22 +163,6 @@ function activeRules(options: GuardrailScanOptions): BuiltinRule[] {
   return rules;
 }
 
-function walkStrings(value: JsonValue, path: string, visit: (text: string, fieldPath: string) => void): void {
-  if (typeof value === 'string') {
-    visit(value, path);
-    return;
-  }
-  if (Array.isArray(value)) {
-    value.forEach((item, index) => walkStrings(item, `${path}[${index}]`, visit));
-    return;
-  }
-  if (value !== null && typeof value === 'object') {
-    for (const [key, child] of Object.entries(value)) {
-      walkStrings(child, `${path}.${key}`, visit);
-    }
-  }
-}
-
 /**
  * Deterministically scans an action's target and payload for leaked secrets and PII patterns.
  * Returns redacted findings only; raw secret values are never included in the output.
@@ -211,45 +205,64 @@ export function scanPayloadForGuardrails(
     }
   };
 
-  walkStrings(input.target, 'target', scanString);
-  walkStrings(input.payload, 'payload', scanString);
+  function walk(value: JsonValue, path: string) {
+    if (typeof value === 'string' || typeof value === 'number') scanString(String(value), path);
+    else if (Array.isArray(value)) value.forEach((item, index) => walk(item, `${path}[${index}]`));
+    else if (value !== null && typeof value === 'object') {
+      for (const [key, child] of Object.entries(value)) {
+        // Field names also appear in audit findings and error messages.
+        scanString(key, path + '.[field]');
+        const fieldPath = path + '.' + redactText(key, rules);
+        if (options.scanSecrets !== false && containsCredential(key, child)) {
+          findings.push({ kind: 'secret', rule: 'credential_field', fieldPath, redacted: '[redacted]' });
+        }
+        walk(child, fieldPath);
+      }
+    }
+  }
+  walk(input.target, 'target');
+  walk(input.payload, 'payload');
   return findings;
 }
 
-/**
- * Replaces every matched secret substring inside a JSON value with `[REDACTED:<rule>]` so that
- * denied actions never persist raw leaked secrets in `actions` or `audit_entries`.
- */
-export function redactSecretsInPayload(
-  input: { target: JsonObject; payload: JsonObject },
-  customPatterns?: readonly CustomGuardrailPattern[],
-): { target: JsonObject; payload: JsonObject } {
-  const secretRules = activeRules({ scanSecrets: true, scanPii: false, customPatterns });
+function redactText(text: string, rules: readonly BuiltinRule[]): string {
+  for (const rule of rules) {
+    rule.regex.lastIndex = 0;
+    text = text.replace(rule.regex, matched => rule.validate && !rule.validate(matched) ? matched : `[REDACTED:${rule.name}]`);
+  }
+  return text;
+}
 
-  const redactString = (text: string): string => {
-    let out = text;
-    for (const rule of secretRules) {
-      rule.regex.lastIndex = 0;
-      out = out.replace(rule.regex, (matched) => (rule.validate && !rule.validate(matched) ? matched : `[REDACTED:${rule.name}]`));
-    }
-    return out;
-  };
+/** Free text only. Identifiers, paths and executable input must be rejected instead of rewritten. */
+export function redactSensitiveText(text: string, options: GuardrailScanOptions = {}): string {
+  return redactText(text, activeRules(options));
+}
 
+export function redactSensitiveData(data: JsonObject, options: GuardrailScanOptions = {}): JsonObject {
+  const rules = activeRules(options);
   const transform = (value: JsonValue): JsonValue => {
-    if (typeof value === 'string') return redactString(value);
+    if (typeof value === 'string') return redactText(value, rules);
+    if (typeof value === 'number') {
+      const safe = redactText(String(value), rules);
+      return safe === String(value) ? value : safe;
+    }
     if (Array.isArray(value)) return value.map(transform);
     if (value !== null && typeof value === 'object') {
-      const result: JsonObject = {};
-      for (const [key, child] of Object.entries(value)) {
-        result[key] = transform(child);
-      }
-      return result;
+      return Object.fromEntries(Object.entries(value).map(([key, child]) => {
+        const hide = options.scanSecrets !== false && containsCredential(key, child);
+        return [redactText(key, rules), hide ? '[REDACTED:credential_field]' : transform(child)];
+      }));
     }
     return value;
   };
 
-  return {
-    target: transform(input.target) as JsonObject,
-    payload: transform(input.payload) as JsonObject,
-  };
+  return transform(data) as JsonObject;
+}
+
+export function redactSecretsInPayload(
+  input: { target: JsonObject; payload: JsonObject },
+  customPatterns?: readonly CustomGuardrailPattern[],
+): { target: JsonObject; payload: JsonObject } {
+  const options = { scanPii: false, customPatterns };
+  return { target: redactSensitiveData(input.target, options), payload: redactSensitiveData(input.payload, options) };
 }

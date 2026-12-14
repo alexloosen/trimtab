@@ -62,6 +62,17 @@ export const chatRoutes: FastifyPluginAsync<ChatRoutesOptions> = async (api, { t
   };
 
   api.post('/integrations/slack/interact', handleSlack);
+  for (const channel of ['slack', 'teams'] as const) {
+    const link = async (request: FastifyRequest<{ Params?: { tenant?: string } }>) => {
+      const services = await resolveTenantServices(tenants, request.params?.tenant, request);
+      const slack = channel === 'slack';
+      return services.chatApprovals.proveLink(channel, typeof request.body === 'string' ? request.body : '',
+        headerValue(request, slack ? 'x-slack-request-timestamp' : 'x-trimtab-teams-timestamp'),
+        headerValue(request, slack ? 'x-slack-signature' : 'x-trimtab-teams-signature'));
+    };
+    api.post('/integrations/' + channel + '/link', link);
+    api.post<{ Params: { tenant: string } }>('/integrations/:tenant/' + channel + '/link', link);
+  }
   api.post<{ Params: { tenant: string } }>('/integrations/:tenant/slack/interact', handleSlack);
   api.post('/integrations/teams/interact', handleTeams);
   api.post<{ Params: { tenant: string } }>('/integrations/:tenant/teams/interact', handleTeams);

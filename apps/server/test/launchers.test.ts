@@ -103,6 +103,7 @@ test('Codex runs sandboxed with Trimtab as its only MCP server, and reports toke
     costUsd: null,
     turns: 2,
     inputTokens: 1500,
+    cachedInputTokens: 400,
     outputTokens: 300,
   });
   const what = seen();

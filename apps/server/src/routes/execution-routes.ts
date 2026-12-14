@@ -6,9 +6,9 @@ export const executionRoutes: FastifyPluginAsync = async (api) => {
   const read = { onRequest: requireRole('auditor') };
 
   // With whether and how Trimtab can undo each type (ADRs 0017, 0027), for the console to say so on every action.
-  api.get('/catalog', read, async (request) => {
-    const { actions: { catalog }, execution } = servicesOf(request);
-    return catalog.specs().map((spec) => {
+  api.get('/catalog', { onRequest: requireRole('auditor', 'work') }, async (request) => {
+    const { actions: { catalog }, execution, projects } = servicesOf(request);
+    return catalog.specs().filter(spec => projects.allowsActionType(spec.type)).map((spec) => {
       const method = catalog.undoMethod(spec.type);
       return { ...spec, mode: execution.modeFor(spec.type), readOnly: spec.readOnly === true, undoable: catalog.canUndo(spec.type), undo: method && { how: method.how, restores: method.restores } };
     });

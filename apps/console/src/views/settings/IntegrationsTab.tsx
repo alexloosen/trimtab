@@ -7,13 +7,42 @@ import type {
   SchemaObject,
   TenantConfigOverview,
 } from '@trimtab/core';
-import { useState, type FormEvent } from 'react';
-import { WORKFLOW_ACTION } from '@trimtab/core/domain';
+import { useState, type FormEvent, type ReactNode } from 'react';
+import { redactSensitiveText, WORKFLOW_ACTION } from '@trimtab/core/domain';
 import { api } from '../../api.ts';
 import { Drawer } from '../../components/ui/Drawer.tsx';
 import { CheckIcon, GithubIcon, MailIcon, PlusIcon, TrashIcon, WorkflowIcon, XIcon } from '../../components/ui/Icons.tsx';
 import { Disclosure, StatusPill, Switch, Tabs } from '../../components/ui/Primitives.tsx';
 import { useToast } from '../../components/ui/Toast.tsx';
+
+// Show the recipient without echoing user info, webhook paths or signed query strings.
+function destination(value: string) {
+  if (!value.trim()) return 'no server selected';
+  if (URL.canParse(value)) {
+    const url = new URL(value);
+    if (url.protocol === 'https:' || url.protocol === 'http:') return redactSensitiveText(url.origin);
+  }
+  return 'check the server address';
+}
+
+function mailHost(value: string) {
+  if (!value.trim()) return 'no host selected';
+  return /^[\w.-]+$/.test(value.trim()) ? redactSensitiveText(value.trim()) : 'check the host name';
+}
+
+function SharingPreview({ children }: { children: ReactNode }) {
+  return (
+    <section className="callout stack-sm" aria-label="Data sharing preview" style={{ overflowWrap: 'anywhere' }}>
+      <strong>Before you connect</strong>
+      {children}
+    </section>
+  );
+}
+
+function fieldNames(schema: SchemaObject) {
+  const keys = Object.keys(schema.properties ?? {});
+  return keys.length ? keys.map(key => redactSensitiveText(key)).join(', ') : 'all supplied fields';
+}
 
 function TestResultBadge({ result }: { result: ConnectionTestResult | null }) {
   if (!result) return null;
@@ -181,6 +210,13 @@ function EmailDrawer({
         onChange={setTab}
       />
       <form id="email-config-form" className="stack" onSubmit={save}>
+        <SharingPreview>
+          <p>Connection tests can use saved credentials to sign in and check the mailbox. They send no email.</p>
+          <p><strong>SMTP · {mailHost(smtpHost || mail.smtp.host)}</strong> receives addresses and approval notices with case
+            and proposal details. {simulateAgents ? 'Agent mail stays simulated.' : 'Approved mail includes headers, subject and body.'}</p>
+          <p><strong>IMAP · {mailHost(imapHost || mail.imap.host)}</strong> receives mailbox requests and approved drafts.
+            Trimtab reads approval replies{opensCases ? ' and imports incoming mail into cases' : ''}.</p>
+        </SharingPreview>
         {tab === 'smtp' ? (
           <>
             <Switch
@@ -454,6 +490,13 @@ function GithubDrawer({
       }
     >
       <form id="github-config-form" className="stack" onSubmit={save}>
+        <SharingPreview>
+          <p>Testing sends the new or saved token and repository names to <strong>{destination(apiUrl.trim() || github.apiUrl || 'https://api.github.com')}</strong> to check push access.</p>
+          <p>When enabled, <strong>{destination(apiUrl.trim() || 'https://api.github.com')}</strong> receives pull request text,
+            reviews and issue updates for {parsedRepos().length} selected {parsedRepos().length === 1 ? 'repository' : 'repositories'}.
+            {syncIssues && ' Trimtab imports matching issues and comments.'}</p>
+          <p>Git transfers credentials, branches and committed code to <strong>{destination(gitUrl.trim() || 'https://github.com')}</strong>.</p>
+        </SharingPreview>
         <Switch
           checked={enabled}
           onChange={setEnabled}
@@ -848,6 +891,19 @@ function N8nDrawer({
         onChange={setTab}
       />
       <form id="n8n-config-form" className="stack" onSubmit={save}>
+        <SharingPreview>
+          <p>Testing checks <strong>{destination(baseUrl.trim() || n8n.baseUrl)}</strong> for availability without sending a case.</p>
+          {yamlDirty && <p>Edited YAML controls the destination and fields. Review its server and schemas before saving.
+            The connection test still uses the address on the Connection tab.</p>}
+          <p>When enabled, <strong>{yamlDirty ? 'the server in the YAML' : destination(baseUrl)}</strong> receives the action ID,
+            type, full target and payload, case ID and reference, approver identity and comment.</p>
+          {!yamlDirty && types.length > 0 && <Disclosure title="Fields sent by action type">
+            {types.map((spec, index) => <p key={index}><strong>{redactSensitiveText(spec.type)}</strong>
+              {' · Target — '}{fieldNames(spec.target)}{' · Payload — '}{fieldNames(spec.payload)}</p>)}
+          </Disclosure>}
+          <p>Webhooks can include an authentication token. Undo sends the prior result and reason.
+            Callbacks include the decision, status, result or error.</p>
+        </SharingPreview>
         {tab === 'connection' && (
           <>
             <Switch
@@ -1118,7 +1174,7 @@ export function IntegrationsTab({
           <div className="integration-meta">
             <p>n8n receives the action ID, target, payload, case reference and approval details at the configured webhook.</p>
             <span>
-              <strong>Instance:</strong> {config.n8n.baseUrl || <span className="muted">not configured</span>}
+              <strong>Instance:</strong> {config.n8n.baseUrl ? destination(config.n8n.baseUrl) : <span className="muted">not configured</span>}
             </span>
             <span>
               <strong>Action types:</strong>{' '}

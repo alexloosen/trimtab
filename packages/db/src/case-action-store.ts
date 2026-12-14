@@ -3,9 +3,12 @@ import {
   assertTransition,
   caseReference,
   ConflictError,
+  evidenceHash,
+  EXECUTOR,
   NotFoundError,
   PermissionError,
   POLICY_ENGINE,
+  redactSensitiveText,
   stricterTier,
   type Action,
   type ActionStatus,
@@ -17,15 +20,18 @@ import {
   type GuardrailFinding,
   type JsonObject,
   type RiskTier,
+  type Role,
 } from '@trimtab/core';
 import { toAction, type ActionRow } from './action-row.ts';
 import { appendAudit } from './audit-store.ts';
+import { enqueueNotices, type NoticeTargets } from './followup-store.ts';
 import { assertExternalRunOwner } from './external-run-store.ts';
 import { caseDelivery, releaseFields, type ReleaseRow } from './release-status.ts';
 import { getSwitches } from './switch-store.ts';
 import { withTransaction, type Pool, type PoolClient } from './pool.ts';
 
 interface CaseRow {
+  repository: string | null;
   id: string;
   number: string;
   title: string;
@@ -38,6 +44,7 @@ interface CaseRow {
 
 function toCase(row: CaseRow): Case {
   return {
+    ...(row.repository && { repository: row.repository }),
     id: row.id,
     number: Number(row.number),
     title: row.title,
@@ -50,6 +57,7 @@ function toCase(row: CaseRow): Case {
 }
 
 export interface OpenCaseInput {
+  repository?: string;
   title: string;
   source?: string | null;
   externalRef?: string | null;
@@ -73,11 +81,11 @@ export interface OpenedCase {
 /** Inserts and audits a case inside a running transaction, for callers that store more with it. */
 export async function insertCase(client: PoolClient, input: OpenCaseInput): Promise<Case> {
   const inserted = await client.query<CaseRow>(
-    'INSERT INTO cases (id, title, source, external_ref, url) VALUES ($1, $2, $3, $4, $5) RETURNING *',
-    [randomUUID(), input.title, input.source ?? null, input.externalRef ?? null, input.url ?? null],
+    'INSERT INTO cases (id, title, source, external_ref, url, repository) VALUES ($1, $2, $3, $4, $5, $6) RETURNING *',
+    [randomUUID(), redactSensitiveText(input.title), input.source ?? null, input.externalRef ?? null, input.url ?? null, input.repository ?? null],
   );
   const created = toCase(inserted.rows[0]!);
-  const description = input.description?.trim() ?? '';
+  const description = redactSensitiveText(input.description?.trim() ?? '');
   const descriptionSha256 = description ? createHash('sha256').update(description, 'utf8').digest('hex') : null;
   if (description) {
     await client.query(
@@ -89,8 +97,8 @@ export async function insertCase(client: PoolClient, input: OpenCaseInput): Prom
         randomUUID(),
         created.id,
         input.briefMessageId ?? `case:${created.id}:brief`,
-        input.authorName ?? input.openedBy.id,
-        input.authorName ?? null,
+        input.authorName ? redactSensitiveText(input.authorName) : input.openedBy.id,
+        input.authorName ? redactSensitiveText(input.authorName) : null,
         created.title,
         description,
         input.briefSentAt ?? new Date(created.createdAt),
@@ -104,6 +112,7 @@ export async function insertCase(client: PoolClient, input: OpenCaseInput): Prom
     caseId: created.id,
     payload: {
       title: created.title,
+      ...(created.repository && { repository: created.repository }),
       source: created.source,
       number: created.number,
       externalRef: created.externalRef,
@@ -122,8 +131,10 @@ export async function insertCase(client: PoolClient, input: OpenCaseInput): Prom
 export async function openCase(pool: Pool, input: OpenCaseInput): Promise<OpenedCase> {
   return withTransaction(pool, async (client) => {
     if (input.externalRef) {
-      await client.query("SELECT pg_advisory_xact_lock(hashtext(current_schema() || ':case:' || $1))", [input.externalRef]);
-      const found = await client.query<CaseRow>('SELECT * FROM cases WHERE external_ref = $1', [input.externalRef]);
+      await client.query("SELECT pg_advisory_xact_lock(hashtext(current_schema() || ':case:' || $1))",
+        [JSON.stringify([input.repository, input.externalRef])]);
+      const found = await client.query<CaseRow>('SELECT * FROM cases WHERE external_ref = $1 AND repository IS NOT DISTINCT FROM $2',
+        [input.externalRef, input.repository ?? null]);
       if (found.rows[0]) return { case: toCase(found.rows[0]), created: false };
     }
     return { case: await insertCase(client, input), created: true };
@@ -333,7 +344,7 @@ interface CaseSummaryRow extends CaseRow, ReleaseRow {
 }
 
 /** Rank before expanding the summaries. A long approval wait must survive a busy day on other cases. */
-export async function listCases(pool: Pool, limit = 100, releaseRepo?: string): Promise<CaseSummary[]> {
+export async function listCases(pool: Pool, limit = 100, releaseRepo?: string, repositories?: readonly string[]): Promise<CaseSummary[]> {
   const result = await pool.query<CaseSummaryRow>(
     `WITH activity AS (
        SELECT c.id, count(a.id) AS action_count,
@@ -344,7 +355,9 @@ export async function listCases(pool: Pool, limit = 100, releaseRepo?: string): 
                 (SELECT coalesce(finished_at, started_at, created_at) FROM agent_runs
                    WHERE case_id = c.id ORDER BY created_at DESC, id LIMIT 1),
                 (SELECT max(updated_at) FROM pull_requests WHERE case_id = c.id)) AS last_activity_at
-       FROM cases c LEFT JOIN actions a ON a.case_id = c.id GROUP BY c.id
+       FROM cases c LEFT JOIN actions a ON a.case_id = c.id
+       WHERE $3::text[] IS NULL OR c.repository = ANY($3)
+       GROUP BY c.id
      ), ranked AS (
        SELECT *, row_number() OVER (ORDER BY last_activity_at DESC, id) AS position FROM activity
      )
@@ -372,7 +385,7 @@ export async function listCases(pool: Pool, limit = 100, releaseRepo?: string): 
         OR EXISTS (SELECT 1 FROM agent_runs WHERE case_id = c.id AND status IN ('queued', 'running'))
         OR EXISTS (SELECT 1 FROM external_run_activity WHERE case_id = c.id AND NOT superseded AND status IN ('running', 'waiting'))
      ORDER BY ranked.position`,
-    [limit, releaseRepo],
+    [limit, releaseRepo, repositories],
   );
   return result.rows.map((row) => ({
     ...toCase(row),
@@ -417,8 +430,6 @@ export interface ProposeActionInput {
   type: string;
   target: JsonObject;
   payload: JsonObject;
-  reason: string;
-  compensation?: JsonObject | null;
   /** The run the agent proposes from (ADR 0010): the action must belong to that run's case. */
   runId?: string | null;
   /** The person Trimtab proposes it for (undoing, ADR 0017); recorded as the proposal's actor. */
@@ -455,7 +466,7 @@ export interface ActionEvaluation {
   policyVersion: string;
   /** Redacted secret/PII guardrail findings recorded on action.evaluated (never contains raw secrets). */
   guardrailFindings?: GuardrailFinding[];
-  /** Redacted copy of target/payload used when a secret guardrail denies an action so raw secrets never persist. */
+  /** Only blocked proposals substitute filtered input. Never rewrite a target that can execute. */
   redactedInput?: { target: JsonObject; payload: JsonObject };
 }
 
@@ -464,6 +475,10 @@ export interface ActionEvaluation {
  * with the policy that is active there (ADR 0018).
  */
 export interface ProposalRating {
+  notices?: NoticeTargets;
+  /** Free text filtered using the same policy version that rates the action. */
+  rationale: { reason: string; compensation: JsonObject | null };
+  requiresTwo?: boolean;
   evidence?: ReplayFacts['evidence'];
   /** The policy's decision, given the agent's recent usage (counted under its lock). */
   rate(usage: RecentUsage): ActionEvaluation;
@@ -565,11 +580,13 @@ export async function proposeAction(
     }
     // One proposal per agent at a time, so budgets and breakers count every earlier one (ADR 0016).
     await client.query("SELECT pg_advisory_xact_lock(hashtext(current_schema() || ':agent:' || $1))", [input.agentId]);
-    const { rate, repeatBreakers, shadow = false, evidence } = await rating(client);
+    const { rate, rationale, repeatBreakers, shadow = false, evidence, requiresTwo = false, notices } = await rating(client);
     const usage = await countRecentProposals(client, input.agentId);
     const rated = rate(usage);
     const replayFacts: ReplayFacts = { usage, evidence, redacted: Boolean(rated.redactedInput) };
-    const repeated = await checkRepeats(client, input, repeatBreakers, rated);
+    const storedTarget = rated.redactedInput?.target ?? input.target;
+    const storedPayload = rated.redactedInput?.payload ?? input.payload;
+    const repeated = await checkRepeats(client, { ...input, target: storedTarget, payload: storedPayload }, repeatBreakers, rated);
     const halted = (await getSwitches(client)).halt;
 
     let evaluation: ActionEvaluation;
@@ -583,7 +600,7 @@ export async function proposeAction(
       wouldHaveTripped: string | null;
     } | null = null;
 
-    if (shadow && !halted && repeated.evaluation.decision !== 'allow' && repeated.evaluation.limitedBy !== 'guardrail') {
+    if (shadow && !halted && rated.limitedBy !== 'guardrail' && repeated.evaluation.decision !== 'allow') {
       shadowInfo = {
         wouldHaveDecided: repeated.evaluation.decision,
         wouldHaveTier: repeated.evaluation.tier,
@@ -607,14 +624,12 @@ export async function proposeAction(
     const status = STATUS_FOR_DECISION[evaluation.decision];
     assertTransition('proposed', status);
     const decidedByEngine = evaluation.decision !== 'queue';
-    const storedTarget = evaluation.redactedInput?.target ?? input.target;
-    const storedPayload = evaluation.redactedInput?.payload ?? input.payload;
     const inserted = await client.query<ActionRow>(
       `INSERT INTO actions
          (id, case_id, agent_id, type, target, payload, reason, compensation,
           risk_tier, risk_reason, status, policy_version, decided_by_type, decided_by_id, decided_at, run_id,
-          requested_by_type, requested_by_id, callback_url, replay_facts, proposal_trigger_id, external_run_id)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, CASE WHEN $15 THEN now() END, $16, $17, $18, $19, $20, $21, $22)
+          requested_by_type, requested_by_id, callback_url, replay_facts, proposal_trigger_id, external_run_id, requires_two)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, CASE WHEN $15 THEN now() END, $16, $17, $18, $19, $20, $21, $22, $23)
        RETURNING *`,
       [
         randomUUID(),
@@ -623,8 +638,8 @@ export async function proposeAction(
         input.type,
         JSON.stringify(storedTarget),
         JSON.stringify(storedPayload),
-        input.reason,
-        input.compensation == null ? null : JSON.stringify(input.compensation),
+        rationale.reason,
+        rationale.compensation == null ? null : JSON.stringify(rationale.compensation),
         evaluation.tier,
         evaluation.reason,
         status,
@@ -639,6 +654,7 @@ export async function proposeAction(
         JSON.stringify(replayFacts),
         input.proposalTriggerId ?? null,
         input.externalRunId ?? null,
+        requiresTwo,
       ],
     );
     const action = toAction(inserted.rows[0]!);
@@ -650,11 +666,10 @@ export async function proposeAction(
       caseId: action.caseId,
       payload: {
         ...(input.externalRunId && { externalRunId: input.externalRunId }),
+        ...(requiresTwo && { requiredHumanApprovals: 2 }),
         type: action.type,
-        target: action.target,
-        payload: action.payload,
-        reason: action.reason,
-        compensation: action.compensation,
+        contentSha256: evidenceHash({ target: action.target, payload: action.payload }),
+        rationaleSha256: evidenceHash({ reason: action.reason, compensation: action.compensation }),
       },
     });
     await appendAudit(client, {
@@ -696,11 +711,13 @@ export async function proposeAction(
           : {}),
       },
     });
+    await enqueueNotices(client, action, notices);
     return { action, tripped };
   });
 }
 
 export interface AmendActionInput {
+  notices?: NoticeTargets;
   target: JsonObject;
   payload: JsonObject;
   /** Rates the amended version inside the transaction under the active policy lock; throws PermissionError if refused. */
@@ -711,8 +728,8 @@ export interface AmendActionInput {
 
 /**
  * Replaces a queued action's target and payload with a person's amended version (ADR 0011). The
- * version the agent proposed is kept on the first amendment; `action.amended` records before and
- * after. Any open email approval codes for the previous version are invalidated in the same
+ * version the agent proposed is kept on the first amendment. `action.amended` binds both versions
+ * by hash. Any open email approval codes for the previous version are invalidated in the same
  * transaction so nobody can approve an amended payload by replying to an outdated email.
  */
 export async function amendAction(pool: Pool, id: string, input: AmendActionInput): Promise<Action> {
@@ -728,7 +745,7 @@ export async function amendAction(pool: Pool, id: string, input: AmendActionInpu
     const reason = tier === evaluation.tier ? evaluation.reason : before.riskReason;
     const updated = await client.query<ActionRow>(
       `UPDATE actions
-       SET revision = revision + 1, original_target = COALESCE(original_target, target),
+       SET revision = revision + 1, first_approval_by = NULL, original_target = COALESCE(original_target, target),
            original_payload = COALESCE(original_payload, payload),
            target = $2, payload = $3, risk_tier = $4, risk_reason = $5, policy_version = $6,
            amended_by_type = $7, amended_by_id = $8, amended_at = now(), amendment_comment = $9, updated_at = now()
@@ -756,17 +773,21 @@ export async function amendAction(pool: Pool, id: string, input: AmendActionInpu
       policyVersion: evaluation.policyVersion,
       payload: {
         revision: action.revision,
-        before: { target: before.target, payload: before.payload },
-        after: { target: action.target, payload: action.payload },
+        beforeSha256: evidenceHash({ target: before.target, payload: before.payload }),
+        afterSha256: evidenceHash({ target: action.target, payload: action.payload }),
         tier: action.riskTier,
         comment: input.comment,
       },
     });
+    await enqueueNotices(client, action, input.notices);
     return action;
   });
 }
 
 export interface DecideActionInput {
+  requiresTwo?: boolean;
+  /** Recheck both voters' current deployment grants and live roles under the action lock. */
+  mayApprove?: (id: string, role: Role) => boolean;
   revision: number | undefined;
   approve: boolean;
   by: Actor;
@@ -803,6 +824,15 @@ export async function decideAction(pool: Pool, id: string, input: DecideActionIn
     if (!row) throw new NotFoundError('Action', id);
     const to: ActionStatus = input.approve ? 'approved' : 'rejected';
     if (row.status !== 'queued') throw new ConflictError(`Action ${id} is ${row.status}, not queued`);
+    if (input.channel === 'slack' || input.channel === 'teams') {
+      // Recheck under lock. An unlink, downgrade or deactivation may have raced the callback.
+      const verified = await client.query(
+        `SELECT id FROM users WHERE id=$1 AND status='active' AND role IN ('admin','approver') AND
+         CASE WHEN $2='slack' THEN verified_slack_id=$3 ELSE lower(verified_teams_id)=lower($3) END FOR SHARE`,
+        [input.by.id, input.channel, input.viaExternalUserId],
+      );
+      if (input.by.type !== 'human' || !verified.rowCount) throw new PermissionError('Chat approval identity is no longer authorized');
+    }
     if (input.revision !== row.revision) {
       throw new ConflictError('Decision revision missing or stale. Refresh and review the current action.');
     }
@@ -811,7 +841,32 @@ export async function decideAction(pool: Pool, id: string, input: DecideActionIn
       throw new ConflictError('This workflow approval has timed out.');
     }
     assertTransition(row.status, to);
-    if (input.approve && row.risk_tier === 'T3') await assertFourEyes(client, id, input.by);
+    const needsTwo = row.requires_two || input.requiresTwo;
+    if (input.approve && (row.risk_tier === 'T3' || needsTwo)) await assertFourEyes(client, id, input.by);
+    if (input.approve && needsTwo) {
+      if (input.by.type !== 'human' || !input.mayApprove) throw new PermissionError('Two authorized people must approve this revision');
+      const voters = await client.query<{ id: string; role: Role }>(
+        "SELECT id, role FROM users WHERE id IN ($1, $2) AND status = 'active' ORDER BY id FOR SHARE",
+        [input.by.id, row.first_approval_by],
+      );
+      const eligible = voters.rows.filter(user => input.mayApprove?.(user.id, user.role)).map(user => user.id);
+      if (!eligible.includes(input.by.id)) throw new PermissionError('You cannot approve this revision');
+      if (row.first_approval_by === input.by.id) throw new ConflictError('Another person must provide the second approval');
+      if (!row.first_approval_by || !eligible.includes(row.first_approval_by)) {
+        const vote = await client.query<ActionRow>(
+          'UPDATE actions SET requires_two = true, first_approval_by = $2, updated_at = now() WHERE id = $1 RETURNING *',
+          [id, input.by.id],
+        );
+        const recorded = vote.rows[0];
+        if (!recorded) throw new NotFoundError('Action', id);
+        await appendAudit(client, {
+          actor: input.by, eventType: 'action.approval_recorded', subject: { type: 'action', id },
+          caseId: row.case_id, policyVersion: row.policy_version,
+          payload: { revision: row.revision, comment: input.comment ?? null, replaced: row.first_approval_by },
+        });
+        return toAction(recorded);
+      }
+    }
 
     const updated = await client.query<ActionRow>(
       `UPDATE actions
@@ -833,6 +888,7 @@ export async function decideAction(pool: Pool, id: string, input: DecideActionIn
         comment: action.decision?.comment ?? null,
         tier: action.riskTier,
         channel: input.channel ?? 'console',
+        ...(row.first_approval_by && { firstApprovalBy: row.first_approval_by }),
         ...(input.viaMessageId ? { viaMessageId: input.viaMessageId } : {}),
         ...(input.viaExternalUserId ? { viaExternalUserId: input.viaExternalUserId } : {}),
       },
@@ -841,14 +897,38 @@ export async function decideAction(pool: Pool, id: string, input: DecideActionIn
   });
 }
 
-/** Where to report back about an action, if its proposer asked for it (ADR 0024). */
-export async function callbackUrlOf(pool: Pool, actionId: string): Promise<string | null> {
-  const result = await pool.query<{ callback_url: string | null }>('SELECT callback_url FROM actions WHERE id = $1', [actionId]);
-  return result.rows[0]?.callback_url ?? null;
+/** A resume URL can advance another workflow. Consume it before dispatch, once (ADR 0054). */
+export async function reserveCallback(pool: Pool, reader: string, seq: number, id: string) {
+  return withTransaction(pool, async client => {
+    const advanced = await client.query(
+      'UPDATE audit_cursors SET last_seq=$2, updated_at=now() WHERE reader=$1 AND last_seq < $2', [reader, seq],
+    );
+    if (!advanced.rowCount) return null;
+    const result = await client.query<{ url: string; caseId: string }>(
+      'SELECT callback_url AS url, case_id AS "caseId" FROM actions WHERE id=$1 AND callback_url IS NOT NULL FOR UPDATE', [id],
+    );
+    const callback = result.rows[0];
+    if (!callback) return null;
+    await client.query('UPDATE actions SET callback_url=NULL WHERE id=$1', [id]);
+    await appendAudit(client, {
+      actor: EXECUTOR, subject: { type: 'action', id }, caseId: callback.caseId, eventType: 'callback.started', payload: { seq },
+    });
+    return callback;
+  });
+}
+
+export async function finishCallback(pool: Pool, id: string, caseId: string, seq: number, sent: boolean) {
+  await withTransaction(pool, async client => {
+    await appendAudit(client, {
+      actor: EXECUTOR, subject: { type: 'action', id }, caseId, eventType: sent ? 'callback.sent' : 'callback.unconfirmed', payload: { seq },
+    });
+  });
 }
 
 export async function getAction(pool: Pool, id: string): Promise<Action> {
-  const result = await pool.query<ActionRow>('SELECT * FROM actions WHERE id = $1', [id]);
+  const result = await pool.query<ActionRow>(
+    'SELECT a.*, c.repository FROM actions a JOIN cases c ON c.id = a.case_id WHERE a.id = $1', [id],
+  );
   const row = result.rows[0];
   if (!row) throw new NotFoundError('Action', id);
   return toAction(row);
@@ -861,13 +941,14 @@ export interface ActionQuery {
 }
 
 /** Oldest first, so a queue is worked through in arrival order. */
-export async function listActions(pool: Pool, query: ActionQuery = {}): Promise<Action[]> {
+export async function listActions(pool: Pool, query: ActionQuery = {}, repositories?: readonly string[]): Promise<Action[]> {
   const result = await pool.query<ActionRow>(
-    `SELECT * FROM actions
-     WHERE ($1::text IS NULL OR status = $1) AND ($2::uuid IS NULL OR case_id = $2)
-     ORDER BY created_at, id
+    `SELECT a.*, c.repository FROM actions a JOIN cases c ON c.id = a.case_id
+     WHERE ($1::text IS NULL OR a.status = $1) AND ($2::uuid IS NULL OR a.case_id = $2)
+       AND ($4::text[] IS NULL OR c.repository = ANY($4))
+     ORDER BY a.created_at, a.id
      LIMIT $3`,
-    [query.status ?? null, query.caseId ?? null, query.limit ?? 200],
+    [query.status ?? null, query.caseId ?? null, query.limit ?? 200, repositories],
   );
   return result.rows.map(toAction);
 }

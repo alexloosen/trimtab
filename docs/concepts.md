@@ -34,7 +34,21 @@ The name comes from the trim tab, the small flap on a rudder that keeps a large 
 | **Audit log** | Append-only and hash-chained (each entry contains the previous entry's hash), so it is tamper-evident. It records who did what, why, under which policy. |
 | **Incident** | A failure detected by a rule or a human. It goes through contain, fix, postmortem and policy adjustment. |
 
+## Project access
+
+A tenant can share its policy, audit chain and administrators across several projects. In a [restricted tenant](pilot-runbook.md#authority), each new project case belongs to one repository for its lifetime. Actions, runs and evidence inherit the case's repository. An agent credential belongs to one project. A person's role in each project can only grant permissions within their current account role.
+
+The deployment owner can require two people to approve particular operations, even when policy normally permits them automatically. The first approval records a vote and leaves the proposal waiting. A second eligible person must approve the same revision before it can run. An edit clears the vote. Policy changes always require an independent administrator in a restricted tenant.
+
+## Case content and audit evidence
+
+The case is where reviewers read messages, proposed changes and outcomes. The audit history records who acted, when, under which policy and which content they reviewed. A content hash lets someone check a known copy against that history. It cannot reconstruct an intermediate edit. Existing historical events retain their original format.
+
+A project restriction also limits what can be stored or streamed. Recognized sensitive values are filtered from narrative text. Unsafe executable input is blocked. See [what is shared with each recipient](data-handling.md) before connecting a model or service.
+
 ## Risk-tiered approvals
+
+An approver signs in to one tenant. For a company trial, a trusted gateway verifies MFA and Trimtab applies the mapped user's current permissions. Decisions stay in the console. Where chat decisions are enabled, a person [verifies ownership](reference.md#chat-ownership) with a signed chat reply and a separate confirmation in the same browser session. Removing the link or disabling the account stops future chat decisions.
 
 Every action is rated on five axes. The highest axis determines the tier; a policy can raise or lower it.
 
@@ -78,10 +92,18 @@ Every step writes to the audit log. At the end, the case shows on one page who d
 
 ## What a review covers
 
+When the installation requires [isolated jobs](pilot-runbook.md#isolated-jobs), a queued reviewer carries the PR number and commit that caused the review. If the branch moves before checkout, the run stops. A new review must cover the new head. The reviewer can inspect code and submit a verdict without receiving a GitHub credential.
+
+A coding job may end while its proposed push waits for a decision. Trimtab keeps a verified copy of the proposed commit in its local repository. The disposable checkout disappears. Approval still applies to that exact SHA even if someone changes another working copy.
+
 A decision belongs to the revision shown to the reviewer. Editing a queued plan creates a new revision. Previous decisions, links and automated reviews cannot authorize it. A merge also names the repository, PR, base and reviewed head commit. Check the current head and independent evidence again when authorizing the merge. A comment records feedback without granting formal approval.
 
 ## What counts as delivered
 
-A simulated action records what would have happened in the Outbox. A required unavailable connector leaves the action waiting. A failed or interrupted real action may need reconciliation. Look up its effect ID before proposing a replacement.
+A simulated action records what would have happened in the Outbox. A required unavailable connector leaves the action waiting. A real action can fail locally after the provider accepted it. Trimtab checks for a receipt using the original action ID. If the result is still uncertain, open **Actions & Undo** and [verify the provider outcome](shared-setup.md#check-an-uncertain-action). Recording what happened preserves the failed attempt. A replacement needs its own proposal and policy decision.
+
+Approval notices, pull request notices and artifact indexing can fail independently. Trimtab retries those jobs on their own. A late or duplicate notification never grants permission to repeat a delivered action.
 
 For a separate release project, a merge leaves the case awaiting CI evidence. The same artifact must pass testing, deployment and verification before delivery. A deployment rollback restores a previous build. Reverting source code is a separate action. [Release contract](reference.md#release-evidence).
+
+With [Docker staging](pilot-runbook.md#docker-staging), a person can approve switching from the recorded healthy image to the exact image tested by CI. The switch can succeed even if the new version fails its health check. That failure blocks delivery and the case identifies the previous image. A separate approval and a linked incident let the operator restore it. The restored image and probe result remain visible alongside the failed release.

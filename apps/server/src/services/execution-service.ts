@@ -1,5 +1,6 @@
 import {
   caseReference,
+  ConflictError,
   commitsIn,
   EXECUTOR,
   WORKFLOW_WRITE,
@@ -22,8 +23,7 @@ import {
   expireWorkflowApprovals,
   settleWorkflowWrite,
   completeAction,
-  dueFollowups,
-  recordFollowup,
+  pullRequestForAction,
   operationalMetrics,
   failAction,
   getAction,
@@ -35,14 +35,16 @@ import {
   recordOutgoingMessage,
   syncOpenPullRequestsForPush,
   trackPullRequest,
+  unconfirmedCopy,
   upsertCaseArtifact,
   type Pool,
 } from '@trimtab/db';
+import { deliverFollowups } from './followup-service.ts';
 
 export interface ExecutionOptions {
   /** How often to look for approved actions, on top of being kicked after every approval. */
   pollMs: number;
-  /** An execution that started this long ago without finishing is assumed crashed and retried. */
+  /** After this delay, check a claim for a receipt. Only the simulated outbox can execute again. */
   staleAfterSeconds: number;
   /** Where to report unexpected errors of the background loop. */
   onError: (error: unknown) => void;
@@ -54,14 +56,10 @@ export const DEFAULT_EXECUTION_OPTIONS: ExecutionOptions = {
   onError: (error) => console.error('Executor error:', error),
 };
 
-/**
- * Carries out approved actions through their connectors (ADR 0006): approved → executing →
- * executed | failed, each step audited. Only interrupted simulations are retried automatically.
- */
 /** What other services hear about from execution. */
 export interface ExecutionHooks {
   checkDelivery?: (action: Action) => Promise<void>;
-  retryNotice?: (action: Action, recipient: string) => Promise<boolean>;
+  retryNotices?: () => Promise<void>;
   requiredRealActions?: readonly string[];
   beforeMerge?: (action: Action) => Promise<void>;
   /** An action opened a pull request that is new to Trimtab, e.g. to tell people it waits for review. */
@@ -72,15 +70,18 @@ export interface ExecutionHooks {
   planReviewed?: (action: Action) => void;
 }
 
+/** Dispatch approved actions once. Recovery rechecks evidence for the original attempt (ADR 0054). */
 export class ExecutionService {
   readonly #pool: Pool;
   readonly #catalog: ConnectorCatalog;
   readonly #options: ExecutionOptions;
   readonly #hooks: ExecutionHooks;
   readonly #modes = new Map<string, ExecutionMode>();
+  readonly #connectors = new Map<string, string>();
   readonly #held: string[];
   #timer: ReturnType<typeof setInterval> | undefined;
   #draining: Promise<void> | undefined;
+  #following: Promise<void> | undefined;
   #kickedWhileDraining = false;
 
   constructor(pool: Pool, catalog: ConnectorCatalog, options: ExecutionOptions = DEFAULT_EXECUTION_OPTIONS, hooks: ExecutionHooks = {}) {
@@ -90,6 +91,7 @@ export class ExecutionService {
     this.#hooks = hooks;
     const required = new Set(hooks.requiredRealActions);
     for (const { type } of catalog.specs()) {
+      this.#connectors.set(type, catalog.connectorFor(type).id);
       const original = undoneTypeOf(type) ?? type;
       const internal = ['plan.propose', 'plan.review', 'policy.change'].includes(original);
       const strict = required.has(type) || required.has(original);
@@ -115,61 +117,71 @@ export class ExecutionService {
   async runOnce(): Promise<Action | null> {
     await expireWorkflowApprovals(this.#pool);
     const simulated = [...this.#modes].filter(([, mode]) => mode === 'simulated').map(([type]) => type);
-    const claim = await claimNextAction(this.#pool, this.#options.staleAfterSeconds, this.#held, simulated);
+    const claim = await claimNextAction(this.#pool, this.#options.staleAfterSeconds, this.#held, simulated, this.#connectors);
     if (!claim) return null;
     const { action, reconcile } = claim;
     const mode = this.modeFor(action.type);
-    let result: ConnectorResult | null | undefined;
+    let result: ConnectorResult | null = null;
+    let uncertain = reconcile;
+    let problem = 'Unknown outcome. Reconcile effect ' + action.id + ' with the provider before proposing any replacement.';
     try {
       if (!reconcile) await this.#hooks.checkDelivery?.(action);
       if (!reconcile && action.type === 'pr.merge') await this.#hooks.beforeMerge?.(action);
       if (mode === 'unavailable') throw new Error('Connector unavailable for ' + action.type);
       const connector = this.#catalog.connectorFor(action.type);
+      if (!reconcile && mode === 'real' && !this.#catalog.isReadOnly(action.type)) {
+        const earlier = await unconfirmedCopy(this.#pool, action);
+        if (earlier) throw new ConflictError('An identical action has an unconfirmed outcome. Check action ' + earlier + ' first.');
+      }
+      if (reconcile && action.execution?.connectorId && action.execution.connectorId !== connector.id) {
+        throw new Error('The original connector changed. Reconcile the original delivery before replacing it.');
+      }
       const context = await this.#contextFor(action, connector.id);
-      result = reconcile ? await connector.reconcile?.(action, context)
-        : undoneTypeOf(action.type) === null ? await connector.execute(action, context) : await this.#compensate(connector, action, context);
-      if (!result) throw new Error('Unknown outcome. Reconcile effect ' + action.id + ' with the provider before proposing any replacement.');
+      if (!reconcile) {
+        // An exception after dispatch can mean that the provider accepted the request but its reply was lost.
+        try {
+          result = undoneTypeOf(action.type) === null
+            ? await connector.execute(action, context) : await this.#compensate(connector, action, context);
+        } catch (error) {
+          problem = error instanceof Error ? error.message : String(error);
+          uncertain = mode === 'real' && !this.#catalog.isReadOnly(action.type);
+        }
+      }
+      if (uncertain && action.type !== WORKFLOW_WRITE) result = await this.#receipt(action, connector, context);
     } catch (error) {
-      if (action.type === WORKFLOW_WRITE) return settleWorkflowWrite(this.#pool, action.id);
-      return failAction(this.#pool, action.id, error instanceof Error ? error.message : String(error));
+      problem = error instanceof Error ? error.message : String(error);
     }
 
-    // The effect has succeeded. If this commit fails, keep the claim for read-only reconciliation.
-    if (action.type === WORKFLOW_WRITE) return settleWorkflowWrite(this.#pool, action.id);
-    const completed = await completeAction(this.#pool, action.id, result, mode === 'real' && result.simulated ? 'simulated' : mode);
-    try {
-      await this.#recordArtifacts(completed, result);
-    } catch (error) {
-      await recordFollowup(this.#pool, completed, { kind: 'artifacts', recipient: '' }, 'failed');
-      this.#options.onError(error);
-    }
+    // Keep storage failures outside the connector catch. The next worker must see the original claim.
+    if (action.type === WORKFLOW_WRITE) return settleWorkflowWrite(this.#pool, action.id, uncertain);
+    if (!result || mode === 'unavailable') return failAction(this.#pool, action.id, problem, uncertain);
+    const completed = await completeAction(this.#pool, action.id, result, mode === 'real' && result.simulated ? 'simulated' : mode, uncertain);
+    await this.#indexArtifacts(completed.id);
     if (completed.type === 'plan.review') this.#hooks.planReviewed?.(completed);
     return completed;
   }
 
-  /** The installation owner runs this independently of external effects. */
-  async retryFollowups(): Promise<void> {
-    for (const task of await dueFollowups(this.#pool)) {
-      const action = await getAction(this.#pool, task.id);
-      if (action.revision !== task.revision) {
-        await recordFollowup(this.#pool, { ...action, revision: task.revision }, task, 'obsolete');
-        continue;
+  async #receipt(action: Action, connector: Connector, context: ExecutionContext): Promise<ConnectorResult | null> {
+    if (action.type === 'pr.open' && connector.id === 'github') {
+      const pull = await pullRequestForAction(this.#pool, action.id);
+      if (pull && pull.caseId === action.caseId && pull.repo === action.target.repo &&
+          pull.head === action.target.head && pull.base === action.target.base) {
+        return { summary: `Tracked ${pull.repo}#${pull.number}`, number: pull.number, url: pull.url, headSha: pull.headSha };
       }
-      let recovered = false;
-      try {
-        if (task.kind === 'artifacts' && action.execution?.result) {
-          await this.#recordArtifacts(action, action.execution.result);
-          recovered = true;
-        } else if (task.kind === 'approval_mail' && this.#hooks.retryNotice) {
-          recovered = await this.#hooks.retryNotice(action, task.recipient);
-        }
-      } catch (error) {
-        await recordFollowup(this.#pool, action, task, 'failed');
-        this.#options.onError(error);
-        continue;
-      }
-      await recordFollowup(this.#pool, action, task, recovered ? 'recovered' : 'obsolete');
     }
+    return await connector.reconcile?.(action, { case: context.case }) ?? null;
+  }
+
+  async #indexArtifacts(actionId?: string) {
+    await deliverFollowups(this.#pool, ['artifacts'], async action => {
+      if (action.status !== 'executed' || !action.execution?.result) return 'obsolete';
+      await this.#recordArtifacts(action, action.execution.result);
+      return 'sent';
+    }, this.#options.onError, actionId);
+  }
+
+  async retryFollowups(): Promise<void> {
+    await Promise.all([this.#indexArtifacts(), this.#hooks.retryNotices?.()]);
   }
 
   /** Records structured Git and external ticket artifacts produced by an executed action. */
@@ -310,7 +322,10 @@ export class ExecutionService {
       recordInOutbox: (summary) => recordOutboxEntry(pool, action, connectorId, summary),
       recordSentMessage: (message) => recordOutgoingMessage(pool, caseOfAction.id, message, EXECUTOR),
       recordPullRequest: async (pullRequest) => {
-        if (await trackPullRequest(pool, caseOfAction.id, action.id, pullRequest, EXECUTOR)) this.#hooks.pullRequestTracked?.(action, pullRequest);
+        const notice = this.#hooks.pullRequestTracked ? { revision: action.revision, draft: pullRequest.draft } : undefined;
+        if (await trackPullRequest(pool, caseOfAction.id, action.id, pullRequest, EXECUTOR, notice)) {
+          this.#hooks.pullRequestTracked?.(action, pullRequest);
+        }
       },
       recordPullRequestReview: async (review) => {
         const updated = await recordAutomatedPullRequestReview(pool, review, EXECUTOR);
@@ -339,6 +354,10 @@ export class ExecutionService {
   /** Asks the background loop to run now. Does nothing unless start() was called. */
   kick(): void {
     if (!this.#timer) return;
+    // Slow or unavailable notice providers must not stall the executor.
+    if (!this.#following) {
+      this.#following = this.retryFollowups().catch(this.#options.onError).finally(() => { this.#following = undefined; });
+    }
     if (this.#draining) {
       this.#kickedWhileDraining = true;
       return;
@@ -347,7 +366,6 @@ export class ExecutionService {
       try {
         do {
           this.#kickedWhileDraining = false;
-          await this.retryFollowups();
           await this.drain();
         } while (this.#kickedWhileDraining);
       } catch (error) {
@@ -362,7 +380,7 @@ export class ExecutionService {
   async stop(): Promise<void> {
     clearInterval(this.#timer);
     this.#timer = undefined;
-    await this.#draining;
+    await Promise.all([this.#draining, this.#following]);
   }
 
   /** What the simulated outbox connector has done, newest first. */

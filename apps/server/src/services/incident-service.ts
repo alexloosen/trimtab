@@ -3,6 +3,7 @@ import {
   incidentReference,
   POSTMORTEM_SECTIONS,
   postmortemMarkdown,
+  redactSensitiveText,
   ValidationError,
   type Action,
   type Actor,
@@ -47,7 +48,7 @@ function requireText(value: string, what: string, max: number): string {
   const text = value.trim();
   if (text === '') throw new ValidationError(`${what} is required`);
   if (text.length > max) throw new ValidationError(`${what} has at most ${max} characters`);
-  return text;
+  return redactSensitiveText(text);
 }
 
 /** Ignores that a switch is in the state we want already, e.g. because someone else released it first. */
@@ -93,7 +94,7 @@ export class IncidentService {
 
   async open(command: OpenIncidentCommand): Promise<IncidentDetail> {
     const title = requireText(command.title, 'A title', MAX_TITLE);
-    const summary = command.summary?.trim() ?? '';
+    const summary = redactSensitiveText(command.summary?.trim() ?? '');
     if (summary.length > MAX_TEXT) throw new ValidationError(`A summary has at most ${MAX_TEXT} characters`);
     const agentId = command.agentId ?? null;
     if (command.pauseAgent && !agentId) throw new ValidationError('Name the agent to pause');
@@ -168,7 +169,7 @@ export class IncidentService {
       POSTMORTEM_SECTIONS.map(({ key, title }) => {
         const value = (text[key] ?? '').trim();
         if (value.length > MAX_TEXT) throw new ValidationError(`${title} has at most ${MAX_TEXT} characters`);
-        return [key, value];
+        return [key, redactSensitiveText(value)];
       }),
     ) as PostmortemText;
     requireText(cleaned.summary, 'A summary', MAX_TEXT);
@@ -182,7 +183,7 @@ export class IncidentService {
     const incident = await this.get(id);
     const reference = incidentReference(incident.number);
     if (!incident.postmortem) throw new ValidationError(`${reference} has no postmortem yet`);
-    return { reference, markdown: postmortemMarkdown(reference, incident, incident.postmortem) };
+    return { reference, markdown: redactSensitiveText(postmortemMarkdown(reference, incident, incident.postmortem)) };
   }
 
   /**

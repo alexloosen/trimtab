@@ -4,7 +4,7 @@ import { createServer, type Server } from 'node:http';
 import { after, before, beforeEach, test } from 'node:test';
 import type { Action, AuditEntry } from '@trimtab/core';
 import { createPool, createUser, migrate, recordLoginSuccess, type Pool } from '@trimtab/db';
-import { resetDatabase, testDatabaseUrl } from '@trimtab/db/testing';
+import { expireChatLinks, resetDatabase, testDatabaseUrl } from '@trimtab/db/testing';
 import type { FastifyInstance } from 'fastify';
 import { buildApp } from '../src/app.ts';
 import { loadConfig, loadPolicy } from '../src/config.ts';
@@ -172,22 +172,116 @@ test('card builders render Approve/Reject buttons for T2 and console-only links 
   assert.match(JSON.stringify(teamsT3), /Action\.OpenUrl/);
 });
 
+type Member = keyof typeof sessions;
+type Channel = 'slack' | 'teams';
+
+async function startLink(who: Member, channel: Channel) {
+  const request = await app.inject({ method: 'POST', url: '/api/auth/chat-links/' + channel + '/start', headers: authHeaders(who) });
+  assert.equal(request.statusCode, 201);
+  assert.equal(request.headers['cache-control'], 'no-store');
+  return request.json<{ id: string; code: string }>();
+}
+
+function reply(channel: Channel, code: string, user: string, valid = true, tenant = '') {
+  const body = channel === 'slack' ? new URLSearchParams({ command: '/trimtab-link', user_id: user, text: code }).toString()
+    : JSON.stringify({ command: 'trimtab-link', code, userId: user });
+  const signatures = channel === 'slack' ? signSlack(body) : signTeams(body);
+  return app.inject({ method: 'POST', url: '/api/integrations/' + tenant + channel + '/link',
+    headers: { 'content-type': channel === 'slack' ? 'application/x-www-form-urlencoded' : 'application/json', ...(valid && signatures) },
+    payload: body });
+}
+
+function confirm(who: Member, channel: Channel, id: string) {
+  return app.inject({ method: 'POST', url: '/api/auth/chat-links/' + channel + '/confirm', headers: authHeaders(who), payload: { id } });
+}
+
+async function link(who: Member, channel: Channel, externalId: string) {
+  const { id, code } = await startLink(who, channel);
+  assert.equal((await reply(channel, code, externalId)).statusCode, 200);
+  assert.equal((await confirm(who, channel, id)).statusCode, 200);
+}
+
+test('self-service and administrator contact edits cannot grant unverified chat authority', async () => {
+  for (const url of ['/api/auth/contact', '/api/users/approver/contact']) {
+    const response = await app.inject({ method: 'POST', url, headers: authHeaders('admin'),
+      payload: { email: null, notifyByEmail: false, slackUserId: 'FORGED' } });
+    assert.equal(response.statusCode, 400);
+  }
+  assert.equal((await app.inject({ method: 'POST', url: '/api/auth/chat-links/slack/start' })).statusCode, 401);
+});
+
+test('a chat link needs one signed reply and confirmation from the originating live session', async () => {
+  const { id, code } = await startLink('approver', 'slack');
+  const status = () => app.inject({ method: 'GET', url: '/api/auth/chat-links', headers: authHeaders('approver') });
+  assert.ok(!(await status()).body.includes(code));
+  assert.equal((await confirm('approver', 'slack', id)).statusCode, 409);
+  assert.equal((await reply('slack', code, 'U_TEST', false)).statusCode, 401);
+  assert.equal((await reply('slack', code, 'U_TEST', true, 'unknown/')).statusCode, 401);
+  assert.equal((await reply('teams', code, 'U_TEST')).statusCode, 409);
+  const responses = await Promise.all([reply('slack', code, 'U_TEST'), reply('slack', code, 'U_TEST')]);
+  assert.deepEqual(responses.map(res => res.statusCode).sort(), [200, 409]);
+  assert.equal((await confirm('admin', 'slack', id)).statusCode, 409);
+  const original = sessions.approver;
+  sessions.approver = newToken('tts_');
+  await recordLoginSuccess(pool, { userId: 'approver', sessionTokenHash: hashToken(sessions.approver), expiresAt: new Date(Date.now() + 60000) });
+  assert.equal((await confirm('approver', 'slack', id)).statusCode, 409);
+  sessions.approver = original;
+  const state = (await status()).json()[0];
+  assert.equal(state.linkedId, null);
+  assert.equal(state.pending.externalUserId, 'U_TEST');
+  assert.equal((await confirm('approver', 'slack', id)).statusCode, 200);
+  assert.equal((await confirm('approver', 'slack', id)).statusCode, 409);
+  assert.equal((await status()).json()[0].linkedId, 'U_TEST');
+  const other = await startLink('admin', 'slack');
+  assert.equal((await reply('slack', other.code, 'U_TEST')).statusCode, 200);
+  assert.equal((await confirm('admin', 'slack', other.id)).statusCode, 409);
+  const unlink = await app.inject({ method: 'DELETE', url: '/api/auth/chat-links/slack', headers: authHeaders('approver') });
+  assert.equal(unlink.statusCode, 200);
+  assert.equal((await status()).json()[0].linkedId, null);
+  assert.equal((await reply('slack', code, 'U_TEST')).statusCode, 409);
+  const audit = await app.inject({ method: 'GET', url: '/api/audit', headers: authHeaders('admin') });
+  assert.match(audit.body, /user.chat_linked/);
+  assert.match(audit.body, /user.chat_unlinked/);
+  assert.ok(!audit.body.includes(code) && !audit.body.includes(hashToken(code)));
+});
+
+test('replacement, expiry and deactivation invalidate pending challenges and previously linked accounts', async () => {
+  const old = await startLink('approver', 'teams');
+  const fresh = await startLink('approver', 'teams');
+  assert.equal((await reply('teams', old.code, 'teams-test')).statusCode, 409);
+  await expireChatLinks(pool);
+  assert.equal((await reply('teams', fresh.code, 'teams-test')).statusCode, 409);
+  await link('approver', 'teams', 'teams-test');
+  const pending = await startLink('approver', 'slack');
+  for (const status of ['disabled', 'active']) {
+    const response = await app.inject({ method: 'PATCH', url: '/api/users/approver', headers: authHeaders('admin'), payload: { status } });
+    assert.equal(response.statusCode, 200);
+    assert.equal(response.json().teamsUserId, null);
+  }
+  assert.equal((await reply('slack', pending.code, 'U_TEST')).statusCode, 409);
+  assert.equal((await confirm('approver', 'slack', pending.id)).statusCode, 401);
+});
+
+test('a late confirmation fails and an administrator can revoke a verified Teams link', async () => {
+  const challenge = await startLink('approver', 'teams');
+  await reply('teams', challenge.code, 'Teams-Approver');
+  await expireChatLinks(pool);
+  assert.equal((await confirm('approver', 'teams', challenge.id)).statusCode, 409);
+  await link('approver', 'teams', 'Teams-Approver');
+  const duplicate = await startLink('admin', 'teams');
+  await reply('teams', duplicate.code, 'teams-approver');
+  assert.equal((await confirm('admin', 'teams', duplicate.id)).statusCode, 409);
+  const remove = (who: Member) => app.inject({ method: 'DELETE', url: '/api/users/approver/chat-links/teams', headers: authHeaders(who) });
+  assert.equal((await remove('auditor')).statusCode, 403);
+  assert.equal((await remove('admin')).statusCode, 200);
+  const current = await app.inject({ method: 'GET', url: '/api/auth/session', headers: authHeaders('approver') });
+  assert.equal(current.json().user.teamsUserId, null);
+});
+
 test('queued T2 actions deliver Slack & Teams cards and signed callbacks decide them with verified user mapping and audit trail', async () => {
-  // Link Slack and Teams IDs to approver, and Slack ID to auditor.
-  const linkApprover = await app.inject({
-    method: 'POST',
-    url: '/api/users/approver/contact',
-    headers: authHeaders('admin'),
-    payload: { email: 'approver@example.test', notifyByEmail: false, slackUserId: 'U_APPROVER', teamsUserId: 'teams-approver-1' },
-  });
-  assert.equal(linkApprover.statusCode, 200, linkApprover.body);
-  const linkAuditor = await app.inject({
-    method: 'POST',
-    url: '/api/users/auditor/contact',
-    headers: authHeaders('admin'),
-    payload: { email: 'auditor@example.test', notifyByEmail: false, slackUserId: 'U_AUDITOR' },
-  });
-  assert.equal(linkAuditor.statusCode, 200, linkAuditor.body);
+  await link('approver', 'slack', 'U_APPROVER');
+  await link('approver', 'teams', 'teams-approver-1');
+  await link('auditor', 'slack', 'U_AUDITOR');
 
   // Register agent and open a case.
   const agentRes = await app.inject({

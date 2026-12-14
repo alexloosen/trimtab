@@ -17,6 +17,7 @@ import { NOTHING_STORED, type StoredConfiguration } from './settings/stored.ts';
 import { seedDemo } from './demo.ts';
 import { checkedPolicy, createServices, FileAnchorSink, StoredPolicy, type AgentWithToken, type Services, type UserWithPassword } from './services/index.ts';
 import { readStoredConfiguration } from './tenant-assembly.ts';
+import { backupDatabase, rehearseRecovery, verifyRecovery } from './services/recovery-service.ts';
 import { configForTenant } from './tenant-config.ts';
 import { servicesForTenant } from './tenant-services.ts';
 
@@ -24,6 +25,9 @@ const USAGE = `Usage: trimtab <command>
 
 Commands:
   db migrate                              Apply pending migrations to the shared schema and every tenant
+  db backup <new-directory> <container>   Back up an offline installation and authenticate its recovery manifest
+  db rehearse <directory>                 Restore, upgrade and verify in disposable local Postgres
+  db verify-recovery <directory>          Check an offline, migrated installation against its backup
   tenant add <id> --name <name>           Add a tenant: its own schema, policy, people and audit log
   tenant list                             List the installation's tenants
   audit verify                            Check the hash chain and the anchors (exit code 1 if broken)
@@ -57,7 +61,7 @@ Commands:
   user disable <id> | enable <id>         Block or unblock logging in; disabling ends all sessions
   user reset-password <id>                Set a new random password, printed once; ends all sessions
 
-Every command works on one tenant: the default one, or the one --tenant <id> names.
+Database commands cover the entire installation. Use --tenant <id> for tenant-specific commands.
 
 Day-to-day management happens in the console, including the first admin of a fresh installation
 (with the setup code the server writes out) and the configuration. The CLI is for recovery; it needs
@@ -377,6 +381,22 @@ async function run(argv: string[]): Promise<number> {
   });
   const name = positionals.slice(0, 2).join(' ');
   const filesOnly = values['files-only'] === true;
+
+  if (!values.help && (name === 'db backup' || name === 'db rehearse' || name === 'db verify-recovery')) {
+    const [, , directory, container = ''] = positionals;
+    if (!directory || Object.keys(values).length || (name === 'db backup' ? !container || positionals.length !== 4 : positionals.length !== 3)) {
+      throw new UsageError(`trimtab ${name} <directory>${name === 'db backup' ? ' <container>' : ''}`);
+    }
+    if (name !== 'db rehearse' && !process.env.DATABASE_URL) throw new UsageError(`Set DATABASE_URL before running ${name}.`);
+    const config = loadInstallationConfig();
+    const { box } = await SecretBox.load(process.env.TRIMTAB_SECRET_KEY, config.secretKeyFile, 'require');
+    const inputs = { directory, box, anchorFile: config.anchorFile };
+    const result = name === 'db rehearse' ? await rehearseRecovery(inputs)
+      : name === 'db verify-recovery' ? await verifyRecovery(inputs, config.databaseUrl)
+      : await backupDatabase(inputs, config.databaseUrl, container);
+    console.log(JSON.stringify(result));
+    return 0;
+  }
 
   if (name === 'demo reset') {
     if (!values.yes) throw new UsageError('trimtab demo reset --yes [--main]   (deletes all data in the _demo database)');

@@ -301,6 +301,16 @@
 .execution.done { color: var(--ok); }
 .execution.failed { color: var(--danger); }
 
+.effect-recovery {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.effect-recovery .field select {
+  min-width: 0;
+  width: 100%;
+}
+
 /* Messages, PRs, Outbox */
 
 .message {

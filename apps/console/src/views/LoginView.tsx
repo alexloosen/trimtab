@@ -2,7 +2,7 @@ import type { User } from '@trimtab/core';
 import { useEffect, useState, type FormEvent } from 'react';
 import { activeTenantId, api, type TenantRef } from '../api.ts';
 
-type OnLogin = (user: User, tenant: TenantRef, firstAdmin?: boolean) => void;
+type OnLogin = (user: User, tenant: TenantRef, method: 'setup' | 'gateway' | 'password') => void;
 
 /**
  * A fresh installation (ADR 0030): whoever runs the server reads the setup code from the file the
@@ -27,7 +27,7 @@ function FirstAdminForm({ onLogin }: { onLogin: OnLogin }) {
     setError(null);
     try {
       const session = await api.createFirstAdmin({ setupCode: setupCode.trim(), id: id.trim().toLowerCase(), displayName: displayName.trim(), password });
-      onLogin(session.user, session.tenant, true);
+      onLogin(session.user, session.tenant, 'setup');
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
       setBusy(false);
@@ -100,7 +100,7 @@ function LoginForm({ onLogin, gateway }: { onLogin: OnLogin; gateway: boolean })
     setError(null);
     try {
       const session = gateway ? await api.gatewayLogin(tenant.trim().toLowerCase()) : await api.login(tenant.trim().toLowerCase(), userId, password);
-      onLogin(session.user, session.tenant);
+      onLogin(session.user, session.tenant, gateway ? 'gateway' : 'password');
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
       setPassword('');

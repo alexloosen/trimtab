@@ -21,11 +21,12 @@ export class SecretBox {
 
   /**
    * The installation's key: `TRIMTAB_SECRET_KEY` if set, else the one in `file`, which is created
-   * with a new key on first start, so secrets can be set in the console without a setup step.
+   * with a new key on first start. A provisioned installation must stop if it loses the key.
    */
-  static async load(value: string | undefined, file: string): Promise<{ box: SecretBox; created: boolean }> {
+  static async load(value: string | undefined, file: string, mode: 'create' | 'require' = 'create'): Promise<{ box: SecretBox; created: boolean }> {
     if (value) return { box: new SecretBox(Buffer.from(value, 'base64')), created: false };
     if (existsSync(file)) return { box: new SecretBox(Buffer.from((await readFile(file, 'utf8')).trim(), 'base64')), created: false };
+    if (mode === 'require') throw new Error(`Missing ${file}. Restore the settings key before starting the service.`);
     const key = SecretBox.newKey();
     await mkdir(dirname(file), { recursive: true });
     // Readable by the server's account only, where the platform allows it.

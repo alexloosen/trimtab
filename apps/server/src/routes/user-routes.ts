@@ -1,4 +1,4 @@
-import { actorOf, ACTOR_ID_PATTERN_SOURCE, ROLES, type Role, type UserStatus } from '@trimtab/core';
+import { actorOf, ACTOR_ID_PATTERN_SOURCE, CHAT_CHANNELS, ROLES, type Role, type ChatChannel, type UserStatus } from '@trimtab/core';
 import type { FastifyPluginAsync } from 'fastify';
 import { humanOf, requireRole, servicesOf } from './auth.ts';
 
@@ -41,16 +41,22 @@ const UPDATE_USER_BODY = {
   },
 } as const;
 
-/** User management, for admins only. New and reset passwords are returned once. */
+/** User management, for admins only. Only installations with local sign-in issue passwords. */
 export const userRoutes: FastifyPluginAsync = async (api) => {
   const admin = { onRequest: requireRole('admin') };
 
   api.get('/users', admin, async (request) => servicesOf(request).users.list());
 
+  api.delete<{ Params: { id: string; channel: ChatChannel } }>('/users/:id/chat-links/:channel', {
+    ...admin, schema: { params: { ...USER_PARAMS, required: ['id', 'channel'],
+      properties: { ...USER_PARAMS.properties, channel: { enum: CHAT_CHANNELS } } } },
+  }, async request => servicesOf(request).chatApprovals.unlink(request.params.id, request.params.channel, actorOf(humanOf(request).user)));
+
   api.post<{ Body: CreateUserBody }>('/users', { ...admin, schema: { body: CREATE_USER_BODY } }, async (request, reply) => {
     const { id, displayName, role } = request.body;
-    const created = await servicesOf(request).users.create(id, displayName, role, actorOf(humanOf(request).user));
-    return reply.code(201).send(created);
+    const { users, auth } = servicesOf(request);
+    const created = await users.create(id, displayName, role, actorOf(humanOf(request).user));
+    return reply.header('cache-control', 'no-store').code(201).send(auth.gatewayRequired ? { user: created.user } : created);
   });
 
   api.patch<{ Params: { id: string }; Body: UpdateUserBody }>(
@@ -65,9 +71,12 @@ export const userRoutes: FastifyPluginAsync = async (api) => {
     },
   );
 
-  api.post<{ Params: { id: string } }>('/users/:id/reset-password', { ...admin, schema: { params: USER_PARAMS } }, async (request) =>
-    servicesOf(request).users.resetPassword(request.params.id, actorOf(humanOf(request).user)),
-  );
+  api.post<{ Params: { id: string } }>('/users/:id/reset-password', { ...admin, schema: { params: USER_PARAMS } }, async (request, reply) => {
+    const { users, auth } = servicesOf(request);
+    auth.assertLocalPasswordChange();
+    reply.header('cache-control', 'no-store');
+    return users.resetPassword(request.params.id, actorOf(humanOf(request).user));
+  });
 
   api.post<{ Params: { id: string }; Body: ContactBody }>(
     '/users/:id/contact',

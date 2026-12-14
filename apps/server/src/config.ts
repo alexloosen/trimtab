@@ -31,6 +31,8 @@ export interface InstallationConfig {
   setupCodeFile: string;
   /** Where the key for secrets set in the console is kept if TRIMTAB_SECRET_KEY is not set (ADR 0031). */
   secretKeyFile: string;
+  /** A provisioned service must never create a new key if the original goes missing. */
+  requireSettingsKey: boolean;
   /** Where people reach the console, for links in notification mails. */
   publicUrl: string;
   /** Where tenants' configuration files live: `<tenantsDir>/<tenant>.yaml`. */
@@ -69,6 +71,7 @@ export interface Config extends InstallationConfig {
     /** Optional Docker container sandbox defaults (ADR 0036). */
     sandbox: {
       required?: boolean;
+      modelUrl?: string;
       enabled: boolean;
       dockerCommand: string;
       image: string;
@@ -166,14 +169,18 @@ function runnerFrom(env: NodeJS.ProcessEnv): Config['runner'] {
   if (names.length === 0 || unknown.length > 0) {
     throw new Error(`TRIMTAB_RUNNER must be "off" or a comma-separated list of ${AGENT_RUNTIMES.join(', ')}, got "${setting}"`);
   }
+  const required = onOff('TRIMTAB_REQUIRE_ISOLATION', env.TRIMTAB_REQUIRE_ISOLATION, 'off');
   const runtimes: NonNullable<Config['runner']>['runtimes'] = {};
   for (const name of names.filter(isAgentRuntime)) {
     runtimes[name] = {
       ...runtimeCommandOf(name, env),
-      apiKey: apiKeyOf(name, env),
+      apiKey: required ? null : apiKeyOf(name, env),
     };
   }
-  const required = onOff('TRIMTAB_REQUIRE_ISOLATION', env.TRIMTAB_REQUIRE_ISOLATION, 'off');
+  const modelUrl = required ? env.TRIMTAB_ISOLATED_MODEL_URL?.trim() : undefined;
+  if (modelUrl && (!/^https?:\/\/trimtab-model(?::\d+)?\/?$/.test(modelUrl) || !URL.canParse(modelUrl))) {
+    throw new Error('TRIMTAB_ISOLATED_MODEL_URL must be an HTTP(S) origin on trimtab-model');
+  }
   const image = required ? env.TRIMTAB_ISOLATED_IMAGE?.trim() : env.TRIMTAB_SANDBOX_IMAGE?.trim();
   if (required && !/^[a-z0-9][a-z0-9._:/-]*@sha256:[0-9a-f]{64}$/.test(image ?? '')) {
     throw new Error('TRIMTAB_ISOLATED_IMAGE must specify an approved image by sha256 digest');
@@ -193,6 +200,7 @@ function runnerFrom(env: NodeJS.ProcessEnv): Config['runner'] {
     concurrency: Math.floor(positiveNumber('TRIMTAB_RUN_CONCURRENCY', env.TRIMTAB_RUN_CONCURRENCY, 2)),
     sandbox: {
       ...(required ? { required } : {}),
+      ...(modelUrl ? { modelUrl: new URL(modelUrl).origin } : {}),
       enabled: required || onOff('TRIMTAB_SANDBOX_ENABLED', env.TRIMTAB_SANDBOX_ENABLED, 'off'),
       dockerCommand: (env.TRIMTAB_SANDBOX_DOCKER ?? 'docker').trim() || 'docker',
       image: image || 'node:24-bookworm-slim',
@@ -293,6 +301,7 @@ export function loadInstallationConfig(env: NodeJS.ProcessEnv = process.env): In
     anchorMinutes: positiveNumber('TRIMTAB_ANCHOR_MINUTES', env.TRIMTAB_ANCHOR_MINUTES, 15),
     setupCodeFile: env.TRIMTAB_SETUP_CODE_FILE ?? `${REPO_ROOT}data/setup-code.txt`,
     secretKeyFile: env.TRIMTAB_SECRET_KEY_FILE ?? `${REPO_ROOT}data/secret.key`,
+    requireSettingsKey: onOff('TRIMTAB_REQUIRE_SETTINGS_KEY', env.TRIMTAB_REQUIRE_SETTINGS_KEY, 'off'),
     publicUrl: env.TRIMTAB_PUBLIC_URL ?? `http://127.0.0.1:${port}`,
     tenantsDir: env.TRIMTAB_TENANTS_DIR ?? 'tenants',
     // Agents run on this host: a server listening on all interfaces is still reached locally.

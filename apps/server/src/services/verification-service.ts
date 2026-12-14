@@ -1,4 +1,5 @@
-import { ValidationError, type VerificationArtifact } from '@trimtab/core';
+import { redactSensitiveText, ValidationError, type VerificationArtifact } from '@trimtab/core';
+import { requireSafeFields, requireSafeLink } from './data-boundary.ts';
 import { externalSummary } from './external-summary.ts';
 import { getCase, listVerificationArtifacts, recordVerificationArtifact, type Pool, type RecordVerificationInput } from '@trimtab/db';
 
@@ -12,9 +13,11 @@ const MAX_DATA_URL_LENGTH = 400_000;
  */
 export class VerificationService {
   readonly #pool: Pool;
+  readonly #restricted: boolean;
 
-  constructor(pool: Pool) {
+  constructor(pool: Pool, restricted = false) {
     this.#pool = pool;
+    this.#restricted = restricted;
   }
 
   async record(input: RecordVerificationInput): Promise<VerificationArtifact> {
@@ -22,7 +25,14 @@ export class VerificationService {
     if (input.previewUrl && !WEB_URL.test(input.previewUrl)) {
       throw new ValidationError('previewUrl must be an http:// or https:// address');
     }
+    requireSafeLink(input.previewUrl, this.#restricted);
+    requireSafeFields(...(input.touchedPaths ?? []));
+    if (this.#restricted && (input.screenshots?.length || input.kind === 'screenshot')) {
+      throw new ValidationError('Project evidence must use text checks. Screenshots cannot be inspected for sensitive data.');
+    }
     for (const shot of input.screenshots ?? []) {
+      requireSafeLink(shot.url, this.#restricted);
+      requireSafeFields(shot.label);
       if (!shot.label.trim()) throw new ValidationError('Each screenshot needs a label');
       if (shot.url && !WEB_URL.test(shot.url)) throw new ValidationError('Screenshot url must be an http:// or https:// address');
       if (shot.dataUrl) {
@@ -37,8 +47,15 @@ export class VerificationService {
         throw new ValidationError(`Screenshot "${shot.label}" needs either a url or a dataUrl`);
       }
     }
-    return recordVerificationArtifact(this.#pool, input.externalRunId
-      ? { ...input, summary: externalSummary(input.summary) } : input);
+    return recordVerificationArtifact(this.#pool, {
+      ...input,
+      summary: input.externalRunId ? externalSummary(input.summary) : redactSensitiveText(input.summary),
+      checks: input.checks?.map(check => ({
+        ...check, name: redactSensitiveText(check.name),
+        command: check.command && redactSensitiveText(check.command),
+        output: check.output && redactSensitiveText(check.output),
+      })),
+    });
   }
 
   /** Throws NotFoundError for an unknown case. Newest first. */

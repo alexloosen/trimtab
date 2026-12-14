@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { matchesPath } from '@trimtab/policy';
 import { mergeBlocker, type MergeProtection } from './merge-protection.ts';
+import { requireSafeFields } from './data-boundary.ts';
 import { GithubApiError, type GithubApi, type GithubCheckRun, type GithubCommitStatus, type GithubPullFile } from '@trimtab/connectors';
 import {
   ConflictError,
@@ -391,6 +392,7 @@ export class PullRequestService {
    * to GitHub when connected, and records it in the case + audit log under the human's identity.
    */
   async submitReview(pullRequestId: string, command: SubmitReviewCommand): Promise<PullRequestEvent> {
+    requireSafeFields(command.body);
     const pull = await getPullRequest(this.#pool, pullRequestId);
     if (command.verdict === 'approve') {
       const gate = await this.reviewGateFor(pull);

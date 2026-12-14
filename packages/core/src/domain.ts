@@ -129,9 +129,20 @@ export type UserStatus = (typeof USER_STATUSES)[number];
 
 export const DECISION_CHANNELS = ['console', 'email', 'slack', 'teams'] as const;
 export type DecisionChannel = (typeof DECISION_CHANNELS)[number];
+export const CHAT_CHANNELS = ['slack', 'teams'] as const;
+export type ChatChannel = (typeof CHAT_CHANNELS)[number];
+
+export interface ChatLinkState {
+  channel: ChatChannel;
+  enabled: boolean;
+  linkedId: string | null;
+  pending?: { id: string; expiresAt: string; externalUserId: string | null };
+}
 
 /** A human account. Credentials are never part of this type. */
 export interface User {
+  /** Effective grants returned only with the authenticated person's session. */
+  projects?: { tenantWide: boolean; repositories: Record<string, Role> };
   id: string;
   displayName: string;
   role: Role;
@@ -160,11 +171,13 @@ export type CaseStatus = (typeof CASE_STATUSES)[number];
 /** One run through a pipeline, e.g. one customer request. Actions, artifacts and approvals hang off it. */
 export interface Case {
   id: string;
+  /** Immutable repository boundary in a project-restricted tenant. */
+  repository?: string;
   /** Short, readable reference, used in mail subjects as `[TT-<number>]`. */
   number: number;
   title: string;
   source: string | null;
-  /** What the case stands for in another system, e.g. `clickup:86c1abcd`; unique, so it finds the case again. */
+  /** What the case stands for in another system, unique within its repository or unbound work. */
   externalRef: string | null;
   /** Where people find that, e.g. the ticket's page. */
   url: string | null;
@@ -441,6 +454,10 @@ export type ActionStatus = (typeof ACTION_STATUSES)[number];
 
 /** Anything an agent wants to do outside itself. Only the gateway turns an action into an effect. */
 export interface Action {
+  /** Parent case repository on work lists and detail reads. */
+  repository?: string;
+  /** Present only for two-person approval. Null until the first vote on this revision. */
+  firstApprovalBy?: string | null;
   /** Included for queued plans and merges in decision lists. */
   waitingForReview?: boolean;
   /** Material version shown to the reviewer. Incremented on each amendment. */
@@ -511,9 +528,9 @@ export function isAgentRuntime(value: string): value is AgentRuntime {
 /**
  * How a runtime authenticates on this server (ADR 0032): an API key set in Trimtab, the login of the
  * account the server runs as (Claude Code, `codex login`), or a cloud's credentials (Vertex AI,
- * Bedrock). A runtime without any can't run.
+ * Bedrock), or an installation-managed isolated proxy. A runtime without any can't run.
  */
-export const RUNTIME_ACCESS = ['api-key', 'login', 'cloud'] as const;
+export const RUNTIME_ACCESS = ['api-key', 'login', 'cloud', 'gateway'] as const;
 export type RuntimeAccess = (typeof RUNTIME_ACCESS)[number];
 
 /** What each runtime's API key is called in Trimtab's settings, and who issues it. */
@@ -553,8 +570,9 @@ export const MODEL_PRESETS: Record<AgentRuntime, readonly ModelPreset[]> = {
     { id: 'claude-haiku-5-5', label: 'Claude Haiku 5.5' },
   ],
   codex: [
+    { id: 'gpt-6.3-astra', label: 'GPT-6.3 Astra' },
     { id: 'gpt-6.2-sol', label: 'GPT-6.2 Sol (everyday coding)' },
-    { id: 'gpt-6.2-astra', label: 'GPT-6.2 Astra (hardest tasks)' },
+    { id: 'gpt-6.2-astra', label: 'GPT-6.2 Astra' },
     { id: 'gpt-6.1-sol', label: 'GPT-6.1 Sol' },
     { id: 'gpt-6.1-terra', label: 'GPT-6.1 Terra (small, fast)' },
     { id: 'gpt-6-luna', label: 'GPT-6 Luna (most efficient)' },
@@ -571,6 +589,34 @@ export const MODEL_PRESETS: Record<AgentRuntime, readonly ModelPreset[]> = {
 export interface ModelPricing {
   inputUsdPerMTok: number;
   outputUsdPerMTok: number;
+  /** Present on published rates. Manual overrides set a single rate for all input. */
+  cachedInputUsdPerMTok?: number;
+}
+
+/** Published standard text rates, in USD per million tokens. See ADR 0028 for sources and limits. */
+export interface PublishedModelPricing extends ModelPricing {
+  cachedInputUsdPerMTok: number;
+}
+
+// https://developers.openai.com/api/docs/pricing and the individual model pages, checked 2026-12-13.
+// Use exact IDs only. Neither a runtime default nor a moving alias identifies a particular price.
+const CODEX_PRICES = new Map<string, PublishedModelPricing>([
+  ['gpt-6.3-astra', { inputUsdPerMTok: 8, cachedInputUsdPerMTok: 0.4, outputUsdPerMTok: 40 }],
+  ['gpt-6.2-sol', { inputUsdPerMTok: 2, cachedInputUsdPerMTok: 0.1, outputUsdPerMTok: 10 }],
+  ['gpt-6.2-astra', { inputUsdPerMTok: 8, cachedInputUsdPerMTok: 0.4, outputUsdPerMTok: 40 }],
+  ['gpt-6.1-sol', { inputUsdPerMTok: 2, cachedInputUsdPerMTok: 0.1, outputUsdPerMTok: 10 }],
+  ['gpt-6.1-terra', { inputUsdPerMTok: 1, cachedInputUsdPerMTok: 0.05, outputUsdPerMTok: 5 }],
+  ['gpt-6-astra', { inputUsdPerMTok: 10, cachedInputUsdPerMTok: 1, outputUsdPerMTok: 50 }],
+  ['gpt-6-sol', { inputUsdPerMTok: 2, cachedInputUsdPerMTok: 0.2, outputUsdPerMTok: 10 }],
+  ['gpt-6-luna', { inputUsdPerMTok: 0.1, cachedInputUsdPerMTok: 0.01, outputUsdPerMTok: 0.5 }],
+  ['gpt-5.6-sol', { inputUsdPerMTok: 5, cachedInputUsdPerMTok: 0.5, outputUsdPerMTok: 30 }],
+  ['gpt-5.6-terra', { inputUsdPerMTok: 2, cachedInputUsdPerMTok: 0.2, outputUsdPerMTok: 12 }],
+  ['gpt-5-codex', { inputUsdPerMTok: 1.25, cachedInputUsdPerMTok: 0.125, outputUsdPerMTok: 10 }],
+]);
+
+export function publishedModelPricing(runtime: AgentRuntime, model: string | null): PublishedModelPricing | null {
+  const price = runtime === 'codex' && model ? CODEX_PRICES.get(model) : null;
+  return price ? { ...price } : null;
 }
 
 /**
@@ -619,7 +665,9 @@ export interface AgentRun {
   status: RunStatus;
   startedBy: Actor;
   /** For roles that write code: the repository and the branch of the run's worktree. */
-  workspace: { repo: string; branch: string } | null;
+  workspace: { repo: string; branch: string; pull?: { pr: number; base: string; headSha: string } } | null;
+  /** Mandatory isolation survives a change in deployment settings while this job is queued. */
+  isolated?: boolean;
   /** Whether the run executed directly on the host or inside an isolated Docker container (ADR 0036). */
   sandboxMode?: SandboxMode;
   /** Project context pack versions injected into this run (Phase 8.4). */
@@ -658,6 +706,10 @@ export function stricterTier(a: RiskTier, b: RiskTier): RiskTier {
 export type ExecutionMode = 'real' | 'internal' | 'simulated' | 'unavailable';
 
 export interface ActionExecution {
+  /** The action ID identifies the effect. Recovery keeps the attempt that contacted the provider. */
+  attemptId: string;
+  connectorId: string | null;
+  reconciliation: 'required' | 'observed' | 'absent' | null;
   startedAt: string;
   finishedAt: string | null;
   /** More than 1 when an execution was interrupted and retried. */
@@ -898,6 +950,7 @@ export function normalizeRepoPaths(paths: readonly string[]): string[] {
 
 export const DELIVERY_STAGES = ['tested', 'deployed', 'verified', 'delivered', 'failed', 'rolled_back'] as const;
 export type DeliveryStage = (typeof DELIVERY_STAGES)[number];
+export const DOCKER_STAGING = 'docker-staging';
 
 export interface DeliveryEvent {
   stage: DeliveryStage;
@@ -908,6 +961,13 @@ export interface DeliveryEvent {
   environment: string;
   restoredArtifact?: string;
   incidentId?: string;
+  /** Bound by the server, never accepted as CI assertions. */
+  provider?: typeof DOCKER_STAGING;
+  deploymentId?: string;
+  previousArtifact?: string;
+  actionId?: string;
+  approvedBy?: string;
+  health?: 'healthy' | 'unhealthy';
 }
 
 export function acceptsDeliveryStage(previous: DeliveryStage | undefined, next: DeliveryStage): boolean {

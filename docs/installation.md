@@ -10,9 +10,11 @@ Run `npm run test:package` against the disposable test database after packaging.
 on the extracted server, restarts that server and verifies continued reporting after the clients close.
 Run it separately from other tests that reset Postgres. [ADR 0049](decisions/0049-shared-distribution.md) covers the packaging trade-offs.
 
+## Installation from source
+
 How to run Trimtab for a team, on a server of its own or next to the pipeline it governs. The [README](../README.md) covers development; this guide covers an installation people rely on. Attaching an n8n pipeline is described in [pipeline.md](pipeline.md).
 
-Review [controlled trials and recovery](pilot-runbook.md) before upgrading. Migrations 032–038 are additive. Plan reviews, approval links and unpinned merges created by earlier versions need fresh review. Stop the previous server before starting this version. The installation requires a direct Postgres session for the ownership lock.
+Review [controlled trials and recovery](pilot-runbook.md) before upgrading. The [automated rehearsal](roadmap.md#approval-identity) covers migrations 039–047 from a populated build at 038. Older plan reviews, approval links and unpinned merges need fresh review. Stop the previous server before starting this version. The installation requires a direct Postgres session for the ownership lock.
 
 ## What runs where
 
@@ -64,6 +66,8 @@ Copy [.env.example](../.env.example) to `.env` (it is ignored by git) and set at
 | `TRIMTAB_PUBLIC_URL` | How people reach the console, for links in notification mails. |
 | `TRIMTAB_SECURE_COOKIES` | `true` as soon as anyone reaches the console from another machine (always over HTTPS). |
 | `TRIMTAB_SECRET_KEY` | Optional. Encrypts the passwords, tokens and API keys set on the console's **Setup** page ([ADR 0031](decisions/0031-configuration-in-the-console.md)); without it, the server creates `data/secret.key` on first start. Either way, keep a copy apart from the database backups: without it, the secrets set in the console can't be read. |
+| `TRIMTAB_REQUIRE_SETTINGS_KEY` | Set to `on` after provisioning to stop on a missing settings key, including supervisor restarts. Defaults to `off` for source installations. |
+| `TRIMTAB_PROJECT_ACCESS` | Optional JSON mapping tenants to named administrators and repository grants. Review existing work and the [pilot limits](pilot-runbook.md#configure-two-projects) before enabling. Restart to apply changes. Preserve this configuration separately for recovery. Once a repository has case history, losing its entry prevents startup. |
 
 What the installation does can be set here or later in the console, on the **Setup** page, which goes over this file and applies when you press **Restart now** there:
 
@@ -136,18 +140,68 @@ Then set `TRIMTAB_SECURE_COOKIES=true` and `TRIMTAB_PUBLIC_URL=https://trimtab.e
 
 ## 7. Backups and checks
 
-- **Database:** a nightly `pg_dump`, kept elsewhere:
-  ```powershell
-  docker compose exec -T postgres pg_dump -U trimtab -Fc trimtab > D:\backup\trimtab-$(Get-Date -Format yyyyMMdd).dump
-  ```
-- **Anchors:** the anchor file already lives elsewhere; back it up with the dump, not on the same disk.
-- **Integrity:** `npm run trimtab -- audit verify` (and `--tenant <id>` per tenant) exits with 1 if a chain is broken or no longer reaches its anchors. Run it on a schedule and alert on failure. The Reports page shows the same check for a period.
+Review [retention and export access](data-handling.md#retention-and-exports) before choosing a storage location. After a successful restore, use the separate [key rotation procedure](data-handling.md#rotate-the-settings-key) if needed. Keep the matching key for each backup generation.
 
-A restore is checked the same way: restore the dump into an empty database, point `DATABASE_URL` at it, and run `audit verify` against the kept anchor file.
+Keep scheduled database backups and alert on failures. Run `npm run trimtab -- audit verify` for every tenant with `--tenant <id>`. That routine check can succeed with no anchor or a more recent unanchored tail. **The offline recovery commands require a matching anchor at the last entry in every tenant.** They also decrypt all saved settings. They never create new keys or anchors.
+
+### Capture an offline backup
+
+1. Pause ingress, stop the supervisor gracefully and disable automatic restarts. Leave Postgres running. Keep other maintenance clients off the database. Preserve the old build, dependency inventory and installation configuration.
+2. Set `DATABASE_URL` explicitly for the source. Use the existing `TRIMTAB_SECRET_KEY` or `TRIMTAB_SECRET_KEY_FILE` (default `data/secret.key`) and `TRIMTAB_ANCHOR_FILE`. Save the matching key in a separate secret store and preserve a read-only copy of each tenant's anchor file on independent storage. For example, `anchors.jsonl` and `anchors.second.jsonl` belong together. Keep the latest independent history too.
+3. Use the recovery CLI from the target build. The source must have a local Docker Postgres container with port 5432 published to the configured loopback port. Its database role must be able to dump the full database via a local socket inside the container. Use a new directory on a restricted, encrypted backup drive. The parent must exist.
+
+```powershell
+$container = docker compose ps -q postgres
+if ($LASTEXITCODE -ne 0 -or !$container) { throw 'Check the source Postgres container' }
+$backup = Join-Path 'D:\backup' ('trimtab-' + (Get-Date -Format yyyyMMdd-HHmmss))
+npm run trimtab -- db backup "$backup" "$container"
+if ($LASTEXITCODE -ne 0) { throw 'Backup failed. Keep the service stopped.' }
+```
+
+Keep `database.dump` and `manifest.enc` together. **The dump contains sensitive data and is unencrypted.** The encrypted manifest authenticates the dump checksum and expected evidence. Never put the key or anchor copies in this directory. Retain the successful JSON report with the build ID in a private operations record.
+
+### Rehearse a restore
+
+Supply the separately stored key and the matching external anchor files. Check that the selected backup accounts for the newest independently known entry for every tenant. If later anchors exist, preserve them and investigate the gap before any cutover. Never truncate the independent history or create new anchors to make a restored copy pass.
+
+```powershell
+npm run trimtab -- db rehearse "$backup"
+if ($LASTEXITCODE -ne 0) { throw 'Recovery failed. Keep the service stopped.' }
+```
+
+This command requires the local `postgres:17-alpine` image. It ignores both database URLs and accepts no restore target. It authenticates the manifest and dump, restores in a new loopback-only container, checks the original data, applies migrations and repeats verification. It removes its temporary database and prints the elapsed milliseconds, applied migrations and verified sequence (`lastSeq`) for every tenant. It starts no Trimtab server, connectors or workers.
+
+To reproduce the automated two-tenant exercise from a source checkout, use `npm ci` and `npm run test:recovery`. Git must have commit `7873b50` locally. The test uses tar and the same local Docker image. It creates its own databases, key and anchors and does not load `.env`.
+
+### Verify the actual restore before restarting
+
+Only an authorized operator selects a real restore target. Preserve the original installation. Restore a trusted archive into a **fresh, empty** database on an isolated server under the intended owner. For example, with local Postgres 17 tools and a preconfigured maintenance connection, the following restores a disposable copy. Keep it separate from the test suite's reset database.
+
+```powershell
+pg_restore --single-transaction --exit-on-error --no-owner --no-privileges --dbname=trimtab_restore_test "$backup\database.dump"
+if ($LASTEXITCODE -ne 0) { throw 'Restore failed. Keep the service stopped.' }
+```
+
+Point `DATABASE_URL` at that restored database using the intended service role. Confirm its host, port and database name before migrating. Use the matching key and independent anchors. During an in-place upgrade, use the same commands on the stopped installation after a successful rehearsal.
+
+```powershell
+npm run db:migrate
+if ($LASTEXITCODE -ne 0) { throw 'Migration failed. Keep the service stopped.' }
+npm run trimtab -- db verify-recovery "$backup"
+if ($LASTEXITCODE -ne 0) { throw 'Verification failed. Keep the service stopped.' }
+```
+
+The final check is read-only and refuses pending migrations. Compare the reported sequences, counts and checksum to the original report. On any failure preserve the original database and evidence and investigate offline. Before allowing effects, complete the [reconciliation checklist](pilot-runbook.md#recovery-rehearsal).
 
 ## 8. Updates
 
-For the upgrade through migrations 032–038, stop the old service first. Save the matching database backup, settings key and independent anchors. Rehearse on an isolated copy using the [recovery checklist](pilot-runbook.md#recovery-rehearsal). Do not run different server versions against the same installation.
+For upgrades through migration 047, stop the old service first. Retain the previous build and a restorable backup. Prepare the new build in a separate checkout and follow [Backups and checks](#7-backups-and-checks) before changing the source database. Keep different server versions from running against the same installation.
+
+Migration 047 retires chat IDs entered through contact preferences. Set up [signed ownership verification](reference.md#chat-ownership) and use the console until each approver verifies their own account. The optional [Docker staging connector](pilot-runbook.md#docker-staging) requires explicit installation settings and separate operator-provisioned resources.
+
+Migration 046 adds the isolation requirement and PR revision to queued jobs. Drain the queue before changing mandatory isolation. Older jobs have no isolation evidence. If the deployment now requires isolation, requeue them after checking [runner readiness](pilot-runbook.md#isolated-jobs). Changing back also prevents existing isolated jobs from launching on the host.
+
+Migration 045 preserves existing failed jobs and leaves historical action failures unclassified. Review them separately. Monitor `metrics.uncertain`, `failedNotices` and `failedArtifacts` in authenticated readiness. [Check an uncertain action](shared-setup.md#check-an-uncertain-action) before replacing it. The follow-up worker retries after 1, 2, 4 and 8 minutes. Five failures leave the job visible for operator attention.
 
 Update custom decision clients to send the displayed action revision. Update reviewer role overrides and external agents to supply `planRevision` with `planActionId`, the reviewed commit on PR reviews and the exact base and head on merges. See [action revisions](decisions/0039-action-revisions.md) and [merge targets](decisions/0040-reviewed-merge-targets.md). Resolve pending work from the console after the upgrade. Reconcile interrupted remote effects against provider records before issuing a replacement.
 
@@ -157,7 +211,7 @@ npm ci
 npm run build
 ```
 
-Start the stopped service after the build. For later routine updates with a running supervisor, administrators can use **Restart now** in Settings. This restarts all tenants. Startup applies pending migrations and preserves historical audit entries. Check the authenticated `GET /api/ready` response for each tenant.
+Start the service only after the offline checks and reconciliation succeed. Check the authenticated `GET /api/ready` response for each tenant. For routine configuration changes with a running supervisor, administrators can use **Restart now** in Settings. This restarts all tenants.
 
 The log warns if the console build is missing or older than its sources: run `npm run build` and restart. Read the log's summary lines after the start, and the roadmap for what changed.
 

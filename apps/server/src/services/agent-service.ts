@@ -6,6 +6,7 @@
   isModelName,
   NotFoundError,
   PermissionError,
+  redactSensitiveText,
   TRIMTAB_AGENT_ID,
   ValidationError,
   type Actor,
@@ -79,7 +80,7 @@ export class AgentService {
     const token = newToken(TOKEN_PREFIX, this.#tenantId);
     const agent = await registerAgent(this.#pool, {
       id,
-      description: description.trim(),
+      description: redactSensitiveText(description.trim()),
       tokenHash: hashToken(token),
       by,
       ...(worksWith ? { worksWith: { runtime: worksWith.runtime, model } } : {}),

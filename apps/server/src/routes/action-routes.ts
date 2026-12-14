@@ -1,6 +1,6 @@
 import { ACTION_STATUSES, ACTION_TYPE_PATTERN_SOURCE, actorOf, type ActionStatus, type JsonObject } from '@trimtab/core';
 import type { FastifyPluginAsync } from 'fastify';
-import { agentCallerOf, humanOf, requireAgent, requireRole, servicesOf } from './auth.ts';
+import { agentCallerOf, humanOf, requireAgent, requireRole, servicesOf, visibleRepositories } from './auth.ts';
 import { ID_PARAMS, UUID, type IdParams } from './schemas.ts';
 
 /** The proposing agent is not part of the body: it is whoever the bearer token belongs to. */
@@ -81,16 +81,16 @@ const AMEND_BODY = {
 
 /** Agents propose; approvers amend and decide; everyone logged in can read. */
 export const actionRoutes: FastifyPluginAsync = async (api) => {
-  const read = { onRequest: requireRole('auditor') };
+  const read = { onRequest: requireRole('auditor', 'action') };
 
-  api.get<{ Querystring: ActionsQuerystring }>('/actions', { ...read, schema: { querystring: ACTIONS_QUERYSTRING } }, async (request) =>
-    servicesOf(request).actions.withReviewStatus(await servicesOf(request).actions.list(request.query)),
+  api.get<{ Querystring: ActionsQuerystring }>('/actions', { onRequest: requireRole('auditor', 'work'), schema: { querystring: ACTIONS_QUERYSTRING } }, async (request) =>
+    servicesOf(request).actions.withReviewStatus(await servicesOf(request).actions.list(request.query, visibleRepositories(request))),
   );
 
   api.post<{ Body: ProposeActionBody }>(
     '/actions',
     // onRequest runs before the body is parsed: unauthenticated callers learn nothing about the schema.
-    { schema: { body: PROPOSE_ACTION_BODY }, onRequest: requireAgent() },
+    { schema: { body: PROPOSE_ACTION_BODY }, onRequest: requireAgent('work') },
     async (request, reply) => {
       const { agent, run } = agentCallerOf(request);
       const action = await servicesOf(request).actions.propose({ ...request.body, agentId: agent.id, runId: run?.id ?? null });
@@ -102,7 +102,7 @@ export const actionRoutes: FastifyPluginAsync = async (api) => {
     servicesOf(request).actions.get(request.params.id),
   );
 
-  api.get<{ Params: IdParams }>('/actions/:id/outcome', { onRequest: requireAgent(), schema: { params: ID_PARAMS } },
+  api.get<{ Params: IdParams }>('/actions/:id/outcome', { onRequest: requireAgent('action'), schema: { params: ID_PARAMS } },
     request => servicesOf(request).callbacks.outcome(request.params.id, agentCallerOf(request)));
 
   api.get<{ Params: IdParams }>('/actions/:id/review-gate', { ...read, schema: { params: ID_PARAMS } }, async (request) =>
@@ -110,7 +110,7 @@ export const actionRoutes: FastifyPluginAsync = async (api) => {
   );
 
   const decisionOptions = {
-    onRequest: requireRole('approver'),
+    onRequest: requireRole('approver', 'action'),
     schema: DECISION_SCHEMA,
     // Map legacy decisions without a revision to the same refresh conflict as stale links.
     preValidation: async (request: { body: unknown }) => {
@@ -127,9 +127,22 @@ export const actionRoutes: FastifyPluginAsync = async (api) => {
     );
   }
 
+  api.post<{ Params: IdParams; Body: { attemptId: string; outcome: 'observed' | 'absent'; note: string } }>(
+    '/actions/:id/reconcile',
+    { onRequest: requireRole('admin', 'action'), schema: { params: ID_PARAMS, body: {
+      type: 'object', additionalProperties: false, required: ['attemptId', 'outcome', 'note'],
+      properties: {
+        attemptId: { type: 'string', maxLength: 60 },
+        outcome: { type: 'string', enum: ['observed', 'absent'] },
+        note: { type: 'string', minLength: 1, maxLength: 500 },
+      },
+    } } },
+    async request => servicesOf(request).actions.reconcile(request.params.id, { ...request.body, by: actorOf(humanOf(request).user) }),
+  );
+
   api.post<{ Params: IdParams; Body: AmendBody }>(
     '/actions/:id/amend',
-    { onRequest: requireRole('approver'), schema: { params: ID_PARAMS, body: AMEND_BODY } },
+    { onRequest: requireRole('approver', 'action'), schema: { params: ID_PARAMS, body: AMEND_BODY } },
     async (request) => servicesOf(request).actions.amend(request.params.id, { ...request.body, by: actorOf(humanOf(request).user) }),
   );
 };

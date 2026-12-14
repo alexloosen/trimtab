@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { loadConfig } from '../src/config.ts';
+import { setUpTenant } from '../src/tenant-setup.ts';
 import { ClaudeCodeLauncher } from '../src/runner/claude-code-launcher.ts';
 import {
   DEFAULT_CONTAINER_SANDBOX,
@@ -164,6 +165,7 @@ test('installation isolation requires an immutable image, strips host credential
       envKeys: ['PATH', 'ANTHROPIC_API_KEY', 'HTTPS_PROXY', 'TRIMTAB_RUN_TOKEN'] };
     const args = dockerSandboxArguments(input);
     assert.ok(args.includes('1000:1000'));
+    assert.ok(args.includes('--log-driver=none'));
     assert.ok(args.includes('TRIMTAB_RUN_TOKEN'));
     assert.ok(!args.includes('ANTHROPIC_API_KEY') && !args.includes('HTTPS_PROXY') && !args.includes('PATH'));
     writeFileSync(join(workDir, '.git'), 'gitdir: ' + join(workDir, 'shared', '.git', 'worktrees', 'other'));
@@ -171,4 +173,22 @@ test('installation isolation requires an immutable image, strips host credential
   } finally {
     rmSync(workDir, { recursive: true, force: true });
   }
+});
+
+test('a mandatory runner uses only the installation model proxy and has no host model discovery', async () => {
+  const env = {
+    DATABASE_URL: 'postgres://localhost/trimtab_test', TRIMTAB_RUNNER: 'claude-code,codex', TRIMTAB_REQUIRE_ISOLATION: 'on',
+    TRIMTAB_ISOLATED_IMAGE: 'runtime@sha256:' + 'b'.repeat(64), TRIMTAB_ISOLATED_NETWORK: 'jobs',
+    TRIMTAB_ISOLATED_MODEL_URL: 'http://trimtab-model:8080', HOST: '192.0.2.4', OPENAI_API_KEY: 'synthetic-host-key',
+  };
+  for (const url of ['https://outside.test', 'http://user@trimtab-model', 'http://trimtab-model/?key=abc', 'file:///local']) {
+    assert.throws(() => loadConfig({ ...env, TRIMTAB_ISOLATED_MODEL_URL: url }), /ISOLATED_MODEL_URL/);
+  }
+  const config = loadConfig(env);
+  assert.equal(config.runner?.runtimes.codex?.apiKey, null);
+  const { runner } = await setUpTenant(config, env, undefined, { allowHostAuth: false });
+  assert.deepEqual(runner.launchers.map(program => program.access), ['gateway', 'gateway']);
+  assert.deepEqual(runner.modelSources, {});
+  assert.equal(new URL(runner.mcpUrl).hostname, 'trimtab-gateway');
+  assert.equal(runner.sandbox?.modelUrl, env.TRIMTAB_ISOLATED_MODEL_URL);
 });

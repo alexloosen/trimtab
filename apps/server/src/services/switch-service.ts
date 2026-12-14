@@ -1,4 +1,4 @@
-import { ValidationError, type Actor, type Agent, type Switches } from '@trimtab/core';
+import { redactSensitiveText, ValidationError, type Actor, type Agent, type Switches } from '@trimtab/core';
 import { getSwitches, setAgentStatus, setSwitch, type Pool } from '@trimtab/db';
 import type { AgentRunService } from './agent-run-service.ts';
 
@@ -8,7 +8,7 @@ function requireReason(reason: string): string {
   const trimmed = reason.trim();
   if (trimmed === '') throw new ValidationError('Say why: a kill switch needs a reason, for the audit log and for whoever comes next');
   if (trimmed.length > MAX_REASON_LENGTH) throw new ValidationError(`A reason has at most ${MAX_REASON_LENGTH} characters`);
-  return trimmed;
+  return redactSensitiveText(trimmed);
 }
 
 /**

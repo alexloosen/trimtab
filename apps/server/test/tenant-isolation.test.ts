@@ -280,11 +280,27 @@ test('gateway login requires MFA, tenant binding and a fresh assertion, and lock
     assert.equal((await session(tenants.default.session)).statusCode, 401);
     const cookie = success.cookies[0]?.value ?? '';
     assert.equal((await session(cookie)).statusCode, 200);
+    assert.equal((await session(cookie)).json().gateway, true);
+    const asAdmin = { cookies: { [sessionCookieOf('default')]: cookie }, headers: { [CSRF_HEADER]: '1' } };
+    const provision = await trial.inject({ method: 'POST', url: '/api/users', ...asAdmin,
+      payload: { id: 'guest', displayName: 'New member', role: 'auditor' } });
+    assert.equal(provision.statusCode, 201);
+    assert.equal(Object.hasOwn(provision.json(), 'password'), false);
+    const reset = await trial.inject({ method: 'POST', url: '/api/users/guest/reset-password', ...asAdmin });
+    assert.equal(reset.statusCode, 403);
+    const change = await trial.inject({ method: 'POST', url: '/api/auth/password', ...asAdmin,
+      payload: { currentPassword: TEST_PASSWORD, newPassword: TEST_PASSWORD + '-changed' } });
+    assert.equal(change.statusCode, 403);
     const contact = await trial.inject({
       method: 'POST', url: '/api/auth/contact', cookies: { [sessionCookieOf('default')]: cookie },
       headers: { [CSRF_HEADER]: '1' }, payload: { email: null, notifyByEmail: false, slackUserId: 'unverified' },
     });
     assert.equal(contact.statusCode, 400, contact.body);
+    const challenge = await trial.inject({
+      method: 'POST', url: '/api/auth/chat-links/slack/start', cookies: { [sessionCookieOf('default')]: cookie },
+      headers: { [CSRF_HEADER]: '1' },
+    });
+    assert.equal(challenge.statusCode, 403);
     const catalog = await trial.inject({ method: 'GET', url: '/api/policy/catalog', cookies: { [sessionCookieOf('default')]: cookie } });
     assert.equal(catalog.json().directActivationAllowed, false);
     await setupServices('default').users.create('another', 'Second administrator', 'admin', TEST_SETUP);

@@ -39,6 +39,8 @@ export interface LaunchResult {
   costUsd: number | null;
   turns: number | null;
   inputTokens: number | null;
+  /** Subset of inputTokens served from cache, when the runtime reports it. */
+  cachedInputTokens?: number;
   outputTokens: number | null;
 }
 

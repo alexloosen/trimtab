@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import {
   NotFoundError,
+  redactSensitiveText,
   type Actor,
   type PullRequest,
   type PullRequestEvent,
@@ -10,6 +11,7 @@ import {
   type PullRequestWithEvents,
 } from '@trimtab/core';
 import { appendAudit } from './audit-store.ts';
+import { enqueueMail } from './followup-store.ts';
 import { withTransaction, type Pool } from './pool.ts';
 
 interface PullRequestRow {
@@ -96,7 +98,10 @@ export interface TrackedPullRequest {
  * repository and number: a retried `pr.open` that found its pull request open adds nothing. Returns
  * whether it is tracked from now on, i.e. new to Trimtab.
  */
-export async function trackPullRequest(pool: Pool, caseId: string, actionId: string, pull: TrackedPullRequest, by: Actor): Promise<boolean> {
+export async function trackPullRequest(
+  pool: Pool, caseId: string, actionId: string, pull: TrackedPullRequest, by: Actor,
+  notice?: { revision: number; draft?: boolean },
+): Promise<boolean> {
   return withTransaction(pool, async (client) => {
     const inserted = await client.query<PullRequestRow>(
       `INSERT INTO pull_requests (id, case_id, repo, number, url, head, base, head_sha, opened_by_action_id)
@@ -112,10 +117,17 @@ export async function trackPullRequest(pool: Pool, caseId: string, actionId: str
       eventType: 'pull_request.tracked',
       subject: { type: 'pull_request', id: row.id },
       caseId,
-      payload: { repo: pull.repo, number: pull.number, url: pull.url, actionId, ...(pull.headSha ? { headSha: pull.headSha } : {}) },
+      payload: { repo: pull.repo, number: pull.number, base: pull.base, url: pull.url, actionId, ...(pull.headSha ? { headSha: pull.headSha } : {}) },
     });
+    if (notice) await enqueueMail(client, { id: actionId, caseId, revision: notice.revision }, 'pull_request_mail', notice.draft);
     return true;
   });
+}
+
+/** A connector may have recorded the provider response before its execution commit failed. */
+export async function pullRequestForAction(pool: Pool, actionId: string): Promise<PullRequest | null> {
+  const result = await pool.query<PullRequestRow>('SELECT * FROM pull_requests WHERE opened_by_action_id=$1', [actionId]);
+  return result.rows.length === 1 && result.rows[0] ? toPullRequest(result.rows[0]) : null;
 }
 
 /** Pull requests still open, oldest first: the ones the watcher polls. */
@@ -168,8 +180,8 @@ export async function recordPullRequestEvents(
           event.externalId,
           event.kind,
           event.author,
-          event.body,
-          event.url,
+          redactSensitiveText(event.body),
+          event.url && redactSensitiveText(event.url),
           event.occurredAt,
           event.fromTrimtab === true,
           event.verdict ?? null,
@@ -192,7 +204,7 @@ export async function recordPullRequestEvents(
           base: pull.base,
           author: event.author,
           url: event.url,
-          bodySha256: createHash('sha256').update(event.body, 'utf8').digest('hex'),
+          bodySha256: createHash('sha256').update(row.body, 'utf8').digest('hex'),
           ...(event.verdict ? { verdict: event.verdict } : {}),
           ...(event.headSha ? { headSha: event.headSha } : {}),
           ...(event.fromTrimtab ? { fromTrimtab: true } : {}),
@@ -310,7 +322,7 @@ export async function syncPullRequestHead(pool: Pool, pullId: string, headSha: s
         eventType: 'pull_request.updated',
         subject: { type: 'pull_request', id: pull.id },
         caseId: pull.case_id,
-        payload: { repo: pull.repo, number: pull.number, previousHeadSha: pull.head_sha, headSha },
+        payload: { repo: pull.repo, number: pull.number, base: pull.base, previousHeadSha: pull.head_sha, headSha },
       });
     }
     return hadPreviousHead;
@@ -341,6 +353,14 @@ export async function syncOpenPullRequestsForPush(
 export async function findPullRequestByNumber(pool: Pool, repo: string, number: number): Promise<PullRequest | null> {
   const result = await pool.query<PullRequestRow>('SELECT * FROM pull_requests WHERE repo = $1 AND number = $2', [repo, number]);
   return result.rows[0] ? toPullRequest(result.rows[0]) : null;
+}
+
+/** Select just the current PR identity, even when the case has a long conversation. */
+export async function openPullsForWorkspace(pool: Pool, caseId: string, repo: string): Promise<PullRequest[]> {
+  const result = await pool.query<PullRequestRow>(
+    "SELECT * FROM pull_requests WHERE case_id=$1 AND repo=$2 AND state='open'", [caseId, repo],
+  );
+  return result.rows.map(toPullRequest);
 }
 
 /** A case's pull requests with their events, oldest first. */

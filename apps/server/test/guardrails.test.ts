@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Action, AuditEntry } from '@trimtab/core';
 import { parsePolicy } from '@trimtab/policy';
+import { createServices } from '../src/services/index.ts';
 import { apiClient, fixedPolicy, useTestApp } from './helpers.ts';
 
 const GUARDRAILS_POLICY_YAML = `
@@ -94,6 +95,24 @@ test('leaked secrets in outbound actions are denied before execution and never s
   // Audit chain still verifies cleanly.
   const verify = await api.inject({ method: 'GET', url: '/api/audit/verify' }, 'auditor');
   assert.equal(verify.json<{ ok: boolean }>().ok, true);
+});
+
+test('a policy denial removes the denied personal values from the action, audit and replay', async () => {
+  await api.registerAgent('implementer');
+  const opened = await api.openCase();
+  const policy = parsePolicy(GUARDRAILS_POLICY_YAML.replace('pii: escalate', 'pii: deny'));
+  const services = createServices(context.pool, fixedPolicy(policy));
+  const action = await services.actions.propose({
+    caseId: opened.id, type: 'pr.comment', agentId: 'implementer', target: { repo: 'acme/app', pr: 15 },
+    payload: { body: 'Check CUST-452871 and 4532-0151-1283-0366' },
+    reason: 'Record a result for CUST-452871', compensation: { details: 'Apologize to CUST-452871' },
+  });
+  assert.equal(action.status, 'rejected');
+  assert.match(action.reason, /Record a result for \[REDACTED/);
+  assert.match(String(action.compensation?.details), /Apologize to \[REDACTED/);
+  assert.doesNotMatch(JSON.stringify([action, await services.actions.get(action.id), await api.auditEntries()]), /CUST-452871|4532-0151/);
+  assert.match(String(action.payload.body), /REDACTED/);
+  assert.equal((await api.verify()).ok, true);
 });
 
 test('PII in an otherwise auto-allowed outbound action escalates to T3 queue and amend re-scans for secrets', async () => {

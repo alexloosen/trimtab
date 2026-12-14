@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { api } from '../api.ts';
 import { ContactForm } from '../components/ContactForm.tsx';
+import { ChatLinks } from '../components/ChatLinks.tsx';
 import { ErrorNote, PageHeader } from '../components/page.tsx';
 import { useResource } from '../lib/resource.ts';
 import { useSession } from '../lib/session.ts';
@@ -9,7 +10,7 @@ const MIN_PASSWORD_LENGTH = 12;
 
 /** The logged-in user's own account: who they are, where they get mail and changing their password. */
 export function AccountView() {
-  const { user, tenant } = useSession();
+  const { user, tenant, gateway } = useSession();
   const account = useResource('account', api.session);
   const [current, setCurrent] = useState('');
   const [next, setNext] = useState('');
@@ -48,7 +49,8 @@ export function AccountView() {
         {/* The session's copy of the user predates any change made here, so read the current one. */}
         {account.data && <ContactForm user={account.data.user} onSave={api.setOwnContact} />}
       </section>
-      <section className="section">
+      <ChatLinks />
+      {gateway ? <p>Sign-in and password changes are managed by your identity provider.</p> : <section className="section">
         <h2>Change password</h2>
         <form className="card form-card" onSubmit={submit}>
           <label className="field">
@@ -82,7 +84,7 @@ export function AccountView() {
             </button>
           </div>
         </form>
-      </section>
+      </section>}
     </>
   );
 }

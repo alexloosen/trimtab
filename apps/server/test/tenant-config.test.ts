@@ -30,6 +30,7 @@ test('a tenant takes the installation settings from the environment and nothing 
   const env = {
     DATABASE_URL: 'postgres://db/trimtab',
     PORT: '4300',
+    TRIMTAB_REQUIRE_SETTINGS_KEY: 'on',
     ACME_IMAP_PASSWORD: 'from-the-environment',
     // The default tenant's: none of it may reach acme.
     TRIMTAB_GITHUB_TOKEN: 'github_pat_default',
@@ -41,6 +42,7 @@ test('a tenant takes the installation settings from the environment and nothing 
   assert.ok(config);
   assert.equal(config.databaseUrl, 'postgres://db/trimtab');
   assert.equal(config.port, 4300);
+  assert.equal(config.requireSettingsKey, true);
   assert.deepEqual([config.imap?.host, config.imap?.password], ['imap.acme.test', 'from-the-environment']);
   assert.deepEqual([config.github, config.smtp, config.runner, config.pipelineFile], [null, null, null, null]);
   assert.equal(config.runsDir, join('data', 'tenants', 'acme', 'runs'));
@@ -56,6 +58,8 @@ test('secrets in a tenant file are references to environment variables, never va
 test('a tenant file may not set installation settings or unknown ones', async () => {
   await write('port', 'PORT: 5000\n');
   await assert.rejects(loadTenantConfig('port', {}, dir), /PORT is the same for every tenant/);
+  await write('key', 'TRIMTAB_REQUIRE_SETTINGS_KEY: off\n');
+  await assert.rejects(loadTenantConfig('key', {}, dir), /TRIMTAB_REQUIRE_SETTINGS_KEY is the same for every tenant/);
   await write('typo', 'TRIMTAB_IMAP_HOTS: imap.acme.test\n');
   await assert.rejects(loadTenantConfig('typo', {}, dir), /TRIMTAB_IMAP_HOTS is not a tenant setting/);
 });

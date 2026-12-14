@@ -11,6 +11,7 @@ import {
   type ReceiveResult,
 } from '@trimtab/db';
 import { GITHUB_INGRESS } from './pull-request-service.ts';
+import { requireSafeFields } from './data-boundary.ts';
 
 /** Who the audit log records for messages that arrive by mail. */
 export const MAIL_INGRESS: Actor = { type: 'system', id: 'mail' };
@@ -25,11 +26,13 @@ export class MessageService {
 
   /** Stores a message in the case it continues, or opens a new case. Null if it was stored before. */
   receive(message: IncomingMessage): Promise<ReceiveResult | null> {
+    requireSafeFields(message.messageId, message.inReplyTo, ...message.references, message.from.address, ...message.to);
     return receiveMessage(this.#pool, message, MAIL_INGRESS);
   }
 
   /** Stores a synced GitHub issue comment on its case. Null if it was stored before. */
   recordIssueComment(caseId: string, comment: ObservedIssueComment): Promise<Message | null> {
+    requireSafeFields(comment.repo, comment.author, comment.url);
     return recordIssueComment(this.#pool, caseId, comment, GITHUB_INGRESS);
   }
 

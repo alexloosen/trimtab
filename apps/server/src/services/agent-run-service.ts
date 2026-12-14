@@ -2,6 +2,8 @@ import { mkdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { GitWorkspace } from '@trimtab/connectors';
+import type { ProposeActionCommand } from './action-service.ts';
+import type { ProjectAccess } from './project-access.ts';
 import {
   caseReference,
   ConflictError,
@@ -9,6 +11,8 @@ import {
   isModelName,
   isRunActive,
   PermissionError,
+  publishedModelPricing,
+  redactSensitiveText,
   RUNNER,
   RUNTIME_API_KEYS,
   RUNTIME_NAMES,
@@ -21,6 +25,7 @@ import {
   type ContextPack,
   type FinishedRunStatus,
   type ModelPricing,
+  type PipelineTrigger,
   type RunOutputChunk,
   type RuntimeAccess,
   type RuntimeModelCatalog,
@@ -43,12 +48,14 @@ import {
   listActiveRuns,
   listRunsOfCase,
   loadContextPackVersions,
+  openPullsForWorkspace,
   recentRunCost,
   type Pool,
+  type RunOutcome,
 } from '@trimtab/db';
 import type { CostBudget, CostPeriod } from '@trimtab/policy';
 import type { AgentLauncher, LaunchResult } from '../runner/agent-launcher.ts';
-import { DEFAULT_CONTAINER_SANDBOX, type ContainerSandboxSettings } from '../runner/container-sandbox.ts';
+import { DEFAULT_CONTAINER_SANDBOX, isolatedBundle, type ContainerSandboxSettings } from '../runner/container-sandbox.ts';
 import { ModelCatalogCache, type RuntimeModelSource } from '../runner/model-catalog.ts';
 import type { RoleDefinition } from '../runner/roles.ts';
 import { RUN_TOKEN_PREFIX } from './agent-service.ts';
@@ -94,6 +101,12 @@ export interface StartRunCommand {
   task: string;
   /** For roles that write code; may be left out if only one repository is configured. */
   repo?: string;
+  /** Manual selection if this case has several open PRs. */
+  pr?: number;
+  /** Reject a manual request if the head changed after the operator saw it. */
+  headSha?: string;
+  /** A pipeline PR event without revision evidence is explicitly null. */
+  pull?: PipelineTrigger['reviewedPull'] | null;
   by: Actor;
   /** Set when a pipeline rule starts the run. */
   trigger?: { pipelineVersion: string; rule: string };
@@ -145,12 +158,23 @@ export interface AssignCommand {
   by: Actor;
 }
 
-/** Tokens times price per million: what a run cost on a runtime that reports tokens only. */
-function costOf(inputTokens: number | null, outputTokens: number | null, pricing: ModelPricing | null): number | null {
-  if (!pricing || (inputTokens === null && outputTokens === null)) return null;
-  const usd = ((inputTokens ?? 0) * pricing.inputUsdPerMTok + (outputTokens ?? 0) * pricing.outputUsdPerMTok) / 1_000_000;
+/** Use rates for the actual runtime and model, even if a different one was assigned while queued. */
+function effectivePricing(runtime: AgentRuntime, model: string | null, assigned: AgentAssignment | null) {
+  const manual = assigned?.runtime === runtime && assigned.model === model ? assigned.pricing : null;
+  return manual ?? publishedModelPricing(runtime, model);
+}
+
+/** Codex includes cached input in the input total. Manual two-price overrides cover all input alike. */
+function costOf(usage: LaunchResult | null, pricing: ModelPricing | null): Pick<RunOutcome, 'costUsd' | 'costEstimate'> {
+  if (!usage || usage.costUsd !== null || !pricing || (usage.inputTokens === null && usage.outputTokens === null)) {
+    return { costUsd: usage?.costUsd ?? null };
+  }
+  const input = usage.inputTokens ?? 0;
+  const cached = Math.max(0, Math.min(input, usage.cachedInputTokens ?? 0));
+  const cachedRate = pricing.cachedInputUsdPerMTok ?? pricing.inputUsdPerMTok;
+  const usd = ((input - cached) * pricing.inputUsdPerMTok + cached * cachedRate + (usage.outputTokens ?? 0) * pricing.outputUsdPerMTok) / 1_000_000;
   // numeric(12, 4) in the database.
-  return Math.round(usd * 10_000) / 10_000;
+  return { costUsd: Math.round(usd * 10_000) / 10_000, costEstimate: { pricing, cachedInputTokens: cached } };
 }
 
 const PERIOD_MINUTES: Record<Exclude<CostPeriod, 'run'>, number> = { hour: 60, day: 24 * 60 };
@@ -184,6 +208,9 @@ function promptFor(
   }
   if (run.workspace) {
     const baseInfo = baseBranch ? ` (default branch: ${baseBranch})` : '';
+    const pull = run.workspace.pull;
+    if (pull) lines.push(`Checked out PR #${pull.pr} into ${pull.base} at ${pull.headSha}. Use that exact commit for pr_review.`);
+    if (run.isolated && roleWritesCode(role)) lines.push('Propose only draft PRs from the assigned case branch into the default branch.');
     if (roleWritesCode(role)) {
       lines.push(
         `Your working directory is a git worktree of ${run.workspace.repo} on branch ${run.workspace.branch}${baseInfo}. ` +
@@ -199,7 +226,7 @@ function promptFor(
   }
   if (run.sandboxMode === 'container') {
     lines.push(
-      'You are running inside an isolated container sandbox with no external internet access (only Trimtab MCP). ' +
+      'Use the configured model and Trimtab MCP endpoints only. ' +
         'You may run local build, lint, typecheck, and test commands against the workspace and report results to Trimtab.',
     );
   }
@@ -220,6 +247,7 @@ export class AgentRunService {
   readonly #pool: Pool;
   readonly #options: RunnerOptions;
   readonly #active = new Map<string, AbortController>();
+  readonly #checkouts = new Map<string, { run: AgentRun; base: string; writable: boolean; defaultBranch: string }>();
   readonly #inFlight = new Set<Promise<void>>();
   readonly #outputs = new Map<string, RunOutputState>();
   #stopping = false;
@@ -228,6 +256,7 @@ export class AgentRunService {
   readonly #modelCatalog: ModelCatalogCache;
 
   readonly #tenantId: string;
+  readonly #projects?: ProjectAccess;
   /** Registers the roles as agents once per service, so they can be assigned and run on a fresh installation. */
   #rolesRegistered: Promise<void> | null = null;
 
@@ -240,7 +269,9 @@ export class AgentRunService {
     options: RunnerOptions = DEFAULT_RUNNER_OPTIONS,
     costBudgets: () => Promise<readonly CostBudget[]> = async () => [],
     tenantId: string = DEFAULT_TENANT_ID,
+    projects?: ProjectAccess,
   ) {
+    this.#projects = projects;
     this.#tenantId = tenantId;
     this.#pool = pool;
     this.#options = options;
@@ -277,7 +308,11 @@ export class AgentRunService {
     return allowance?.usd ?? null;
   }
 
-  /** Whether any runtime can run here: set up, with a key, a login or a cloud (ADR 0032). */
+  get requiresIsolation(): boolean {
+    return !!this.#options.sandbox?.required;
+  }
+
+  /** Whether any runtime is configured with a usable access method. */
   get enabled(): boolean {
     return this.runtimes().length > 0;
   }
@@ -341,7 +376,7 @@ export class AgentRunService {
   async assignments(): Promise<{ role: RoleDefinition; assignment: EffectiveAssignment }[]> {
     await this.#ensureRoleAgents();
     const stored = new Map((await listAssignments(this.#pool)).map((assignment) => [assignment.agentId, assignment]));
-    return this.roles().map((role) => ({ role, assignment: this.#effective(role, stored.get(role.id) ?? null) }));
+    return this.roles().map((role) => ({ role, assignment: this.#effective(stored.get(role.id) ?? role) }));
   }
 
   /**
@@ -353,7 +388,7 @@ export class AgentRunService {
     const ofRoles = (await this.assignments()).map(({ role, assignment }) => ({ agentId: role.id, role: true, ...assignment }));
     const ofOthers = stored
       .filter((assignment) => !this.#options.roles.has(assignment.agentId))
-      .map((assignment) => ({ agentId: assignment.agentId, role: false, runtime: assignment.runtime, model: assignment.model, pricing: assignment.pricing, assigned: assignment }));
+      .map((assignment) => ({ agentId: assignment.agentId, role: false, ...this.#effective(assignment) }));
     return [...ofRoles, ...ofOthers].sort((a, b) => a.agentId.localeCompare(b.agentId));
   }
 
@@ -375,7 +410,7 @@ export class AgentRunService {
       throw new ValidationError('Prices are US dollars per million tokens, zero or more');
     }
     const assigned = await assignAgent(this.#pool, { agentId: command.agentId, runtime: command.runtime, model, pricing, by: command.by });
-    return { runtime: assigned.runtime, model: assigned.model, pricing: assigned.pricing, assigned };
+    return this.#effective(assigned);
   }
 
   /**
@@ -408,12 +443,13 @@ export class AgentRunService {
       await assignAgent(this.#pool, { agentId, runtime: command.runtime, model, pricing, by: command.by });
       updated.push(agentId);
     }
-    return { updated, runtime: command.runtime, model, pricing };
+    return { updated, runtime: command.runtime, model, pricing: pricing ?? publishedModelPricing(command.runtime, model) };
   }
 
-  #effective(role: RoleDefinition, assigned: AgentAssignment | null): EffectiveAssignment {
-    if (assigned) return { runtime: assigned.runtime, model: assigned.model, pricing: assigned.pricing, assigned };
-    return { runtime: role.runtime, model: role.model, pricing: null, assigned: null };
+  #effective(selection: RoleDefinition | AgentAssignment): EffectiveAssignment {
+    const { runtime, model } = selection;
+    const assigned = 'agentId' in selection ? selection : null;
+    return { runtime, model, pricing: effectivePricing(runtime, model, assigned), assigned };
   }
 
   #launcherFor(runtime: AgentRuntime): AgentLauncher | undefined {
@@ -423,7 +459,8 @@ export class AgentRunService {
   /** Why a runtime can't run here, and what can. */
   #unavailable(runtime: AgentRuntime): string {
     const setUp = this.#options.launchers.some((launcher) => launcher.runtime === runtime);
-    const why = setUp ? `has no API key on this server; set ${RUNTIME_API_KEYS[runtime].setting} on the Setup page` : 'is not set up on this server';
+    const why = this.requiresIsolation ? 'is unavailable with the isolated model proxy'
+      : setUp ? `has no API key on this server; set ${RUNTIME_API_KEYS[runtime].setting} on the Setup page` : 'is not set up on this server';
     return `${RUNTIME_NAMES[runtime]} ${why}. Available: ${this.#runtimeList()}`;
   }
 
@@ -433,13 +470,13 @@ export class AgentRunService {
 
   /**
    * Cost budgets must be able to count every run (ADR 0028): a runtime that reports no price needs
-   * the assignment's pricing to turn its tokens into money.
+   * published or explicitly assigned prices to turn its tokens into a budget estimate.
    */
-  async #assertCostCounts(agentId: string, launcher: AgentLauncher, assignment: EffectiveAssignment): Promise<void> {
-    if (launcher.enforcesBudget || assignment.pricing) return;
+  async #assertCostCounts(agentId: string, launcher: AgentLauncher, pricing: ModelPricing | null): Promise<void> {
+    if (launcher.enforcesBudget || pricing) return;
     if ((await this.#costBudgets()).length === 0) return;
     throw new ValidationError(
-      `${agentId} works with ${RUNTIME_NAMES[launcher.runtime]}, which reports tokens but no cost. The policy has cost budgets, so set the model's prices per million tokens on the Agents page first.`,
+      `${agentId} works with ${RUNTIME_NAMES[launcher.runtime]}, which reports tokens but no cost. The policy has cost budgets. Choose a model with built-in prices or enter both prices on the Agents page.`,
     );
   }
 
@@ -455,6 +492,10 @@ export class AgentRunService {
 
   /** Queues a run of the agent's role on the case and starts it if a slot is free. */
   async start(command: StartRunCommand): Promise<AgentRun> {
+    const isolated = this.requiresIsolation;
+    const requested = command.repo ?? (isolated ? command.pull?.repo : undefined);
+    await this.#projects?.checkRun(command.caseId, command.agentId, requested);
+    if (!this.enabled && isolated) throw new ValidationError('Check the isolated network, model proxy and supported runtimes before starting a job');
     if (!this.enabled) throw new ValidationError('Agent runs are off: set TRIMTAB_RUNNER (e.g. claude-code) to let Trimtab start agents');
     const { halt } = await getSwitches(this.#pool);
     if (halt) throw new PermissionError(`Trimtab is halted (${halt.reason}): no agent runs start until it is resumed`);
@@ -465,16 +506,22 @@ export class AgentRunService {
     if (task.length > MAX_TASK_LENGTH) throw new ValidationError(`A task has at most ${MAX_TASK_LENGTH} characters`);
     const caseOfRun = await getCase(this.#pool, command.caseId);
     await this.#ensureRoleAgents();
-    const assignment = this.#effective(role, await getAssignment(this.#pool, role.id));
+    const assignment = this.#effective((await getAssignment(this.#pool, role.id)) ?? role);
     const launcher = this.#launcherFor(assignment.runtime);
     if (!launcher) {
       throw new ValidationError(`${role.id} can't run: ${this.#unavailable(assignment.runtime)}`);
     }
-    await this.#assertCostCounts(role.id, launcher, assignment);
+    await this.#assertCostCounts(role.id, launcher, assignment.pricing);
     await this.#assertAllowance(role.id);
     const sandboxMode = this.#sandboxModeFor(role);
-    const workspace = role.workspace ? this.#workspaceFor(role, caseOfRun, command.repo) : null;
-    const activePacks = await activeContextPacksForRepo(this.#pool, workspace?.repo ?? null);
+    let workspace: AgentRun['workspace'] = role.workspace ? this.#workspaceFor(role, caseOfRun, caseOfRun.repository ?? requested) : null;
+    if (command.pr !== undefined && (!isolated || !workspace)) throw new ValidationError('Selecting a PR requires an isolated repository workspace');
+    if (command.headSha && command.pr === undefined) throw new ValidationError('A PR number is required with a head SHA');
+    if (isolated && role.workspace && command.pull !== undefined && !workspace) {
+      throw new ValidationError('PR jobs require a configured repository workspace');
+    }
+    if (isolated && workspace) workspace = await this.#pinPull(command, workspace, role);
+    const activePacks = await activeContextPacksForRepo(this.#pool, caseOfRun.repository ?? workspace?.repo ?? null);
     const contextVersions = activePacks.map((pack) => ({
       name: pack.name,
       version: pack.version,
@@ -487,6 +534,7 @@ export class AgentRunService {
       runtime: assignment.runtime,
       model: assignment.model,
       sandboxMode,
+      isolated,
       contextVersions,
       task,
       workspace,
@@ -554,8 +602,10 @@ export class AgentRunService {
 
   #pushOutput(runId: string, stream: RunOutputChunk['stream'], text: string): void {
     if (!text) return;
+    // Runtime writes can split one credential across chunks. In the pilot only emit server status.
+    if (this.#projects?.restricted && stream !== 'status') return;
     const state = this.#outputState(runId);
-    const chunk: RunOutputChunk = { seq: state.nextSeq++, stream, text, at: new Date().toISOString() };
+    const chunk: RunOutputChunk = { seq: state.nextSeq++, stream, text: redactSensitiveText(text), at: new Date().toISOString() };
     state.chunks.push(chunk);
     if (state.chunks.length > MAX_OUTPUT_CHUNKS) state.chunks.splice(0, state.chunks.length - MAX_OUTPUT_CHUNKS);
     for (const listener of state.listeners) listener(chunk);
@@ -597,8 +647,9 @@ export class AgentRunService {
   }
 
   #sandboxSettingsFor(run: AgentRun, role: RoleDefinition): ContainerSandboxSettings | null {
+    if (run.isolated && !this.#options.sandbox?.required) throw new ValidationError('Restore mandatory isolation before starting this job');
     if (this.#options.sandbox?.required) {
-      if (run.sandboxMode !== 'container') throw new ValidationError('Requeue this host job under mandatory isolation');
+      if (!run.isolated || run.sandboxMode !== 'container') throw new ValidationError('Requeue this job under mandatory isolation');
       return this.#options.sandbox;
     }
     if ((run.sandboxMode ?? 'host') !== 'container') return null;
@@ -614,6 +665,66 @@ export class AgentRunService {
     };
   }
 
+  async #pinPull(
+    command: Pick<StartRunCommand, 'caseId' | 'repo' | 'pr' | 'pull' | 'headSha'>,
+    workspace: NonNullable<AgentRun['workspace']>,
+    role: RoleDefinition,
+  ) {
+    const { repo, branch } = workspace;
+    const expected = command.pull;
+    if (expected === null || (expected && expected.repo !== repo) || (command.repo && command.repo !== repo)) {
+      throw new ValidationError('The triggering PR has no matching repository and revision');
+    }
+    const open = await openPullsForWorkspace(this.#pool, command.caseId, repo);
+    const pr = expected?.pr ?? command.pr;
+    if (pr === undefined && open.length > 1) throw new ValidationError('Select a PR number for this case');
+    const pull = pr === undefined ? open[0] : open.find(p => p.number === pr);
+    if (!pull && pr === undefined) return workspace;
+    const expectedSha = expected?.headSha ?? command.headSha;
+    if (!pull?.headSha || (expectedSha && expectedSha !== pull.headSha) || (expected && expected.base !== pull.base)) {
+      throw new ValidationError('The PR changed, closed or has no recorded revision. Request a fresh run.');
+    }
+    if (roleWritesCode(role) && pull.head !== branch) throw new ValidationError('Only the assigned case branch can be edited');
+    return { ...workspace, pull: { pr: pull.number, base: pull.base, headSha: pull.headSha } };
+  }
+
+  /** A run token can submit only the revision observed in its own live checkout. */
+  async prepareProposal(command: ProposeActionCommand): Promise<void> {
+    const { runId, type, target, payload } = command;
+    if (!runId || !['git.push', 'pr.open', 'pr.review'].includes(type)) return;
+    const settings = this.#options.sandbox;
+    if (!settings?.required && !(await getRun(this.#pool, runId)).isolated) return;
+    const job = this.#checkouts.get(runId);
+    const signal = this.#active.get(runId)?.signal;
+    const workspace = job?.run.workspace;
+    if (!settings?.required || !job || !signal || signal.aborted || !workspace || workspace.repo !== target.repo ||
+        job.run.caseId !== command.caseId || job.run.agentId !== command.agentId) {
+      throw new ValidationError('This action requires the active isolated checkout for this case and repository');
+    }
+    if (type === 'pr.review') {
+      const pull = workspace.pull;
+      if (!pull || pull.pr !== target.pr || pull.headSha !== payload.commit) {
+        throw new ValidationError('Review only the PR and commit checked out for this run');
+      }
+      return;
+    }
+    if (!job.writable) throw new ValidationError('This run has no write access to the repository');
+    if (type === 'pr.open') {
+      if (target.head !== workspace.branch || target.base !== job.defaultBranch || payload.draft === false) {
+        throw new ValidationError('Open only a draft PR from the assigned case branch into the default branch');
+      }
+      return;
+    }
+    if (!this.#options.workspace || target.branch !== workspace.branch || typeof payload.commit !== 'string' ||
+        !/^[0-9a-f]{40}$/.test(payload.commit)) throw new ValidationError('Push the exact commit on the assigned case branch');
+    try {
+      const bundle = await isolatedBundle(settings, runId, job.base, signal);
+      await this.#options.workspace.importIsolatedCommit(workspace.repo, job.base, payload.commit, bundle);
+    } catch (error) {
+      throw new ValidationError(error instanceof Error ? error.message : 'Cannot verify the isolated commit');
+    }
+  }
+
   #workspaceFor(role: RoleDefinition, caseOfRun: Case, requested: string | undefined): { repo: string; branch: string } | null {
     const optional = !roleWritesCode(role) && !role.tools.includes('Bash');
     if (!this.#options.workspace) {
@@ -626,7 +737,8 @@ export class AgentRunService {
       if (optional && repos.length === 0) return null;
       throw new ValidationError(`Role ${role.id} needs a repository: name one of ${repos.join(', ')}`);
     }
-    if (!repos.includes(repo)) throw new ValidationError(`Trimtab may not work on repository ${repo}; configured: ${repos.join(', ')}`);
+    if (!repos.includes(repo)) throw new ValidationError(caseOfRun.repository ? 'The case repository has no configured workspace'
+      : `Trimtab may not work on repository ${repo}; configured: ${repos.join(', ')}`);
     // One branch per case, so a later run continues where the last one stopped.
     return { repo, branch: `agent/${caseReference(caseOfRun.number).toLowerCase()}` };
   }
@@ -661,15 +773,16 @@ export class AgentRunService {
     let failure: string | null = null;
     let pricing: ModelPricing | null = null;
     try {
+      // Queued runs may have survived a restart with different deployment grants.
+      await this.#projects?.checkRun(run.caseId, run.agentId, run.workspace?.repo);
       const role = this.#options.roles.get(run.agentId);
       if (!role) throw new Error(`Role ${run.agentId} is no longer defined`);
       // What it was requested with; runs from before runtimes were recorded ran on Claude Code.
       const runtime = run.runtime ?? 'claude-code';
       const launcher = this.#launcherFor(runtime);
       if (!launcher) throw new Error(`${RUNTIME_NAMES[runtime]} is no longer set up on this server`);
-      // The price of the model it runs with, if the assignment still names that model.
-      const assigned = await getAssignment(this.#pool, run.agentId);
-      pricing = assigned?.runtime === runtime && assigned.model === run.model ? assigned.pricing : null;
+      pricing = effectivePricing(runtime, run.model, await getAssignment(this.#pool, run.agentId));
+      await this.#assertCostCounts(run.agentId, launcher, pricing);
       const sandbox = this.#sandboxSettingsFor(run, role);
       const baseBranch = await this.#prepare(run, workDir, role);
       // Stopped while it was being prepared (a kill switch, a person): the agent never starts.
@@ -699,6 +812,7 @@ export class AgentRunService {
     } catch (error) {
       failure = error instanceof Error ? error.message : String(error);
     } finally {
+      this.#checkouts.delete(run.id);
       clearTimeout(timer);
     }
 
@@ -715,7 +829,7 @@ export class AgentRunService {
         result: launched?.result ?? null,
         error: aborted === 'timeout' ? `No result after ${this.#options.timeoutMinutes} minutes` : (failure ?? launched?.error ?? null),
         sessionId: launched?.sessionId ?? null,
-        costUsd: launched?.costUsd ?? costOf(launched?.inputTokens ?? null, launched?.outputTokens ?? null, pricing),
+        ...costOf(launched, pricing),
         turns: launched?.turns ?? null,
         inputTokens: launched?.inputTokens ?? null,
         outputTokens: launched?.outputTokens ?? null,
@@ -726,6 +840,9 @@ export class AgentRunService {
   }
 
   async #prepare(run: AgentRun, workDir: string, role: RoleDefinition): Promise<string | null> {
+    if (run.isolated && run.workspace && (!this.#options.workspace || !this.#options.repos.includes(run.workspace.repo))) {
+      throw new ValidationError('The assigned repository is no longer available');
+    }
     if (run.workspace && this.#options.workspace) {
       const readOnly = !roleWritesCode(role);
       this.#pushOutput(
@@ -734,9 +851,17 @@ export class AgentRunService {
         `Preparing ${readOnly ? 'read-only ' : ''}git workspace for ${run.workspace.repo} (${run.workspace.branch})…\n`,
       );
       await mkdir(this.#options.runsDir, { recursive: true });
-      if (this.#options.sandbox?.required) {
-        await this.#options.workspace.addIsolatedCheckout(run.workspace.repo, workDir, run.workspace.branch);
-      } else await this.#options.workspace.addWorktree(run.workspace.repo, workDir, run.workspace.branch, { readOnly });
+      if (run.isolated) {
+        const { repo, branch, pull } = run.workspace;
+        if (pull) {
+          await this.#pinPull({ caseId: run.caseId, pull: { ...pull, repo } }, run.workspace, role);
+        }
+        const base = await this.#options.workspace.addIsolatedCheckout(repo, workDir, branch, pull);
+        const defaultBranch = await this.#options.workspace.defaultBranchOf(repo);
+        this.#checkouts.set(run.id, { run, base, writable: !readOnly, defaultBranch });
+        return defaultBranch;
+      }
+      await this.#options.workspace.addWorktree(run.workspace.repo, workDir, run.workspace.branch, { readOnly });
       return this.#options.workspace.defaultBranchOf(run.workspace.repo).catch(() => null);
     }
     await mkdir(workDir, { recursive: true });
@@ -744,7 +869,7 @@ export class AgentRunService {
   }
 
   async #cleanUp(run: AgentRun, workDir: string): Promise<void> {
-    if (!this.#options.sandbox?.required && run.workspace && this.#options.workspace) {
+    if (!run.isolated && !this.#options.sandbox?.required && run.workspace && this.#options.workspace) {
       await this.#options.workspace.removeWorktree(run.workspace.repo, workDir).catch(() => undefined);
     }
     await rm(workDir, { recursive: true, force: true });

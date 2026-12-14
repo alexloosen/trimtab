@@ -124,6 +124,7 @@ export const incidentRoutes: FastifyPluginAsync = async (api) => {
     const { reference, markdown } = await servicesOf(request).incidents.postmortemMarkdown(request.params.id);
     return reply
       .type('text/markdown; charset=utf-8')
+      .header('cache-control', 'no-store')
       .header('content-disposition', `attachment; filename="postmortem-${reference}.md"`)
       .send(markdown);
   });

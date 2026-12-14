@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { parsePipeline } from '@trimtab/pipeline';
 import { DEFAULT_TENANT_ID } from '@trimtab/core';
 import { listSettings } from '@trimtab/db';
@@ -132,10 +134,17 @@ test('without TRIMTAB_SECRET_KEY, secrets stay in the environment', async () => 
   assert.equal((await service.overview()).secretsEnabled, false);
 });
 
+test('a service configured to require its settings key never generates one during restart', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'trimtab-service-key-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, 'secret.key');
+  await assert.rejects(SecretBox.load(undefined, file, 'require'), /restore/i);
+  assert.equal(existsSync(file), false);
+  assert.equal((await SecretBox.load(SecretBox.newKey(), file, 'require')).created, false);
+  assert.equal(existsSync(file), false);
+});
+
 test('without TRIMTAB_SECRET_KEY, the installation creates its key file once and keeps using it', async () => {
-  const { mkdtempSync, readFileSync, rmSync } = await import('node:fs');
-  const { tmpdir } = await import('node:os');
-  const { join } = await import('node:path');
   const dir = mkdtempSync(join(tmpdir(), 'trimtab-key-'));
   try {
     const file = join(dir, 'data', 'secret.key');

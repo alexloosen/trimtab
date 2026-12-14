@@ -5,7 +5,7 @@ import { api } from '../api.ts';
 import { useRefresh } from '../lib/refresh.ts';
 import { useResource } from '../lib/resource.ts';
 import { AmendForm } from './AmendForm.tsx';
-import { can, useSession } from '../lib/session.ts';
+import { canWork, useSession } from '../lib/session.ts';
 import { StatusBadge, TierBadge } from './badges.tsx';
 import { PolicyChangeDiff } from './PolicyDiff.tsx';
 import { ActionPullRequestPreview } from './PullRequestInspector.tsx';
@@ -396,10 +396,11 @@ function DecisionForm({
   const [busy, setBusy] = useState<'approve' | 'reject' | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const mayApprove = can(user, 'approver');
+  const mayApprove = canWork(user, 'approver', action.repository);
   // Four eyes (ADR 0019): the server refuses it too, and also for anyone who changed it earlier.
-  const own = action.riskTier === 'T3' && [action.requestedBy, action.amendment?.by].some((actor) => actor?.type === 'human' && actor.id === user.id);
-  const approveDisabled = own || reviewBlockedReason !== null;
+  const own = (action.riskTier === 'T3' || action.firstApprovalBy !== undefined) &&
+    [action.requestedBy, action.amendment?.by].some((actor) => actor?.type === 'human' && actor.id === user.id);
+  const approveDisabled = own || (!!action.firstApprovalBy && action.firstApprovalBy === user.id) || reviewBlockedReason !== null;
   // What Trimtab proposes for a person is rejected and asked for again, not changed.
   const amendable = action.requestedBy === null;
 
@@ -409,7 +410,11 @@ function DecisionForm({
     setBusy(approve ? 'approve' : 'reject');
     setError(null);
     try {
-      await (approve ? api.approve(action.id, action.revision, comment.trim()) : api.reject(action.id, action.revision, comment.trim()));
+      const result = await (approve ? api.approve(action.id, action.revision, comment.trim()) : api.reject(action.id, action.revision, comment.trim()));
+      if (result.status === 'queued') {
+        setBusy(null);
+        setComment('');
+      }
       bump();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -444,12 +449,18 @@ function DecisionForm({
   }, [enableShortcuts]);
 
   if (!mayApprove) {
-    return <p className="hint">Waiting for an approver. As an {user.role}, you can follow it but not decide.</p>;
+    return <p className="hint">{user.projects ? 'You have read-only access to this project.' : `Waiting for an approver. As an ${user.role}, you can follow it but not decide.`}</p>;
   }
 
   return (
     <div className="decision">
       {reviewBlockedReason && <p className="hint">{reviewBlockedReason}</p>}
+      {action.firstApprovalBy !== undefined && <p className="callout" role="status">
+        {action.firstApprovalBy
+          ? `${action.firstApprovalBy} approved this revision. One other person must approve before it can run.`
+          : 'Two people must approve this revision before it can run.'}
+        {' '}Editing starts the approval process again.
+      </p>}
       {own && <p className="hint">You asked for or changed this critical action, so another person must approve it. You can still reject it.</p>}
       <label className="sr-only" htmlFor={`comment-${action.id}`}>
         Comment
@@ -596,6 +607,7 @@ export function ActionCard({
 
       {caseTitle !== undefined && (
         <p className="action-case">
+          {action.repository && <>{action.repository} · </>}
           <a href={`#/cases/${action.caseId}`}>{caseTitle}</a>
         </p>
       )}

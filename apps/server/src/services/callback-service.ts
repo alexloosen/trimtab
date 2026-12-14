@@ -1,6 +1,6 @@
 import type { AuthenticatedAgent } from './agent-service.ts';
 import { PermissionError, type Action, type AuditEntry, type JsonObject } from '@trimtab/core';
-import { callbackUrlOf, getAction, moveAuditCursor, readAuditAfterCursor, type Pool } from '@trimtab/db';
+import { finishCallback, getAction, moveAuditCursor, readAuditAfterCursor, reserveCallback, type Pool } from '@trimtab/db';
 
 /** Where callbacks go: a tenant's n8n instance (ADR 0024). */
 export interface CallbackSender {
@@ -36,8 +36,7 @@ function isFinal(entry: AuditEntry): boolean {
 
 /**
  * Calls back the workflows that wait for their actions (ADR 0024). It reads the audit log past a
- * cursor, like the breakers, so a restart misses nothing; each action is reported once, when it is
- * refused, rejected, carried out or has failed.
+ * cursor. A resume is one-shot. The proposer can poll if a crash interrupts that attempt.
  */
 export class CallbackService {
   readonly #pool: Pool;
@@ -63,16 +62,25 @@ export class CallbackService {
       const entries = await readAuditAfterCursor(this.#pool, READER);
       if (entries.length === 0) return;
       for (const entry of entries) {
-        if (isFinal(entry)) await this.#report(sender, entry.subject.id).catch(this.#options.onError);
-        await moveAuditCursor(this.#pool, READER, entry.seq);
+        if (isFinal(entry)) await this.#report(sender, entry.subject.id, entry.seq);
+        else await moveAuditCursor(this.#pool, READER, entry.seq);
       }
     }
   }
 
-  async #report(sender: CallbackSender, actionId: string): Promise<void> {
-    const url = await callbackUrlOf(this.#pool, actionId);
-    if (!url) return;
-    await sender.post(url, this.#outcome(await getAction(this.#pool, actionId)));
+  async #report(sender: CallbackSender, actionId: string, seq: number): Promise<void> {
+    const callback = await reserveCallback(this.#pool, READER, seq, actionId);
+    if (!callback) return;
+    try {
+      if (!sender.owns(callback.url)) throw new Error('Callback destination changed');
+      await sender.post(callback.url, this.#outcome(await getAction(this.#pool, actionId)));
+    } catch {
+      // Transport errors can contain the secret resume URL or the remote response.
+      await finishCallback(this.#pool, actionId, callback.caseId, seq, false);
+      this.#options.onError(new Error('Unconfirmed callback for action ' + actionId + '. Poll its outcome.'));
+      return;
+    }
+    await finishCallback(this.#pool, actionId, callback.caseId, seq, true);
   }
 
   async outcome(actionId: string, caller: AuthenticatedAgent): Promise<JsonObject> {
@@ -93,6 +101,7 @@ export class CallbackService {
       reason: action.status === 'rejected' ? (action.decision?.comment ?? action.riskReason) : null,
       result: action.execution?.result ?? null,
       error: action.execution?.error ?? null,
+      ...(action.execution?.reconciliation ? { reconciliation: action.execution.reconciliation } : {}),
     };
   }
 

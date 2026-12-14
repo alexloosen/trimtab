@@ -108,8 +108,7 @@ export interface ConnectorDescription {
 
 /**
  * Carries out actions of the types it declares against one system. Connectors are strategies:
- * the executor doesn't know which system it talks to. `execute` must be idempotent per action id
- * where the target system allows it, because execution is at-least-once (see ADR 0006).
+ * use the action ID as the idempotency key wherever the provider supports one (ADR 0054).
  */
 export interface Connector {
   id: string;
@@ -121,12 +120,9 @@ export interface Connector {
    * Connectors with nothing to reach have none.
    */
   check?(): Promise<string>;
-  /**
-   * Returns a JSON result that is stored with the action and shown in the audit log. It always has
-   * `summary`, one line saying what happened. Throws on failure.
-   */
-  /** Read-only recovery after a crash. Null means a person must reconcile with the provider. */
-  reconcile?(action: Action, context: ExecutionContext): Promise<ConnectorResult | null>;
+  /** Read-only recovery. Null means a person must reconcile with the provider. */
+  reconcile?(action: Action, context: Pick<ExecutionContext, 'case'>): Promise<ConnectorResult | null>;
+  /** Return a result with a one-line summary. A write that throws may have reached the provider. */
   execute(action: Action, context: ExecutionContext): Promise<ConnectorResult>;
   /** How it undoes its types (ADRs 0017, 0027); the catalog offers a `<type>.undo` type for each. */
   undo?: readonly UndoMethod[];

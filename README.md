@@ -90,6 +90,8 @@ The screenshots show the built console in light and dark mode. The fictional fit
 
 **Inbox** separates decisions you can make now from actions waiting for review. Use `J` and `K` to navigate, `O` to open the case, and `A`, `R` or `E` to approve, reject or edit when available. A refresh keeps the selected action and revision. If another reviewer changes the proposal, reopen the current revision before deciding.
 
+**Project access** is optional. The deployment owner can set `TRIMTAB_PROJECT_ACCESS` to limit people and agents to specific repositories and require two people to approve selected operations. For those operations, Inbox keeps the first vote visible until another eligible person approves the same revision. See the [access matrix and two-project example](docs/pilot-runbook.md#authority).
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/inbox-dark.png">
   <img alt="Decision Inbox with a revised customer email ready for review, a pending policy change and a merge waiting for a reviewer." src="docs/images/inbox-light.png">
@@ -191,7 +193,7 @@ The overview flags a managed role with no grants. Select a topic to read the cur
   <img alt="Policy overview with a missing grant for qa-reviewer, focused policy topics, version history and raw source." src="docs/images/policy-overview-light.png">
 </picture>
 
-A policy proposal is itself a critical action. Here, a second administrator can review the exact change to a daily budget. Eligible single-admin installations can activate directly with a recorded reason. Incident proposals and gateway deployments require independent review.
+A policy proposal is itself a critical action. Here, a second administrator can review the exact change to a daily budget. Eligible single-admin installations can activate directly with a recorded reason. Incident proposals, gateway deployments and tenants with project restrictions require independent review.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/policy-change-dark.png">
@@ -214,7 +216,7 @@ A plan review belongs to one plan revision. A merge proposal identifies the repo
 <details>
 <summary>Track verified delivery after merge</summary>
 
-Projects can finish at merge or use a [separate release feed](docs/reference.md#release-evidence). With a feed, CI reports the source commit, artifact digest and environment through testing, deployment, verification and delivery. Ticket closure and reporting mail wait for delivery. The clarifier can still ask questions earlier.
+Projects can finish at merge or use a [separate release feed](docs/reference.md#release-evidence). CI identifies the tested source commit, artifact digest and environment. With [Docker staging](docs/pilot-runbook.md#docker-staging) enabled, a person approves each version switch and Trimtab records the engine's health result. Recovery requires a linked incident and separate approval. Ticket closure and reporting mail wait for delivery. The clarifier can still ask questions earlier.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/delivery-dark.png">
@@ -225,7 +227,7 @@ Projects can finish at merge or use a [separate release feed](docs/reference.md#
 
 ### Configure agents and automation
 
-**Agents** separates managed roles from external clients. Inspect assignments, missing permissions and the full scope of a bulk model change. In **Settings → Pipeline**, preview a sample event before relying on a rule. Here, queuing a plan selects the reviewer and version 3 of the engineering guidelines. Previewing starts no run and creates no proposal.
+**Agents** separates managed roles from external clients. Inspect assignments, missing permissions and the full scope of a bulk model change. Trimtab automatically estimates [managed Codex run costs](docs/reference.md#agent-runs) for supported models, including GPT-6.3 Astra. You can override the rates. In **Settings → Pipeline**, preview a sample event before relying on a rule. Here, queuing a plan selects the reviewer and version 3 of the engineering guidelines. Previewing starts no run and creates no proposal.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/pipeline-preview-dark.png">
@@ -281,6 +283,8 @@ In **Actions & Undo**, review recovery in the order it would run. Closing a draf
 
 Start with **Settings → Overview → Set up a project**. The checklist links to missing repository, runtime, agent, policy and test-case setup. Use [`.env.example`](.env.example) for installation settings and [the installation guide](docs/installation.md) for HTTPS, backups, upgrades and restart behavior.
 
+If a connector loses a reply, open the case’s **Actions & Undo** tab and [check the provider outcome](docs/shared-setup.md#check-an-uncertain-action) before proposing a replacement. Trimtab retries failed notices and artifact indexing separately.
+
 <details>
 <summary>See a project with one setup step remaining</summary>
 
@@ -294,14 +298,16 @@ Start with **Settings → Overview → Set up a project**. The checklist links t
 | Task | Where to start |
 | --- | --- |
 | Define permissions | Review [the default policy](policies/default.yaml). After initialization the active version lives in Postgres. Use **Policy** to propose changes. |
-| Add people | Assign [tenant roles](docs/reference.md#people-and-roles) in **Users**. Personal contact preferences live in **Account**. Optional email, Slack and Teams approvals cover eligible T2 actions. T3 decisions use the console. |
+| Add people | Assign [tenant roles](docs/reference.md#people-and-roles) in **Users**. Set email preferences and [verify Slack or Teams](docs/reference.md#chat-ownership) in **Account**. After upgrading through migration 047, verify any previous chat links again. T3 decisions use the console. |
 | Connect systems | In **Settings → Integrations**, test and save separately. Configure GitHub, SMTP/IMAP or [n8n](docs/pipeline.md). Check the **Action Catalog** for each type's execution mode. |
 | Connect a workflow | In **Settings → Workflows**, map a sample, check delivery and download the [n8n templates](docs/shared-setup.md#workflow-owner). |
 | Require real effects | Set `TRIMTAB_REQUIRED_REAL_ACTIONS` to a comma-separated list such as `mail.send,git.push`. A missing required connector holds affected work. Internal plan actions remain available. |
 | Choose runtimes | Configure [managed runs](docs/reference.md#agent-runs) with Claude Code, Codex CLI or Gemini CLI. Assign models, set sandbox limits and publish versioned context packs. |
 | Connect an external agent | Register it in **Agents** and save its one-time token. Use [MCP](docs/agents/claude-code.md) at `http://127.0.0.1:4100/mcp` or the [REST API](docs/reference.md#api). |
 
-**Before a company trial**, read the [pilot runbook](docs/pilot-runbook.md) and [open acceptance checks](docs/development-plan.md). Use a separate tenant for each restricted project. Roles are tenant-wide. The identity gateway, isolated runtime and staging delivery integrations still need validation in the target environment. The trial keeps final merges in GitHub and production deployments in existing CI/CD.
+**Before connecting a service**, review the recipient and fields in **Settings → Integrations**. A connection test can send saved credentials. Read [what Trimtab stores and shares](docs/data-handling.md) for model access, exports, retention and key rotation.
+
+**Before a company trial**, read the [pilot runbook](docs/pilot-runbook.md) and [open acceptance checks](docs/development-plan.md). Projects can share a tenant with repository grants. Use separate tenants for independent administrators, policy or audit custody. The identity gateway, isolated runtime and staging delivery integrations still need validation in the target environment. The trial keeps final merges in GitHub and production deployments in existing CI/CD.
 
 ## Learn more
 
@@ -314,6 +320,10 @@ Start with **Settings → Overview → Set up a project**. The checklist links t
 | `npm run test:browser` | Build and test the console in Chrome at desktop and phone widths in both themes. See [usability checks](docs/usability.md). |
 | `npm run test:activity` | Measure how fast open console views pick up worker reports using the disposable test database. |
 | `npm run test:n8n` | Exercise the workflow templates in a [network-isolated n8n container](docs/pipeline.md). |
+| `npm run test:isolation` | Rehearse a governed push and draft PR on an internal Docker network. Requires a [local image by digest](docs/pilot-runbook.md#isolated-jobs) and resets the test database. |
+| `npm run test:staging` | [Rehearse promotion, failed health and incident recovery](docs/pilot-runbook.md#docker-staging) with disposable Docker containers. Requires a local Node image by digest and resets the test database. |
 | `npm run package:windows` | Build the [shared server ZIP](docs/shared-setup.md#server-owner) on Windows. |
+| `npm run test:package` | Check the extracted server against the disposable test database after packaging. |
+| `npm run test:recovery` | [Back up, restore and upgrade](docs/installation.md#7-backups-and-checks) two synthetic tenants from an earlier Git revision. Needs Git history, tar and the local Docker image `postgres:17-alpine`. |
 | `npm run screenshots` | Build the console and regenerate the light and dark README screenshots using local fixtures. Both browser commands support `CHROME_PATH` for a custom Chromium executable. |
 | `npm run trimtab -- --help` | List [CLI commands](docs/reference.md#command-line) for agents, people, policy, audit and tenants. |

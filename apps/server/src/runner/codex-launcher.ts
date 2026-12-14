@@ -64,6 +64,7 @@ export function parseCodexEvents(stdout: string): Omit<LaunchResult, 'ok'> & { f
   let sessionId: string | null = null;
   let turns = 0;
   let inputTokens: number | null = null;
+  let cachedInputTokens = 0;
   let outputTokens: number | null = null;
   for (const event of jsonLines(stdout)) {
     const item = typeof event.item === 'object' && event.item !== null ? (event.item as Record<string, unknown>) : null;
@@ -72,7 +73,9 @@ export function parseCodexEvents(stdout: string): Omit<LaunchResult, 'ok'> & { f
     if (event.type === 'turn.completed') {
       turns += 1;
       const usage = typeof event.usage === 'object' && event.usage !== null ? (event.usage as Record<string, unknown>) : {};
-      inputTokens = (inputTokens ?? 0) + (numberOrNull(usage.input_tokens) ?? 0);
+      const input = numberOrNull(usage.input_tokens) ?? 0;
+      inputTokens = (inputTokens ?? 0) + input;
+      cachedInputTokens += Math.max(0, Math.min(input, numberOrNull(usage.cached_input_tokens) ?? 0));
       outputTokens = (outputTokens ?? 0) + (numberOrNull(usage.output_tokens) ?? 0);
     }
     if (event.type === 'turn.failed' || event.type === 'error') {
@@ -80,8 +83,7 @@ export function parseCodexEvents(stdout: string): Omit<LaunchResult, 'ok'> & { f
       failed = typeof error === 'string' ? error : 'Codex reported an error';
     }
   }
-  // Codex reports tokens, not money; Trimtab works out the cost from the assignment's pricing.
-  return { result, error: failed, failed, sessionId, costUsd: null, turns: turns || null, inputTokens, outputTokens };
+  return { result, error: failed, failed, sessionId, costUsd: null, turns: turns || null, inputTokens, cachedInputTokens, outputTokens };
 }
 
 /** Runs OpenAI's Codex CLI headless for one run (ADR 0028). */
@@ -98,7 +100,7 @@ export class CodexLauncher implements AgentLauncher {
     this.#settings = settings;
     this.#env = env;
     this.#allowHostAuth = settings.allowHostAuth !== false;
-    this.access = settings.apiKey ? 'api-key' : this.#allowHostAuth && hasCodexLogin(env) ? 'login' : null;
+    this.access = settings.isolatedGateway ? 'gateway' : settings.apiKey ? 'api-key' : this.#allowHostAuth && hasCodexLogin(env) ? 'login' : null;
   }
 
   async launch(spec: LaunchSpec): Promise<LaunchResult> {

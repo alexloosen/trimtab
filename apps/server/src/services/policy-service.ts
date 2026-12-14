@@ -2,6 +2,7 @@ import { basename } from 'node:path';
 import {
   ConflictError,
   PermissionError,
+  redactSensitiveText,
   RISK_TIERS,
   ValidationError,
   type Actor,
@@ -265,7 +266,7 @@ export class PolicyService {
    * ValidationError naming the problem. `actionId`: the approved policy.change carried out (ADR 0019).
    */
   async activate(input: { source: string; reason: string; by: Actor; replaces: number | null; actionId?: string }): Promise<PolicyVersionWithSource> {
-    const reason = input.reason.trim();
+    const reason = redactSensitiveText(input.reason.trim());
     if (!reason) throw new ValidationError('Say why the policy changes');
     const policy = checkedPolicy(input.source);
     return activatePolicy(this.#pool, {

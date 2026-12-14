@@ -41,6 +41,9 @@ jobs:
       DATABASE_URL_TEST: postgres://trimtab:trimtab@localhost:5432/trimtab_test
     steps:
       - uses: actions/checkout@v5
+        with:
+          # The recovery test runs a pinned earlier build against its original migrations.
+          fetch-depth: 0
       - uses: actions/setup-node@v5
         with:
           node-version: 24
@@ -51,6 +54,7 @@ jobs:
       - run: npm run lint
       - run: npm run typecheck
       - run: npm test
+      - run: npm run test:recovery
       # Builds the same console uploaded below and exercises it in headless Chrome.
       - run: npm run test:browser
       - uses: actions/upload-artifact@v4

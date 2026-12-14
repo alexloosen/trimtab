@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { beforeEach, test } from 'node:test';
 import { actionType, defaultCatalog, type Connector } from '@trimtab/connectors';
 import type { Action, Agent, CasePipeline, OutboxEntry } from '@trimtab/core';
+import { claimNextAction, failAction } from '@trimtab/db';
 import { createServices, type RollbackItem } from '../src/services/index.ts';
 import { apiClient, useTestApp, fixedPolicy } from './helpers.ts';
 
@@ -26,6 +27,20 @@ async function executed(overrides: Record<string, unknown>): Promise<Action> {
 
 const undo = (id: string, who: 'approver' | 'auditor' = 'approver') =>
   api.inject({ method: 'POST', url: `/api/actions/${id}/undo`, payload: { reason: 'Created on the wrong board.' } }, who);
+
+for (const outcome of ['observed', 'absent'] as const) {
+  test('an interrupted undo stays blocked until verified and records the effect as ' + outcome, async () => {
+    const ticket = await executed({ type: 'ticket.create' });
+    const request = (await undo(ticket.id)).json<Action>();
+    assert.equal((await claimNextAction(context.pool, 300))?.action.id, request.id);
+    const failed = await failAction(context.pool, request.id, 'No receipt', true);
+    assert.equal((await undo(ticket.id)).statusCode, 409);
+    const response = await api.inject({ method: 'POST', url: '/api/actions/' + request.id + '/reconcile',
+      payload: { attemptId: failed.execution?.attemptId, outcome, note: 'Checked the ticket history' } });
+    assert.equal(response.statusCode, 200);
+    assert.equal((await undo(ticket.id)).statusCode, outcome === 'observed' ? 409 : 201);
+  });
+}
 
 test("a person undoes an action: Trimtab's agent proposes the undo for them, and the executor carries it out", async () => {
   const ticket = await executed({ type: 'ticket.create' });

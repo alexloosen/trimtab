@@ -367,13 +367,15 @@ function requireObject(args: Record<string, unknown>, name: string, optional = f
 export function createMcpServer(services: Services, policy: Policy, agent: Agent, run: AgentRun | null, options: McpOptions = DEFAULT_MCP_OPTIONS): Server {
   const server = new Server({ name: 'trimtab', version: '0.1.0' }, { capabilities: { tools: {} } });
   // Only the action types the policy grants this agent become tools; the rest it never sees.
-  const granted = services.actions.catalog.specs().filter((spec) => isGranted(policy, agent.id, spec.type));
+  const granted = services.actions.catalog.specs().filter((spec) =>
+    services.projects.allowsActionType(spec.type) && isGranted(policy, agent.id, spec.type));
   const specs = new Map(granted.map((spec) => [toolNameFor(spec.type), spec]));
 
   /** The case a tool call names, which a run token limits to the run's case. */
-  function scopedCase(args: Record<string, unknown>): string {
+  async function scopedCase(args: Record<string, unknown>): Promise<string> {
     const caseId = requireString(args, 'caseId');
     assertRunScope(run, caseId);
+    await services.projects.agentCase(agent.id, caseId);
     return caseId;
   }
 
@@ -409,13 +411,15 @@ export function createMcpServer(services: Services, policy: Policy, agent: Agent
           return { content: [{ type: 'text', text }], structuredContent: { caseId: opened.id, created } };
         }
         case 'action_status': {
-          const action = await services.actions.get(requireString(args, 'actionId'));
+          const id = requireString(args, 'actionId');
+          await services.projects.authorize({ kind: 'agent', agent }, 'auditor', 'action', id);
+          const action = await services.actions.get(id);
           // Agents only see the status of their own actions; others' look the same as missing ones.
           if (action.agentId !== agent.id) throw new NotFoundError('Action', action.id);
           return outcome(action);
         }
         case 'case_messages': {
-          const messages = await services.messages.ofCase(scopedCase(args));
+          const messages = await services.messages.ofCase(await scopedCase(args));
           const text = messages
             .map((m) => `--- ${m.direction === 'in' ? 'From' : 'To'} ${m.direction === 'in' ? m.from.address : m.to.join(', ')}, ${m.sentAt}\nSubject: ${m.subject}\n\n${m.text}`)
             .join('\n\n');
@@ -425,7 +429,7 @@ export function createMcpServer(services: Services, policy: Policy, agent: Agent
           };
         }
         case 'case_pull_requests': {
-          const pulls = await services.pullRequests.ofCase(scopedCase(args));
+          const pulls = await services.pullRequests.ofCase(await scopedCase(args));
           const text = pulls
             .map((pull) =>
               [
@@ -440,7 +444,7 @@ export function createMcpServer(services: Services, policy: Policy, agent: Agent
           };
         }
         case 'case_actions': {
-          const actions = await services.cases.actionsOf(scopedCase(args));
+          const actions = await services.cases.actionsOf(await scopedCase(args));
           const lines = actions.map(formatActionLine);
           return {
             content: [{ type: 'text', text: lines.length > 0 ? lines.join('\n') : 'No actions yet.' }],
@@ -448,7 +452,7 @@ export function createMcpServer(services: Services, policy: Policy, agent: Agent
           };
         }
         case 'report_verification': {
-          const caseId = scopedCase(args);
+          const caseId = await scopedCase(args);
           const kind = requireString(args, 'kind') as VerificationKind;
           const status = requireString(args, 'status') as VerificationStatus;
           if (!(VERIFICATION_KINDS as readonly string[]).includes(kind)) throw new ValidationError(`Invalid kind "${kind}"`);
@@ -488,7 +492,7 @@ export function createMcpServer(services: Services, policy: Policy, agent: Agent
       const spec = specs.get(request.params.name);
       if (!spec) throw new ValidationError(`Unknown tool ${request.params.name}`);
       const proposed = await services.actions.propose({
-        caseId: requireString(args, 'caseId'),
+        caseId: await scopedCase(args),
         agentId: agent.id,
         runId: run?.id ?? null,
         type: spec.type,

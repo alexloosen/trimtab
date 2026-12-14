@@ -143,7 +143,8 @@ export interface ShellProps {
 export function Shell({ route, version, queuedCount, incidentCount, children }: ShellProps) {
   const { user, logout, tenant } = useSession();
   const [menuOpen, setMenuOpen] = useState(false);
-  const switches = useResource(`switches:${version}`, api.switches, 5000);
+  const scoped = user.projects?.tenantWide === false;
+  const switches = useResource(scoped ? null : `switches:${version}`, api.switches, 5000);
   const closeMenu = () => setMenuOpen(false);
 
   return (
@@ -169,34 +170,36 @@ export function Shell({ route, version, queuedCount, incidentCount, children }: 
           <nav className="nav" aria-label="Primary">
             <div className="nav-group">
               <span className="nav-group-label">Work</span>
-              <NavLink href="#/" label="Home" icon={<MonitorIcon />} active={route.name === 'cockpit'} onNavigate={closeMenu} />
-              <NavLink href="#/inbox" label="Inbox" icon={<InboxIcon />} active={route.name === 'inbox'} count={queuedCount} onNavigate={closeMenu} />
+              {!scoped && <NavLink href="#/" label="Home" icon={<MonitorIcon />} active={route.name === 'cockpit'} onNavigate={closeMenu} />}
+              <NavLink href="#/inbox" label="Inbox" icon={<InboxIcon />} active={route.name === 'inbox' || (scoped && route.name === 'cockpit')} count={queuedCount} onNavigate={closeMenu} />
               <NavLink href="#/cases" label="Cases" icon={<CasesIcon />} active={route.name === 'cases' || route.name === 'case'} onNavigate={closeMenu} />
             </div>
-            <div className="nav-group">
-              <span className="nav-group-label">Configuration</span>
-              <NavLink href="#/agents" label="Agents" icon={<AgentsIcon />} active={route.name === 'agents' || route.name === 'agent'} onNavigate={closeMenu} />
-              <NavLink href="#/policy" label="Policy" icon={<PolicyIcon />} active={route.name === 'policy'} onNavigate={closeMenu} />
-              <NavLink href="#/settings" label="Settings" icon={<SettingsIcon />} active={route.name === 'settings'} onNavigate={closeMenu} />
-            </div>
-            <div className="nav-group">
-              <span className="nav-group-label">Operations</span>
-              <NavLink
-                href="#/incidents"
-                label="Incidents"
-                icon={<IncidentsIcon />}
-                active={route.name === 'incidents' || route.name === 'incident'}
-                count={incidentCount}
-                onNavigate={closeMenu}
-              />
-              <NavLink href="#/outbox" label="Outbox" icon={<OutboxIcon />} active={route.name === 'outbox'} onNavigate={closeMenu} />
-              <NavLink href="#/audit" label="Audit log" icon={<AuditIcon />} active={route.name === 'audit'} onNavigate={closeMenu} />
-              <NavLink href="#/reports" label="Reports" icon={<ReportsIcon />} active={route.name === 'reports'} onNavigate={closeMenu} />
-            </div>
-            {can(user, 'admin') && <div className="nav-group">
-              <span className="nav-group-label">Administration</span>
-              <NavLink href="#/users" label="Users" icon={<UsersIcon />} active={route.name === 'users'} onNavigate={closeMenu} />
-            </div>}
+            {!scoped && <>
+              <div className="nav-group">
+                <span className="nav-group-label">Configuration</span>
+                <NavLink href="#/agents" label="Agents" icon={<AgentsIcon />} active={route.name === 'agents' || route.name === 'agent'} onNavigate={closeMenu} />
+                <NavLink href="#/policy" label="Policy" icon={<PolicyIcon />} active={route.name === 'policy'} onNavigate={closeMenu} />
+                <NavLink href="#/settings" label="Settings" icon={<SettingsIcon />} active={route.name === 'settings'} onNavigate={closeMenu} />
+              </div>
+              <div className="nav-group">
+                <span className="nav-group-label">Operations</span>
+                <NavLink
+                  href="#/incidents"
+                  label="Incidents"
+                  icon={<IncidentsIcon />}
+                  active={route.name === 'incidents' || route.name === 'incident'}
+                  count={incidentCount}
+                  onNavigate={closeMenu}
+                />
+                <NavLink href="#/outbox" label="Outbox" icon={<OutboxIcon />} active={route.name === 'outbox'} onNavigate={closeMenu} />
+                <NavLink href="#/audit" label="Audit log" icon={<AuditIcon />} active={route.name === 'audit'} onNavigate={closeMenu} />
+                <NavLink href="#/reports" label="Reports" icon={<ReportsIcon />} active={route.name === 'reports'} onNavigate={closeMenu} />
+              </div>
+              {can(user, 'admin') && <div className="nav-group">
+                <span className="nav-group-label">Administration</span>
+                <NavLink href="#/users" label="Users" icon={<UsersIcon />} active={route.name === 'users'} onNavigate={closeMenu} />
+              </div>}
+            </>}
           </nav>
 
           <div className="sidebar-foot">
@@ -223,10 +226,10 @@ export function Shell({ route, version, queuedCount, incidentCount, children }: 
           {incidentCount ? <a href="#/incidents" className="small">{incidentCount} open {incidentCount === 1 ? 'incident' : 'incidents'}</a> : null}
           <span className="spacer" />
           {switches.error && <span role="alert">Stop controls unavailable</span>}
-          <KillSwitchButtons switches={switches} />
-          <ChainBadge />
+          {!scoped && <KillSwitchButtons switches={switches} />}
+          {!scoped && <ChainBadge />}
         </div>
-        <KillSwitchBanner switches={switches} />
+        {!scoped && <KillSwitchBanner switches={switches} />}
         <main className="content">{children}</main>
       </div>
     </div>

@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { after, beforeEach, test } from 'node:test';
 import type { Action } from '@trimtab/core';
 import type { IncomingMessage } from '@trimtab/db';
+import { makeFollowupsDue } from '@trimtab/db/testing';
 import { ImapFlow } from 'imapflow';
 import { ImapMailWatcher } from '../src/mail/imap-watcher.ts';
 import { deliverMail } from '../src/mail/deliver.ts';
@@ -323,11 +324,44 @@ test('a failed notice retries for that recipient without executing the queued ac
   assert.equal(failures.length, 1);
   assert.equal(mailer.sent.length, 0);
   assert.equal((await services.readiness()).metrics.failedNotices, 1);
-  await context.pool.query('UPDATE action_followups SET retry_at = now()');
+  await makeFollowupsDue(context.pool);
   await services.execution.retryFollowups();
   await services.execution.retryFollowups();
   assert.equal(mailer.sent.length, 1);
   assert.equal((await services.readiness()).metrics.failedNotices, 0);
   assert.equal((await services.actions.get(queued.id)).status, 'queued');
   assert.equal((await api.auditEntries()).at(-1)?.eventType, 'followup.recovered');
+});
+
+test('approval retries stop after five failures and leave a visible warning', async t => {
+  const errors: unknown[] = [];
+  services = createServices(context.pool, fixedPolicy(context.policy), {
+    notifications: { ...DEFAULT_NOTIFICATION_OPTIONS, mailer, onError: error => errors.push(error) },
+  });
+  t.mock.method(mailer, 'send', async () => { throw new Error('offline'); });
+  const action = await proposeQueued();
+  for (let i = 0; i < 6; i++) {
+    await makeFollowupsDue(context.pool);
+    await services.execution.retryFollowups();
+  }
+  assert.equal(errors.length, 5);
+  assert.equal((await services.readiness()).metrics.failedNotices, 1);
+  assert.equal((await services.actions.get(action.id)).status, 'queued');
+  assert.equal((await auditOf('followup.failed')).length, 5);
+});
+
+test('a recipient who opted out while a notice was pending receives no retry', async t => {
+  const errors: unknown[] = [];
+  services = createServices(context.pool, fixedPolicy(context.policy), {
+    notifications: { ...DEFAULT_NOTIFICATION_OPTIONS, mailer, onError: error => errors.push(error) },
+  });
+  t.mock.method(mailer, 'send', async () => { throw new Error('offline'); }, { times: 1 });
+  await proposeQueued();
+  await services.users.setContact('approver', { email: APPROVER_MAIL, notifyByEmail: false }, TEST_SETUP);
+  await makeFollowupsDue(context.pool);
+  await services.execution.retryFollowups();
+  assert.equal(errors.length, 1);
+  assert.equal(mailer.sent.length, 0);
+  assert.equal((await services.readiness()).metrics.failedNotices, 0);
+  assert.equal((await auditOf('followup.obsolete')).length, 1);
 });

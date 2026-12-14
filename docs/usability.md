@@ -1,5 +1,25 @@
 # Console usability checks
 
+## Approval identity and staging · 2026-12-14
+
+The [Chrome tests](../apps/console/test/policy.browser.ts) use synthetic responses at 390 and 1280 pixels in light and dark mode. **Account → Chat approvals** showed the private command, required a signed reply before offering confirmation and displayed the verified sender before removal. Email edits sent only email preferences.
+
+Gateway sessions hid local password and email approval controls. **Users → Contact** identified a previously linked Teams account. The disable dialog explained revocation and an administrator could remove the link separately without granting a new one.
+
+On a recovered case, **Release progress** showed the healthy restored digest, linked incident and unchanged merge. Keyboard expansion revealed the approving person, action and health check. The full digest fit both widths. These checks cover browser behavior. The [Docker rehearsal](roadmap.md#staging-recovery) measures the provider result separately.
+
+## Isolated jobs · 2026-12-14
+
+The [browser checks](../apps/console/test/policy.browser.ts) open **Settings → AI Runtimes** in light and dark mode at 390 and 1280 pixels. The isolated fixture identifies the proxy, keeps the notice about data shared with the provider visible, removes API key entry and fits the viewport. No settings request is sent. A separate reconnect check holds a workflow response open while access changes and verifies that the console checks again after it completes.
+
+At the same widths and themes, a case with two open PRs requires a selection in **Inspect runs**. Choosing #42 submits the repository, PR number and full commit shown in abbreviated form. A changed-head refusal remains visible without overflow.
+
+## Provider outcomes · 2026-12-14
+
+[Chrome tests](../apps/console/test/policy.browser.ts) opened **Cases → Actions & Undo** with an unconfirmed action at 390 and 1280 pixels in light and dark mode. The attempt ID remained visible without page overflow. The button required both a choice and an evidence note. Each submission sent one request with the displayed attempt ID, then showed the recorded outcome without a second decision control. The phone fixture recorded an observed effect and the desktop fixture recorded absence.
+
+An approver could inspect the attempt without a write control. A missing guided receipt led to **Runs & Pipeline → Reconcile a stopped workflow** at both widths in each theme. These checks used synthetic responses. Participant validation remains pending.
+
 ## Baseline · 2026-12-12
 
 The paths below describe the original interface on main before 11.1. Use synthetic data only. Browser checks measure mechanics. No participant has completed a study. For each attempt record the fixture, role, completion, elapsed seconds, wrong turns and the participant's explanation in the private study record. Repeat with the same fixtures after the relevant change.
@@ -45,7 +65,7 @@ The [browser suite](../apps/console/test/policy.browser.ts) exercises both theme
 
 See the [desktop](images/live-cases-light.png) and [phone](images/activity-phone-dark.png) layouts. Refresh these and the related guide images with `npm run screenshots -- cockpit live-cases activity-phone case-overview external-activity delivery agent-assignments`.
 
-**Participant check pending.** Ask an operator to identify the active agent, stage and last confirmation within ten seconds at each width without opening history. Record whether they can distinguish the approval wait from lost contact and explain which work a restart can stop.
+**[After the roadmap](roadmap.md#after-the-roadmap).** During the maintainer's separate-machine test, time how long it takes to identify the active agent, stage and last confirmation at each width without opening history. The target is ten seconds. Record whether the approval wait is distinguishable from lost contact and which work a restart can stop.
 
 ## Workflow setup and recovery · 2026-12-13
 
@@ -53,6 +73,20 @@ Chrome covered the connection form and in-place approval upgrade at 390 and 1280
 
 The extracted Windows package served an administrator and auditor in separate browser contexts. Both saw the same synthetic case. Only the administrator saw restart and delete controls. Stopping the process interrupted both sessions. Both refreshed after restart. A report sent after closing both pages remained visible after sign-in. The separate activity rehearsal updated eight open views in 4,842 ms.
 
-The tests used synthetic data on one machine. Independent workstation setup, certificate trust from the n8n host, operator timing and unassisted identification of the approval boundary remain open. Use the [handover exercise](shared-setup.md#handover-check).
+The tests used synthetic data on one machine. Phase 17 is complete. The [handover exercise](shared-setup.md#handover-check) preserves workstation setup, certificate trust from the n8n host, operator timing and identification of the approval boundary for the [maintainer's later test](roadmap.md#after-the-roadmap).
 
 [Desktop light](images/workflows-light.png) · [Desktop dark](images/workflows-dark.png) · [Phone light](images/workflows-phone-light.png) · [Phone dark](images/workflows-phone-dark.png)
+
+## Project access · 2026-12-14
+
+[Four Chrome checks](../apps/console/test/policy.browser.ts) used a synthetic approver with read-only access to a second project. At 390 and 1280 pixels in light and dark themes, Inbox selected the actionable request first. After the first vote it showed who had voted and moved the request to **Waiting for another approver**. The first reviewer could not vote again by button or keyboard. Searching for the second repository revealed a read-only card with no approval control.
+
+The case page offered only the assigned agent, and the new-case picker offered only the writable repository. Reports and Settings stayed out of navigation. The form fit each viewport without horizontal scrolling.
+
+These checks use fixture responses. [API and MCP tests](../apps/server/test/project-access.test.ts) exercise enforcement against Postgres. No participant session took place.
+
+## Integration previews · 2026-12-14
+
+[Chrome checks](../apps/console/test/policy.browser.ts) opened the mail, GitHub and n8n drawers in both themes at 390 and 1280 pixels. Editing the server updated the preview locally. A URL containing a password, private path and token showed only its origin. The preview listed n8n schema fields, hid stale field names after an advanced YAML edit and explained provider access before enabling a runtime. The previews fit both viewports. No configuration change or connection test was submitted.
+
+In the same four layouts the case timeline showed a prior event with an embedded result and new events referencing a result or error by hash. These are automated fixture checks. No participant session took place.

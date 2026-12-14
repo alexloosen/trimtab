@@ -6,13 +6,16 @@ import { join } from 'node:path';
 import { after, before, beforeEach, test } from 'node:test';
 import { defaultCatalog, GitWorkspace, GithubApi, GithubConnector } from '@trimtab/connectors';
 import { commitsIn, type Action, type JsonObject } from '@trimtab/core';
+import { syncPullRequestHead } from '@trimtab/db';
 import { loadConfig } from '../src/config.ts';
 import { resetDemo } from '../src/demo-reset.ts';
 import { IssueWatcher } from '../src/github/issue-watcher.ts';
 import { PullRequestWatcher } from '../src/github/pull-request-watcher.ts';
-import { createServices, type Services } from '../src/services/index.ts';
+import { createServices, DEFAULT_RUNNER_OPTIONS, type Services } from '../src/services/index.ts';
+import { DEFAULT_CONTAINER_SANDBOX } from '../src/runner/container-sandbox.ts';
+import { ScriptedLauncher, testRole } from './scripted-launcher.ts';
 import { FAKE_GITHUB_TOKEN, FakeGithub } from './fake-github.ts';
-import { apiClient, useTestApp, fixedPolicy } from './helpers.ts';
+import { apiClient, useTestApp, fixedPolicy, interruptCompletion } from './helpers.ts';
 
 const context = useTestApp();
 const api = apiClient(context);
@@ -105,6 +108,50 @@ async function carryOut(type: string, target: JsonObject, payload: JsonObject): 
   await services.execution.drain();
   return services.actions.get(proposed.id);
 }
+
+async function interrupted(type: string, target: JsonObject, payload: JsonObject) {
+  const action = await services.actions.propose({ caseId, agentId: 'implementer', type, target, payload, reason: 'Test.' });
+  if (action.status === 'queued') await services.actions.decide(action.id, {
+    revision: action.revision, approve: true, by: { type: 'human', id: 'approver' },
+  });
+  await interruptCompletion(context.pool, services, action.id);
+  return action;
+}
+
+for (const copied of [false, true]) {
+  test(copied ? 'a copied comment marker cannot confirm delivery' : 'an interrupted comment is verified without posting again', async () => {
+    const action = await interrupted('pr.comment', { repo: REPO, pr: 1 }, { body: 'Review complete.' });
+    const comment = github.comments.get(REPO + '#1')?.[0];
+    assert.ok(comment);
+    if (copied) comment.user.login = 'someone-else';
+    await services.execution.drain();
+    const settled = await services.actions.get(action.id);
+    assert.equal(settled.status, copied ? 'failed' : 'executed');
+    assert.equal(settled.execution?.reconciliation, copied ? 'required' : null);
+    assert.equal(settled.execution?.attempts, 1);
+    if (!copied) assert.equal(settled.execution?.result?.commentId, comment.id);
+    assert.equal(github.requests.filter(path => path.startsWith('POST ')).length, 1);
+    assert.ok(github.requests.includes('GET /user'));
+  });
+}
+
+test('a tracked pull request provides a receipt for its own interrupted action', async () => {
+  const action = await interrupted('pr.open', { repo: REPO, base: 'main', head: 'agent/fix' }, { title: 'Fix' });
+  await services.execution.drain();
+  const settled = await services.actions.get(action.id);
+  assert.equal(settled.status, 'executed');
+  assert.equal(settled.execution?.result?.number, 1);
+  assert.equal(github.requests.filter(path => path.startsWith('POST ')).length, 1);
+});
+
+test('an interrupted Git push needs a decision even if the branch now exists', async () => {
+  const sha = commit('interrupted.txt', 'one');
+  const action = await interrupted('git.push', { repo: REPO, branch: 'agent/fix' }, { commit: sha });
+  await services.execution.drain();
+  const settled = await services.actions.get(action.id);
+  assert.equal(settled.execution?.reconciliation, 'required');
+  assert.equal(settled.execution?.attempts, 1);
+});
 
 test('git.push pushes exactly the named commit, not what was committed after the proposal', async () => {
   const first = commit('feature.txt', 'one');
@@ -248,6 +295,94 @@ test('a disposable checkout shares no Git metadata or remote with the host', asy
   assert.equal(git(checkout, 'remote'), '');
   assert.equal(git(checkout, 'rev-parse', 'HEAD'), remoteHead('main'));
   assert.equal(git(workingCopy, 'branch', '--list', 'agent/disposable'), '');
+});
+
+test('isolated PR inspection pins the exact remote head even when another branch is checked out', async () => {
+  const workspace = new GitWorkspace({ token: FAKE_GITHUB_TOKEN, workspaceDir: join(dir, 'workspaces'), gitUrl: remoteRoot.replaceAll('\\', '/') });
+  const headSha = commit('change.txt', 'for review');
+  git(workingCopy, 'push', '-q', workspace.remoteOf(REPO), headSha + ':refs/pull/42/head');
+  const checkout = join(dir, 'review');
+  const pull = { pr: 42, headSha };
+  await workspace.addIsolatedCheckout(REPO, checkout, 'agent/review', pull);
+  assert.equal(git(checkout, 'rev-parse', 'HEAD'), headSha);
+  assert.equal(git(checkout, 'remote'), '');
+  assert.equal(git(checkout, 'rev-list', '--count', 'HEAD'), '1');
+  const newer = commit('change.txt', 'later');
+  git(workingCopy, 'push', '-q', workspace.remoteOf(REPO), newer + ':refs/pull/42/head');
+  await assert.rejects(workspace.addIsolatedCheckout(REPO, join(dir, 'stale'), 'agent/review', pull), /head changed/);
+});
+
+test('a mandatory review keeps its case PR, rejects a different revision and ignores role sandbox overrides', async () => {
+  const headSha = commit('change.txt', 'review this');
+  git(workingCopy, 'push', '-q', join(remoteRoot, REPO + '.git'), headSha + ':refs/pull/1/head');
+  git(workingCopy, 'checkout', '-q', 'main');
+  await carryOut('pr.open', { repo: REPO, base: 'main', head: 'agent/fix' }, { title: 'Review' });
+  const pull = (await services.pullRequests.ofCase(caseId))[0];
+  assert.ok(pull);
+  const by = { type: 'human', id: 'admin' } as const;
+  await syncPullRequestHead(context.pool, pull.id, headSha, by);
+  const launcher = new ScriptedLauncher();
+  launcher.access = 'gateway';
+  const role = testRole('reviewer', { workspace: true, tools: ['Read'], sandbox: 'host', sandboxImage: 'ignored' });
+  const sandbox = { ...DEFAULT_CONTAINER_SANDBOX, required: true, enabled: true, network: 'test',
+    image: 'runtime@sha256:' + 'f'.repeat(64), modelUrl: 'http://trimtab-model' };
+  const worker = createServices(context.pool, fixedPolicy(context.policy), { runner: {
+    ...DEFAULT_RUNNER_OPTIONS, sandbox, launchers: [launcher], roles: new Map([[role.id, role]]),
+    repos: [REPO], runsDir: join(dir, 'runs'), workspace: new GitWorkspace({
+      token: FAKE_GITHUB_TOKEN, workspaceDir: join(dir, 'workspaces'), gitUrl: remoteRoot.replaceAll('\\', '/'),
+    }),
+  } });
+  launcher.script = async spec => {
+    assert.equal(git(spec.workDir, 'rev-parse', 'HEAD'), headSha);
+    assert.equal(spec.sandbox?.image, sandbox.image);
+    const request = { agentId: role.id, caseId, runId: spec.runId, reason: 'Reviewed change' };
+    await assert.rejects(worker.actions.propose({ ...request, type: 'git.push', target: { repo: REPO, branch: 'agent/fix' },
+      payload: { commit: headSha } }), /write access/);
+    await assert.rejects(worker.actions.propose({ ...request, type: 'pr.review', target: { repo: REPO, pr: 1 },
+      payload: { commit: 'a'.repeat(40), verdict: 'approve', summary: 'Reviewed' } }), /checked out/);
+    return { result: 'Reviewed ' + headSha };
+  };
+  const input = { agentId: role.id, caseId, task: 'Review the change', by };
+  const started = await worker.runs.start(input);
+  await worker.runs.settled();
+  const done = await worker.runs.get(started.id);
+  assert.equal(done.status, 'succeeded', done.error ?? '');
+  assert.equal(done.workspace?.pull?.headSha, headSha);
+  assert.equal(done.isolated, true);
+  await assert.rejects(worker.runs.start({ ...input, pull: { repo: REPO, pr: 1, base: 'main', headSha: 'b'.repeat(40) } }), /changed/);
+  await assert.rejects(worker.runs.start({ ...input, pr: 1, headSha: 'c'.repeat(40) }), /changed/);
+  await carryOut('pr.open', { repo: REPO, base: 'main', head: 'agent/second' }, { title: 'Another PR' });
+  await assert.rejects(worker.runs.start(input), /Select a PR/);
+  await assert.rejects(worker.runs.start({ ...input, pr: 3 }), /changed/);
+  assert.equal(launcher.launches.length, 1);
+  const selected = await worker.runs.start({ ...input, pr: 1, headSha });
+  await worker.runs.settled();
+  assert.equal((await worker.runs.get(selected.id)).status, 'succeeded');
+  assert.equal(selected.workspace?.pull?.pr, 1);
+});
+
+test('a verified isolated commit survives checkout removal and only the approved SHA reaches the remote', async () => {
+  const workspace = new GitWorkspace({ token: FAKE_GITHUB_TOKEN, workspaceDir: join(dir, 'workspaces'), gitUrl: remoteRoot.replaceAll('\\', '/') });
+  const checkout = join(dir, 'coding');
+  const branch = 'agent/isolated';
+  const base = await workspace.addIsolatedCheckout(REPO, checkout, branch);
+  writeFileSync(join(checkout, 'feature.txt'), 'reviewed');
+  git(checkout, 'add', '.');
+  git(checkout, '-c', 'user.name=Tester', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'Isolated change');
+  const sha = git(checkout, 'rev-parse', 'HEAD');
+  const bundle = execFileSync('git', ['bundle', 'create', '--version=2', '-', 'HEAD', '^' + base], { cwd: checkout });
+  const stage = (from: string, commit: string, bytes: Buffer) => workspace.importIsolatedCommit(REPO, from, commit, bytes);
+  await assert.rejects(stage(base, 'a'.repeat(40), bundle), /commit/);
+  await assert.rejects(stage('b'.repeat(40), sha, bundle), /base/);
+  await assert.rejects(stage(base, sha, bundle.subarray(0, -10)), /bundle/);
+  assert.throws(() => git(workingCopy, 'cat-file', '-e', sha));
+  await stage(base, sha, bundle);
+  rmSync(checkout, { recursive: true, force: true });
+  assert.equal(remoteHead(branch), null);
+  assert.equal(git(workingCopy, 'branch', '--list', branch), '');
+  const pushed = await carryOut('git.push', { repo: REPO, branch }, { commit: sha });
+  assert.equal(pushed.status, 'executed', pushed.execution?.error ?? '');
+  assert.equal(remoteHead(branch), sha);
 });
 
 test('resetting the working copy drops agent branches and leftover worktrees, and follows the remote', async () => {

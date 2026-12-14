@@ -40,6 +40,7 @@ async function fixture(page: Page, role = 'admin') {
   page.setDefaultTimeout(4000);
   const responses: Record<string, unknown> = {
     '/auth/session': { user: { displayName: 'Test operator', role }, tenant: { id: 'test', name: 'Test project' } },
+    '/auth/chat-links': [],
     '/execution/holds': [], '/auth/tenants': [], '/incidents': [], '/actions': [], '/agents': [{ id: 'implementer', status: 'active', description: 'Implements changes' }],
     '/switches': { halt: null, pipeline: null }, '/audit/verify': { ok: true, checked: 1, lastHash: '12345678' },
     '/audit/status': { state: 'current', chain: { ok: true, checked: 1, lastHash: '12345678' } },
@@ -467,6 +468,37 @@ for (const width of [390, 1280]) {
   }
 }
 
+test('reconnecting during a pending workflow request rechecks access once after it settles', async t => {
+  const page = await browser.newPage({ viewport: { width: 390, height: 860 }, colorScheme: 'light' });
+  t.after(() => page.close());
+  const { responses } = await fixture(page);
+  responses['/setup'] = { connectors: [], areas: [] };
+  responses['/config'] = { system: { publicUrl: 'https://trimtab.example.org' } };
+  responses['/agents'] = [];
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let requests = 0;
+  await page.route('**/api/workflows', async route => {
+    if (++requests === 1) {
+      started.resolve();
+      await release.promise;
+      return route.fulfill({ json: [] });
+    }
+    return route.fulfill({ status: 403, json: { error: 'Access changed' } });
+  });
+  await page.goto(url + '/#/settings/workflows');
+  await started.promise;
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event('online'));
+    window.dispatchEvent(new Event('trimtab-reconnected'));
+  });
+  assert.equal(requests, 1);
+  release.resolve();
+  await page.getByText('Access changed').waitFor({ timeout: 2500 });
+  assert.equal(requests, 2);
+  assert.equal(await page.getByText(/No workflows connected/).count(), 0);
+});
+
 test('a read-only workstation can find the shared address but cannot configure a workflow', async t => {
   const page = await browser.newPage();
   t.after(() => page.close());
@@ -647,7 +679,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
       await page.getByRole('checkbox', { name: /Send a mail/ }).press('Space');
       const save = page.waitForRequest(request => request.url().endsWith('/auth/contact'));
       await page.getByRole('button', { name: 'Save', exact: true }).press('Enter');
-      assert.deepEqual((await save).postDataJSON(), { email, notifyByEmail: true, slackUserId: null, teamsUserId: null });
+      assert.deepEqual((await save).postDataJSON(), { email, notifyByEmail: true });
       await page.getByText('Saved.', { exact: true }).waitFor();
       await page.goto(url + '/#/users');
       const disable = page.getByRole('button', { name: 'Disable', exact: true }).last();
@@ -725,6 +757,70 @@ for (const colorScheme of ['light', 'dark'] as const) {
 
 for (const colorScheme of ['light', 'dark'] as const) {
   for (const width of [390, 1280]) {
+    test(`automatic Codex pricing in bulk and individual assignments at ${width}px in ${colorScheme}`, async t => {
+      const page = await browser.newPage({ viewport: { width, height: 850 }, colorScheme });
+      t.after(() => page.close());
+      const { responses, writes } = await fixture(page);
+      const agentId = 'implementer';
+      const model = 'gpt-6.3-astra';
+      const pricing = { inputUsdPerMTok: 8, cachedInputUsdPerMTok: 0.4, outputUsdPerMTok: 40 };
+      const assigned = { runtime: 'codex', model, pricing: null, assignedAt: '2026-12-10T12:00:00Z', assignedBy: { type: 'human', id: 'admin' } };
+      responses['/runner'] = {
+        roles: [{ id: agentId }], runtimes: [{ id: 'codex', available: true, name: 'Codex CLI' }],
+        worksWith: [{ agentId, role: true, runtime: 'codex', model, pricing, assigned }],
+      };
+      responses['/runner/models'] = {};
+      responses['/agents/implementer'] = { id: agentId, status: 'active', createdAt: assigned.assignedAt };
+      responses['/agents/implementer/track-record'] = [];
+      responses['/agents/assignment'] = { updated: [agentId], runtime: 'codex', model, pricing };
+      responses['/agents/implementer/assignment'] = { ...assigned, pricing, assigned };
+      await page.goto(url + '/#/agents');
+      await page.getByRole('button', { name: 'Set model for all' }).click();
+      const dialog = page.getByRole('dialog');
+      const select = dialog.getByRole('combobox', { name: /Model/ });
+      await select.selectOption(model);
+      const estimate = /\$8\.00 input.*\$0\.40 cached input.*\$40\.00 output/;
+      await dialog.getByText(estimate).waitFor();
+      const custom = page.getByRole('checkbox', { name: 'Use custom prices' });
+      await custom.check();
+      await dialog.getByLabel('USD per million input tokens').fill('1');
+      const apply = dialog.getByRole('button', { name: /Apply to 1 agent/ });
+      await apply.click();
+      await dialog.getByText(/Enter both prices/).waitFor();
+      assert.deepEqual(writes, []);
+      await select.selectOption('gpt-6.2-sol');
+      assert.equal(await custom.isChecked(), false);
+      await select.selectOption(model);
+      const bulkRequest = page.waitForRequest('**/api/agents/assignment');
+      await apply.click();
+      assert.equal((await bulkRequest).postDataJSON().pricing, null);
+      await dialog.waitFor({ state: 'hidden' });
+
+      await page.goto(url + '/#/agents/implementer');
+      await page.getByRole('tab', { name: 'Runtime & Model' }).click();
+      await page.getByText(estimate).waitFor();
+      assert.equal(await custom.isChecked(), false, 'effective rates are never saved as manual overrides');
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
+      await custom.check();
+      await page.getByLabel('USD per million input tokens').fill('2');
+      await page.getByLabel('USD per million output tokens').fill('5');
+      const request = page.waitForRequest('**/api/agents/implementer/assignment');
+      await page.getByRole('button', { name: 'Save', exact: true }).click();
+      const override = { inputUsdPerMTok: 2, outputUsdPerMTok: 5 };
+      assert.deepEqual((await request).postDataJSON().pricing, override);
+
+      // An existing manual rate for the runtime default must survive reopening the form.
+      const saved = { ...assigned, model: null, pricing: override };
+      responses['/runner'] = {
+        roles: [{ id: agentId }], runtimes: [{ id: 'codex', available: true, name: 'Codex CLI' }],
+        worksWith: [{ agentId, role: true, ...saved, assigned: saved }],
+      };
+      await page.reload();
+      await page.getByRole('tab', { name: 'Runtime & Model' }).click();
+      assert.equal(await page.getByLabel('USD per million input tokens').inputValue(), '2');
+      assert.equal(await page.getByLabel('USD per million output tokens').inputValue(), '5');
+    });
+
     test(`agent filters never hide the scope of bulk changes at ${width}px in ${colorScheme}`, async t => {
       const page = await browser.newPage({ viewport: { width, height: 850 }, colorScheme });
       t.after(() => page.close());
@@ -755,6 +851,198 @@ for (const colorScheme of ['light', 'dark'] as const) {
 
 for (const colorScheme of ['light', 'dark'] as const) {
   for (const width of [390, 1280]) {
+    test(`staging recovery shows the healthy image, approval and incident at ${width}px in ${colorScheme}`, async t => {
+      const page = await browser.newPage({ viewport: { width, height: 900 }, colorScheme });
+      t.after(() => page.close());
+      const { responses } = await fixture(page, 'approver');
+      const restoredArtifact = 'sha256:' + 'c'.repeat(64);
+      const recovery = { ...deploymentFailure[2], stage: 'rolled_back', restoredArtifact, incidentId: 'incident',
+        approvedBy: 'operator', actionId: 'rollback-action', health: 'healthy' };
+      Object.assign(responses, externalCase(), {
+        '/cases/ticket/external-runs': [], '/cases/ticket/delivery': {
+          merged: { repo: 'example/fitness', number: 7 }, separate: true, events: [...deploymentFailure, recovery],
+        },
+      });
+      await page.goto(url + '/#/cases/ticket');
+      const panel = page.getByRole('region', { name: 'Release progress' });
+      await panel.getByText('Restored on staging · Healthy').waitFor();
+      assert.ok((await panel.innerText()).includes(restoredArtifact));
+      assert.match(await panel.innerText(), /merged code unchanged. Delivery remains blocked/);
+      assert.equal(await panel.getByRole('link', { name: 'Recovery incident' }).getAttribute('href'), '#/incidents/incident');
+      await panel.getByText('staging · Deployment rolled back').press('Enter');
+      await panel.getByText('Docker health check · healthy').waitFor();
+      assert.match(await panel.innerText(), /Approved by operator · Action rollback-action/);
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    });
+
+    test(`gateway accounts use console decisions and admins can revoke an old link at ${width}px in ${colorScheme}`, async t => {
+      const page = await browser.newPage({ viewport: { width, height: 900 }, colorScheme });
+      t.after(() => page.close());
+      const { responses } = await fixture(page);
+      const admin = { id: 'alice', role: 'admin', displayName: 'Alice', status: 'active', notifyByEmail: false };
+      const user = { ...admin, role: 'approver', id: 'bob', displayName: 'Bob', teamsUserId: 'teams-bob' };
+      responses['/auth/session'] = { user: admin, tenant: { name: 'Test project', id: 'test' }, gateway: true };
+      responses['/users'] = [admin, user];
+      await page.goto(url + '/#/account');
+      await page.getByText(/managed by your identity provider/).waitFor();
+      await page.getByLabel('Email address').waitFor();
+      assert.equal(await page.getByRole('checkbox', { name: /Send a mail/ }).count(), 0);
+      assert.equal(await page.locator('input[type=password]').count(), 0);
+      await page.goto(url + '/#/users');
+      const row = page.getByRole('row').filter({ hasText: 'Bob' });
+      await row.getByText('Teams linked').waitFor();
+      assert.equal(await row.getByText('Reset password').count(), 0);
+      await row.getByRole('button', { name: 'Disable', exact: true }).press('Enter');
+      await page.getByRole('dialog').getByText(/revokes chat links/).waitFor();
+      await page.keyboard.press('Escape');
+      await row.getByRole('button', { name: 'Contact' }).press('Enter');
+      const dialog = page.getByRole('dialog');
+      await dialog.getByText('teams-bob').waitFor();
+      assert.equal(await dialog.getByRole('button', { name: /Link Microsoft/ }).count(), 0);
+      await dialog.getByRole('button', { name: 'Remove link' }).press('Enter');
+      await page.route('**/api/users/bob/chat-links/teams', route => {
+        assert.equal(route.request().method(), 'DELETE');
+        responses['/users'] = [admin, { ...user, teamsUserId: null }];
+        return route.fulfill({ json: { ok: true } });
+      });
+      await dialog.getByRole('button', { name: 'Confirm removal' }).press('Enter');
+      await dialog.waitFor({ state: 'hidden' });
+      await row.getByText('Teams linked').waitFor({ state: 'hidden' });
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    });
+
+    test(`chat ownership requires a signed reply and a separate confirmation at ${width}px in ${colorScheme}`, async t => {
+      const page = await browser.newPage({ viewport: { width, height: 900 }, colorScheme });
+      t.after(() => page.close());
+      const { responses } = await fixture(page, 'approver');
+      const path = '/auth/chat-links';
+      const slack = { channel: 'slack', enabled: true, linkedId: null };
+      const code = 'ttl_' + 'a'.repeat(43);
+      const challenge = { id: 'one', expiresAt: new Date(Date.now() + 300000).toISOString() };
+      responses[path] = [slack];
+      await page.route('**/api/auth/chat-links/slack/start', route => {
+        responses[path] = [{ ...slack, pending: { ...challenge, externalUserId: null } }];
+        return route.fulfill({ status: 201, json: { ...challenge, code } });
+      });
+      await page.route('**/api/auth/chat-links/slack/confirm', route => {
+        assert.deepEqual(route.request().postDataJSON(), { id: challenge.id });
+        responses[path] = [{ ...slack, linkedId: 'U_TEST' }];
+        return route.fulfill({ json: { ok: true } });
+      });
+      await page.route('**/api/auth/chat-links/slack', route => {
+        assert.equal(route.request().method(), 'DELETE');
+        responses[path] = [slack];
+        return route.fulfill({ json: { ok: true } });
+      });
+      await page.goto(url + '/#/account');
+      const button = (name: string) => page.getByRole('button', { name, exact: true });
+      await button('Link Slack').press('Enter');
+      await page.getByText('/trimtab-link ' + code).waitFor();
+      assert.equal(await button('Confirm Slack account').count(), 0);
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      responses[path] = [{ ...slack, pending: { ...challenge, externalUserId: 'U_TEST' } }];
+      await button('Check for reply').press('Enter');
+      await button('Confirm Slack account').waitFor();
+      assert.equal(await page.getByText(code).count(), 0);
+      await button('Confirm Slack account').press('Enter');
+      await button('Remove link').press('Enter');
+      await button('Confirm removal').press('Enter');
+      await button('Link Slack').waitFor();
+      responses[path] = [{ ...slack, enabled: false }];
+      await page.evaluate(() => window.dispatchEvent(new Event('online')));
+      await page.getByText(/Chat linking is off/).waitFor();
+      assert.equal(await button('Link Slack').count(), 0);
+    });
+
+    test(`an isolated review starts on the selected PR revision at ${width}px in ${colorScheme}`, async t => {
+      const page = await browser.newPage({ viewport: { width, height: 900 }, colorScheme });
+      t.after(() => page.close());
+      const { responses } = await fixture(page, 'approver');
+      const repo = 'acme/app';
+      const headSha = 'b'.repeat(40);
+      Object.assign(responses, externalCase(), {
+        '/runner': { enabled: true, isolated: true, roles: [{ id: 'reviewer', description: 'Review', workspace: true,
+          assignment: { runtime: 'codex' } }], repos: [repo], runtimes: [{ id: 'codex', available: true, access: 'gateway' }] },
+        '/cases/ticket/pull-requests': [41, 42].map(number => ({ number, repo, state: 'open', base: 'main',
+          head: 'agent/pr-' + number, id: 'pr-' + number, headSha: number === 41 ? 'a'.repeat(40) : headSha,
+          createdAt: now.toISOString(), updatedAt: now.toISOString(), reviewStatus: 'pending_review',
+          url: 'https://github.com/acme/app/pull/' + number, events: [] })),
+      });
+      await page.goto(url + '/#/cases/ticket');
+      await page.getByRole('button', { name: 'Inspect runs' }).press('Enter');
+      const select = page.getByRole('combobox', { name: 'Pull request revision' });
+      await select.waitFor();
+      const start = page.getByRole('button', { name: 'Start run', exact: true });
+      assert.ok(await start.isDisabled());
+      await select.selectOption({ label: '#42 · bbbbbbbb' });
+      await page.getByPlaceholder('What should the agent do on this case?').fill('Review the selected change');
+      await page.route('**/api/cases/ticket/runs', route => route.request().method() === 'GET' ? route.fallback()
+        : route.fulfill({ status: 400, json: { error: 'The PR changed. Request a fresh run.' } }));
+      const submitted = page.waitForRequest(req => req.method() === 'POST' && req.url().endsWith('/cases/ticket/runs'));
+      await start.click();
+      assert.deepEqual((await submitted).postDataJSON(), { agentId: 'reviewer', task: 'Review the selected change', repo, pr: 42, headSha });
+      await page.getByText('The PR changed. Request a fresh run.').waitFor();
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    });
+
+    test(`administrators can review data sharing before connecting at ${width}px in ${colorScheme}`, async t => {
+      const page = await browser.newPage({ viewport: { width, height: 900 }, colorScheme });
+      t.after(() => page.close());
+      const { responses, writes } = await fixture(page);
+      responses['/setup'] = { connectors: [], areas: [] };
+      responses['/config'] = {
+        system: { secretsEnabled: true },
+        mail: { smtp: { host: 'smtp.example.test', simulateAgents: true }, imap: { host: 'imap.example.test', opensCases: true } },
+        github: { repos: ['team/alpha'], apiUrl: 'https://api.github.com', gitUrl: 'https://github.com', issueLabels: [] },
+        n8n: { baseUrl: 'https://automation.test', timeoutSeconds: 30, types: [{
+          type: 'ticket.change', webhook: '/webhook/private-route', target: { properties: { ticketId: {} } },
+          payload: { properties: { newStatus: {} } },
+        }] },
+        runtimes: { isolated: true, enabled: ['codex'], limits: { concurrency: 1, timeoutMinutes: 5, maxBudgetUsd: null },
+          providers: [{ name: 'Test runtime', id: 'codex', enabled: true, available: true, access: 'gateway', command: 'codex' }] },
+      };
+      const drawer = page.getByRole('dialog');
+      const preview = drawer.getByRole('region', { name: 'Data sharing preview' });
+      const open = async (label: string) => {
+        await page.getByRole('article').filter({ hasText: label }).getByRole('button', { name: 'Configure' }).click();
+        await preview.waitFor();
+      };
+      const close = async () => {
+        assert.ok(await preview.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth));
+        await page.keyboard.press('Escape');
+        await drawer.waitFor({ state: 'hidden' });
+      };
+      await page.goto(url + '/#/settings/integrations');
+      await open('n8n Workflows');
+      await drawer.getByPlaceholder('http://localhost:5678').fill('https://user:test-pass@automate.example.test/private-route?token=hidden-value');
+      await preview.getByRole('button', { name: 'Fields sent by action type' }).click();
+      const details = await preview.innerText();
+      assert.match(details, /https:\/\/automate.example.test/);
+      assert.match(details, /ticketId.*newStatus/s);
+      assert.doesNotMatch(details, /test-pass|private-route|hidden-value/);
+      await drawer.getByRole('tab', { name: 'YAML' }).click();
+      await drawer.getByLabel('n8n YAML').fill('types: []');
+      assert.match(await preview.innerText(), /Edited YAML/);
+      assert.doesNotMatch(await preview.innerText(), /ticketId/);
+      await close();
+      await open('GitHub');
+      await drawer.getByRole('button', { name: 'Advanced & GitHub Enterprise' }).click();
+      await drawer.getByPlaceholder('https://api.github.com').fill('https://git.example.test/api/v3');
+      assert.match(await preview.innerText(), /git.example.test/);
+      assert.match(await preview.innerText(), /committed code/);
+      await close();
+      await open('Email (SMTP & IMAP)');
+      await drawer.getByPlaceholder('smtp.example.com').fill('relay.example.test');
+      assert.match(await preview.innerText(), /relay.example.test.*simulated.*imap.example.test.*imports/s);
+      await close();
+      await page.goto(url + '/#/settings/runtimes');
+      await page.getByText(/Test runtime and its model provider/).waitFor();
+      await page.getByText('Isolated model proxy', { exact: true }).waitFor();
+      assert.equal(await page.locator('input[type=password]').count(), 0);
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      assert.deepEqual(writes, []);
+    });
+
     test(`practice and project setup are separate at ${width}px in ${colorScheme}`, async t => {
       const page = await browser.newPage({ viewport: { width, height: 850 }, colorScheme });
       t.after(() => page.close());
@@ -1002,12 +1290,96 @@ test('case summaries identify the next step for active, waiting and stopped work
   assert.deepEqual(merged.hints, []);
 });
 
+test('an approver can inspect an unconfirmed provider outcome but cannot settle it', async t => {
+  const page = await browser.newPage({ viewport: { width: 390, height: 850 }, colorScheme: 'dark' });
+  t.after(() => page.close());
+  const { responses, writes } = await fixture(page, 'approver');
+  Object.assign(responses, externalCase(), { '/cases/ticket/actions': [{
+    ...decision('failed'), caseId: 'ticket', status: 'failed',
+    execution: { attemptId: 'failed:1', reconciliation: 'required', error: 'Connection closed' },
+  }] });
+  await page.goto(url + '/#/cases/ticket');
+  await page.getByRole('tab', { name: /Actions & Undo/ }).click();
+  await page.getByText('Provider outcome unconfirmed').waitFor();
+  assert.equal(await page.getByRole('button', { name: 'Record outcome' }).count(), 0);
+  assert.deepEqual(writes, []);
+});
+
 function decision(id: string, type = 'mail.send') {
   return {
     id, revision: 1, caseId: 'export', status: 'queued', riskTier: 'T2', type, agentId: 'planner',
     requestedBy: null, target: { to: id + '@example.com' }, payload: { subject: id, body: 'Test message' },
     reason: 'Consider ' + id, createdAt: '2026-12-10T12:00:00Z', waitingForReview: false,
   };
+}
+
+for (const colorScheme of ['light', 'dark'] as const) {
+  for (const width of [390, 1280]) {
+    test(`project access shows only assigned work and waits for a different approver at ${width} in ${colorScheme}`, async t => {
+      const page = await browser.newPage({ viewport: { width, height: 850 }, colorScheme });
+      t.after(() => page.close());
+      const { responses, writes } = await fixture(page, 'approver');
+      const repository = 'team/alpha';
+      const user = { id: 'alice', displayName: 'Alice', role: 'approver', projects: { tenantWide: false, repositories: {
+        [repository]: 'approver', 'team/beta': 'auditor',
+      } } };
+      const item = { ...decision('project', 'pr.open'), repository, firstApprovalBy: null,
+        target: { repo: repository, head: 'feature', base: 'main' }, payload: { title: 'Review changes' } };
+      const readOnly = { ...item, id: 'readonly', caseId: 'other', repository: 'team/beta', target: { ...item.target, repo: 'team/beta' } };
+      responses['/auth/session'] = { user, tenant: { id: 'test', name: 'Team' } };
+      const current = { id: 'export', number: 12, title: 'Export settings', status: 'open', repository, createdAt: item.createdAt };
+      responses['/cases'] = [current, { ...current, id: 'other', repository: 'team/beta', title: 'Read only' }];
+      responses['/cases/export'] = current;
+      responses['/actions'] = [readOnly, item];
+      responses['/audit'] = { entries: [] };
+      responses['/cases/export/pipeline'] = { paused: null, triggers: [] };
+      for (const id of ['other', 'export']) {
+        for (const path of ['actions', 'messages', 'runs', 'rollback', 'pull-requests', 'artifacts', 'verifications']) {
+          responses['/cases/' + id + '/' + path] = [];
+        }
+      }
+      responses['/runner'] = { enabled: true, repos: ['team/beta', repository], roles: [
+        { id: 'builder', repository: 'team/beta', workspace: true }, { id: 'writer', repository, workspace: true },
+      ] };
+      let votes = 0;
+      await page.route('**/api/actions/project/approve', route => {
+        votes++;
+        const voted = { ...item, firstApprovalBy: user.id };
+        responses['/actions'] = [readOnly, voted];
+        return route.fulfill({ json: voted });
+      });
+      await page.goto(url + '/#/');
+      if (width === 390) await page.locator('#queue-project').click();
+      const card = page.locator('.action-card');
+      await card.getByText(/Two people must approve/).waitFor();
+      const approve = card.getByRole('button', { name: /^Approve/ });
+      await approve.click();
+      await card.getByText(/alice approved this revision/).waitFor();
+      assert.equal(await approve.isDisabled(), true);
+      await page.keyboard.press('a');
+      assert.equal(votes, 1);
+      if (width === 390) await page.getByRole('button', { name: 'Back to decisions' }).click();
+      await page.getByRole('heading', { name: 'Waiting for another approver' }).waitFor();
+      await page.getByRole('searchbox', { name: 'Filter queued actions' }).fill('team/beta');
+      assert.equal(await page.locator('#queue-project').count(), 0);
+      await page.locator('#queue-readonly').click();
+      await card.getByText(/read-only access/).waitFor();
+      assert.equal(await approve.count(), 0);
+      await page.keyboard.press('a');
+      assert.equal(await page.locator('a[href="#/reports"], a[href="#/settings"]').count(), 0);
+      await page.goto(url + '/#/cases/export');
+      const rolePicker = page.getByRole('combobox', { name: 'Optional agent role to start' });
+      await rolePicker.waitFor();
+      assert.deepEqual(await rolePicker.locator('option').evaluateAll(options => options.map(o => o.getAttribute('value'))), ['', 'writer']);
+      responses['/cases'] = [];
+      await page.goto(url + '/#/cases?new');
+      const picker = page.getByRole('combobox', { name: /Repository/ });
+      await picker.waitFor();
+      assert.deepEqual(await picker.locator('option').allTextContents(), [repository]);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      assert.deepEqual(writes, []);
+    });
+  }
 }
 
 test('opening Inbox defers both editor bundles until requested', async t => {
@@ -1103,6 +1475,55 @@ for (const width of [390, 1280]) {
 
 for (const colorScheme of ['light', 'dark'] as const) {
   for (const width of [390, 1280]) {
+    test(`a missing guided receipt leads to the stopped workflow check at ${width}px in ${colorScheme}`, async t => {
+      const page = await browser.newPage({ viewport: { width, height: 850 }, colorScheme });
+      t.after(() => page.close());
+      const { responses, writes } = await fixture(page);
+      Object.assign(responses, externalCase(), {
+        '/cases/ticket/external-runs': [{ ...externalRun, status: 'failed', claim: { step: 'workflow.invoice' }, actionIds: ['failed'] }],
+        '/cases/ticket/actions': [{ ...decision('failed', 'workflow.write'), caseId: 'ticket', status: 'failed',
+          execution: { attemptId: 'failed:1', reconciliation: 'required', error: 'Missing receipt' } }],
+      });
+      await page.goto(url + '/#/cases/ticket');
+      await page.getByRole('tab', { name: /Actions & Undo/ }).click();
+      await page.getByText('Provider outcome unconfirmed').waitFor();
+      assert.equal(await page.getByRole('button', { name: 'Record outcome' }).count(), 0);
+      await page.getByRole('button', { name: 'Check stopped workflow' }).click();
+      await page.getByText('Reconcile a stopped workflow').waitFor();
+      assert.deepEqual(writes, []);
+    });
+
+    test(`record a provider outcome without repeating an action at ${width}px in ${colorScheme}`, async t => {
+      const page = await browser.newPage({ viewport: { width, height: 850 }, colorScheme });
+      t.after(() => page.close());
+      const { responses, writes } = await fixture(page);
+      const attemptId = '7009346c-20da-42f3-9041-d93abb81c183:1';
+      const execution = { attemptId, connectorId: 'smtp', error: 'Connection closed', reconciliation: 'required', startedAt: now };
+      const action = { ...decision('failed'), caseId: 'ticket', status: 'failed', execution };
+      const path = '/actions/failed/reconcile';
+      const outcome = width === 390 ? 'observed' : 'absent';
+      const note = 'Checked the message log';
+      const updated = { ...action, execution: { ...execution, reconciliation: outcome } };
+      Object.assign(responses, externalCase(), { '/cases/ticket/actions': [action], [path]: updated });
+      await page.goto(url + '/#/cases/ticket');
+      await page.getByRole('tab', { name: /Actions & Undo/ }).click();
+      await page.getByText('Provider outcome unconfirmed').waitFor();
+      await page.getByText(attemptId).waitFor();
+      const record = page.getByRole('button', { name: 'Record outcome' });
+      assert.equal(await record.isDisabled(), true);
+      await page.getByLabel('Provider outcome').selectOption(outcome);
+      assert.equal(await record.isDisabled(), true);
+      await page.getByLabel('Evidence note').fill(note);
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      const submitted = page.waitForRequest(request => request.url().endsWith(path));
+      responses['/cases/ticket/actions'] = [updated];
+      await record.click();
+      assert.deepEqual((await submitted).postDataJSON(), { attemptId, outcome, note });
+      await page.getByText(outcome === 'observed' ? 'Effect observed' : 'Effect absent').waitFor();
+      assert.equal(await record.count(), 0);
+      assert.deepEqual(writes, [path]);
+    });
+
     test(`inspect a stopped run and preview recovery without writes at ${width}px in ${colorScheme}`, async t => {
       const page = await browser.newPage({ viewport: { width, height: 850 }, colorScheme });
       t.after(() => page.close());
@@ -1115,14 +1536,23 @@ for (const colorScheme of ['light', 'dark'] as const) {
         '/cases/export': { id: 'export', number: 12, title: 'Review export', status: 'open', createdAt: at },
         '/runner': { enabled: false }, '/pipeline': { enabled: true }, '/cases/export/pipeline': { stage: 'Planning', paused: null,
           triggers: [{ id: 'pending', rule: 'plan', event: 'case.opened', status: 'pending', agentId: 'planner', createdAt: at }] },
-        '/audit': { entries: [{ seq: 1, occurredAt: at, actor, eventType: 'case.opened', subject: { type: 'case', id: 'export' }, payload: { title: 'Review export' }, hash: '0123456789' }] },
+        '/audit': { entries: [
+          { seq: 4, occurredAt: at, actor, eventType: 'action.failed', subject: { type: 'action', id: 'failed' }, payload: { errorSha256: 'a'.repeat(64) }, hash: '4123456789' },
+          { seq: 3, occurredAt: at, actor, eventType: 'action.executed', subject: { type: 'action', id: 'sent' }, payload: { resultSha256: 'b'.repeat(64) }, hash: '3123456789' },
+          { seq: 2, occurredAt: at, actor, eventType: 'action.executed', subject: { type: 'action', id: 'old' }, payload: { result: { summary: 'Earlier delivery' } }, hash: '2123456789' },
+          { seq: 1, occurredAt: at, actor, eventType: 'case.opened', subject: { type: 'case', id: 'export' }, payload: { title: 'Review export' }, hash: '0123456789' },
+        ] },
         '/cases/export/runs': [run, { ...run, id: 'earlier', status: 'succeeded', result: 'Plan ready', error: null }],
         '/cases/export/rollback': [
           { action: { ...decision('sent'), status: 'executed' }, undo: { state: 'possible', how: 'Send retraction', restores: false, accepts: ['body'] } },
           { action: { ...decision('merged', 'pr.merge'), status: 'executed' }, undo: { state: 'not possible', accepts: [] } },
         ],
       });
-      for (const path of ['actions', 'messages', 'pull-requests', 'artifacts', 'verifications']) responses['/cases/export/' + path] = [];
+      for (const path of ['messages', 'pull-requests', 'artifacts']) responses['/cases/export/' + path] = [];
+      responses['/cases/export/actions'] = [
+        { ...decision('sent'), status: 'executed', execution: { result: { summary: 'Recorded delivery' }, finishedAt: at } },
+        { ...decision('failed'), status: 'failed', execution: { error: 'Test mail failure', finishedAt: at } },
+      ];
       const evidence = { caseId: 'export', id: 'check', recordedBy: actor, createdAt: at, status: 'passed', kind: 'checks',
         summary: 'Synthetic tests', checks: [], screenshots: [{ label: 'Preview image' }], touchedPaths: [] };
       responses['/cases/export/verifications'] = [evidence];
@@ -1143,7 +1573,10 @@ for (const colorScheme of ['light', 'dark'] as const) {
       await page.getByText(/original mail stays delivered/).waitFor();
       await page.getByText(/Manual follow-up/).first().waitFor();
       await page.getByRole('tab', { name: /Timeline/ }).click();
-      await page.getByText('Event details').click();
+      await page.getByText(/executed mail.send: Recorded delivery/).waitFor();
+      await page.getByText(/could not execute mail.send: Test mail failure/).waitFor();
+      await page.getByText(/executed an action: Earlier delivery/).waitFor();
+      await page.getByText('Event details').first().click();
       await page.getByText('Restart or delete').click();
       await page.getByRole('button', { name: 'Restart case' }).click();
       await page.getByText(/Skip 1 pending trigger/).waitFor();

@@ -291,7 +291,7 @@ test('review-before-human gate blocks PR approval and pr.merge until reviewer fi
     reason: 'Opened PR.',
   });
   await gated.execution.drain();
-  const { trackPullRequest, recordAutomatedPullRequestReview } = await import('@trimtab/db');
+  const { trackPullRequest, recordAutomatedPullRequestReview, syncPullRequestHead } = await import('@trimtab/db');
   const headSha = 'c'.repeat(40);
   await trackPullRequest(
     context.pool,
@@ -341,9 +341,19 @@ test('review-before-human gate blocks PR approval and pr.merge until reviewer fi
     repo: 'acme/app', number: 43, url: 'https://github.com/acme/app/pull/43', head: 'agent/other', base: 'main', headSha: 'b'.repeat(40),
   }, { type: 'system', id: 'executor' });
 
-  // Advance pipeline past earlier events, then record automated review approval.
+  // Queued reviewers must retain the exact event revision even if another PR moves meanwhile.
+  const other = (await gated.pullRequests.ofCase(caseId)).find(pull => pull.number === 43);
+  assert.ok(other);
+  await syncPullRequestHead(context.pool, other.id, 'd'.repeat(40), { type: 'system', id: 'executor' });
   await gated.pipeline.runOnce();
   await gated.runs.settled();
+  const reviews = (await gated.pipeline.ofCase(caseId)).triggers.filter(t => t.agentId === 'reviewer');
+  reviews.sort((left, right) => left.eventSeq - right.eventSeq);
+  assert.deepEqual(reviews.map(t => [t.event, t.reviewedPull]), [
+    ['pr.opened', { repo: 'acme/app', pr: 42, base: 'main', headSha }],
+    ['pr.opened', { repo: 'acme/app', pr: 43, base: 'main', headSha: 'b'.repeat(40) }],
+    ['pr.updated', { repo: 'acme/app', pr: 43, base: 'main', headSha: 'd'.repeat(40) }],
+  ]);
   const launchesBefore = launcher.launches.length;
 
   await recordAutomatedPullRequestReview(

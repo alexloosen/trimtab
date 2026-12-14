@@ -2,7 +2,6 @@ import type { Action, CaseArtifact, ExternalRun, ExternalRunStatus, ExternalRunS
 import { isExternalRunActive } from '@trimtab/core/domain';
 import { useState } from 'react';
 import { api } from '../api.ts';
-import { can, useSession } from '../lib/session.ts';
 import { useOnline } from '../lib/resource.ts';
 import { contactLost, elapsed } from '../lib/case-progress.ts';
 import { Time } from './values.tsx';
@@ -14,6 +13,7 @@ const badges: Record<ExternalRunStatus, string> = {
 };
 
 interface Evidence {
+  mayReconcile: boolean;
   actions: Action[];
   pulls: PullRequest[];
   artifacts: CaseArtifact[];
@@ -53,12 +53,11 @@ function AttemptDetails({ run, evidence }: { run: ExternalRun; evidence: Evidenc
 }
 
 function Reconcile({ run }: { run: ExternalRun }) {
-  const { user } = useSession();
   const [note, setNote] = useState('');
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState('');
   const failedWrite = run.status === 'failed' && run.claim?.step.startsWith('workflow.');
-  if (!can(user, 'admin') || run.superseded || !(isExternalRunActive(run.status) || failedWrite)) return null;
+  if (run.superseded || !(isExternalRunActive(run.status) || failedWrite)) return null;
   return (
     <details>
       <summary>Reconcile a stopped workflow</summary>
@@ -106,7 +105,7 @@ function Report({ run, evidence }: { run: ExternalRun; evidence: Evidence }) {
           : <code>{run.executionId}</code>} · Attempt {run.attempt} · Report {run.sequence}
       </p>
       <AttemptDetails run={run} evidence={evidence} />
-      <Reconcile key={run.sequence} run={run} />
+      {evidence.mayReconcile && <Reconcile key={run.sequence} run={run} />}
     </div>
   );
 }

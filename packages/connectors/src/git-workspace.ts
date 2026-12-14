@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { mkdir, rename, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
@@ -69,6 +69,8 @@ export interface MergeToRevert {
 const TRIMTAB_IDENTITY = ['-c', 'user.name=Trimtab', '-c', 'user.email=trimtab@trimtab.invalid'];
 const LOG_FORMAT = '--format=%H%x1f%s%x1f%an%x1f%cI';
 const MAX_COMMITS = 100;
+export const MAX_ISOLATED_BUNDLE_BYTES = 16 * 1024 * 1024;
+const COMMIT = /^[0-9a-f]{40}$/;
 
 function parseCommit(line: string): CommitInfo {
   const [sha = '', subject = '', author = '', committedAt = ''] = line.split('\x1f');
@@ -203,15 +205,62 @@ export class GitWorkspace {
   }
 
   /** Copy one commit, with no origin, shared objects or writable link back to the host repository. */
-  async addIsolatedCheckout(repo: string, dir: string, branch: string): Promise<void> {
-    const base = await this.defaultBranchOf(repo);
+  async addIsolatedCheckout(repo: string, dir: string, branch: string, pull?: { pr: number; headSha: string }): Promise<string> {
+    if (pull && (!Number.isSafeInteger(pull.pr) || pull.pr < 1 || !COMMIT.test(pull.headSha))) throw new Error('Invalid PR revision');
+    await this.clone(repo);
     await this.git(repo, ['check-ref-format', '--branch', branch]);
-    await this.git(repo, ['fetch', '--quiet', this.remoteOf(repo), base], NETWORK_GIT_TIMEOUT_MS);
-    const sha = await this.git(repo, ['rev-parse', '--verify', 'FETCH_HEAD^{commit}']);
-    await mkdir(dir);
-    await this.#git(dir, ['init', '--quiet']);
-    await this.#git(dir, ['fetch', '--quiet', '--depth=1', '--no-tags', resolve(this.workingCopyOf(repo)), sha], NETWORK_GIT_TIMEOUT_MS);
-    await this.#git(dir, ['checkout', '--quiet', '-b', branch, sha]);
+    // FETCH_HEAD is shared by concurrent runs. Each snapshot needs its own immutable input.
+    const ref = 'refs/trimtab/snapshots/' + randomUUID();
+    const source = pull ? `refs/pull/${pull.pr}/head` : 'refs/heads/' + await this.defaultBranchOf(repo);
+    await this.git(repo, ['fetch', '--quiet', '--no-write-fetch-head', '--no-tags', this.remoteOf(repo), source + ':' + ref], NETWORK_GIT_TIMEOUT_MS);
+    try {
+      const sha = await this.git(repo, ['rev-parse', '--verify', ref + '^{commit}']);
+      if (pull && sha !== pull.headSha) throw new Error('PR head changed. Request a fresh review.');
+      await mkdir(dir);
+      await this.#git(dir, ['init', '--quiet', '--template=']);
+      await this.#git(dir, ['fetch', '--quiet', '--no-write-fetch-head', '--depth=1', '--no-tags',
+        resolve(this.workingCopyOf(repo)), ref], NETWORK_GIT_TIMEOUT_MS);
+      await this.#git(dir, ['-c', 'core.autocrlf=false', 'checkout', '--quiet', '-b', branch, sha]);
+      return sha;
+    } finally {
+      await this.git(repo, ['update-ref', '-d', ref]);
+    }
+  }
+
+  /** Import objects only. Never invoke host Git in a directory that an agent could have modified. */
+  async importIsolatedCommit(repo: string, base: string, commit: string, bundle: Buffer): Promise<void> {
+    if (!COMMIT.test(base) || !COMMIT.test(commit) || base === commit) throw new Error('Expected a new commit from this checkout');
+    const end = bundle.indexOf('\n\n');
+    if (bundle.length > MAX_ISOLATED_BUNDLE_BYTES || end < 0 || end > 8192) throw new Error('Invalid isolated Git bundle');
+    const header = bundle.subarray(0, end).toString().split('\n');
+    if (header[0] !== '# v2 git bundle' || header.length !== 3 || !header[1]?.startsWith('-' + base + ' ')) {
+      throw new Error('The isolated commit must start at the assigned base');
+    }
+    if (header[2] !== commit + ' HEAD') throw new Error('Propose the exact commit at HEAD');
+
+    const dir = await mkdtemp(join(tmpdir(), 'trimtab-import-'));
+    try {
+      const file = join(dir, 'input.bundle');
+      await writeFile(file, bundle, { flag: 'wx' });
+      await this.#git(dir, ['init', '--bare', '--quiet', '--template=']);
+      await this.#git(dir, ['fetch', '--quiet', '--no-tags', '--depth=1', this.workingCopyOf(repo), base + ':refs/heads/base']);
+      await this.#git(dir, ['-c', 'fetch.fsckObjects=true', 'fetch', '--quiet', '--no-tags', file, 'HEAD:refs/heads/result']);
+      const parents = await this.#git(dir, ['rev-list', '--parents', '--max-count=' + (MAX_COMMITS + 1), commit, '^' + base]);
+      const path = parents.split('\n');
+      if (path.length > MAX_COMMITS || path.some((line, index) => {
+        const [sha, parent, extra] = line.split(' ');
+        return extra !== undefined || !sha || parent !== (path[index + 1]?.split(' ')[0] ?? base);
+      })) throw new Error('Expected a linear history from the assigned base');
+      // Pending approvals can outlive the disposable checkout and Git's loose object grace period.
+      // Fetch only the validated tip. No working branch or remote ref changes here.
+      await this.git(repo, ['-c', 'fetch.fsckObjects=true', 'fetch', '--quiet', '--no-tags', '--no-write-fetch-head',
+        dir, 'refs/heads/result:refs/trimtab/isolated/' + commit]);
+    } catch (error) {
+      // Git diagnostics can quote arbitrary text from a bundle.
+      throw new Error('Could not verify the isolated Git bundle against its base', { cause: error });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   }
 
   /**

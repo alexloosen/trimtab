@@ -1,7 +1,7 @@
 import { fileURLToPath } from 'node:url';
 import { ConflictError, DEFAULT_TENANT_ID, isTenantId, NotFoundError, ValidationError, type Actor, type Tenant } from '@trimtab/core';
 import { appendAudit } from './audit-store.ts';
-import { migrate } from './migrate.ts';
+import { migrate, migrationHistory, type MigrationHistory } from './migrate.ts';
 import { createPool, withTransaction, type Pool, type PoolClient } from './pool.ts';
 
 /** Installation-wide tables: the tenants, later the people who work in them (ADR 0021). */
@@ -26,6 +26,12 @@ const toTenant = (row: TenantRow): Tenant => ({ id: row.id, name: row.name, crea
 export interface InstallationOptions {
   /** Connections per tenant pool; tenants share the database's connection limit. */
   poolSize?: number;
+}
+
+export interface BackupSnapshot {
+  database: string;
+  role: string;
+  snapshot: string;
 }
 
 /**
@@ -101,6 +107,26 @@ export class Installation {
   async tenants(): Promise<Tenant[]> {
     const result = await this.#shared.query<TenantRow>('SELECT * FROM tenants ORDER BY id');
     return result.rows.map(toTenant);
+  }
+
+  async migrationHistory(): Promise<Record<string, MigrationHistory>> {
+    const history: Record<string, MigrationHistory> = {};
+    history[SHARED_SCHEMA] = await migrationHistory(this.#shared, SHARED_MIGRATIONS_DIR);
+    for (const { id } of await this.tenants()) history[schemaOf(id)] = await migrationHistory(this.pool(id));
+    return history;
+  }
+
+  /** pg_dump must import this snapshot from the same database while its transaction stays open. */
+  async withBackupSnapshot<T>(dump: (source: BackupSnapshot) => Promise<T>): Promise<T> {
+    if (!this.#owner) throw new ConflictError('Backup needs exclusive installation ownership');
+    return withTransaction(this.#shared, async client => {
+      const { rows } = await client.query<BackupSnapshot>(
+        'SELECT current_database() AS database, current_user AS role, pg_export_snapshot() AS snapshot',
+      );
+      const source = rows[0];
+      if (!source) throw new ConflictError('Could not export a database snapshot');
+      return dump(source);
+    });
   }
 
   async tenant(id: string): Promise<Tenant> {

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import {
   CHAIN_START,
   GENESIS_HASH,
-  redactSecretsInPayload,
+  redactSensitiveData,
   sealEntry,
   verifyChain,
   type Actor,
@@ -14,7 +14,6 @@ import {
   type JsonObject,
 } from '@trimtab/core';
 import type { Pool, PoolClient } from './pool.ts';
-
 
 export interface AuditInput {
   actor: Actor;
@@ -80,7 +79,7 @@ export async function appendAudit(client: PoolClient, input: AuditInput): Promis
       subject: input.subject,
       caseId: input.caseId ?? null,
       policyVersion: input.policyVersion ?? null,
-      payload: redactSecretsInPayload({ target: {}, payload: input.payload }).payload,
+      payload: redactSensitiveData(input.payload),
     },
     previous?.hash ?? GENESIS_HASH,
   );

@@ -76,7 +76,7 @@ export class UndoService {
     const undos = (await listActionsForCase(this.#pool, original.caseId)).filter((action) => undoneTypeOf(action.type) !== null);
     const { state, reason: refusal, accepts } = await this.#state(original, undos);
     if (state === 'not possible' || state === 'nothing to undo') throw new ValidationError(refusal ?? 'This action cannot be undone');
-    if (state !== 'possible') throw new ConflictError(`This ${original.type} is ${state} already`);
+    if (state !== 'possible') throw new ConflictError(refusal ?? `This ${original.type} is ${state} already`);
     const unknown = Object.keys(payload).filter((field) => !accepts.includes(field));
     if (unknown.length > 0) throw new ValidationError(`Undoing a ${original.type} takes no ${unknown.join(', ')}`);
     await this.#agents.ensureTrimtab();
@@ -122,7 +122,12 @@ export class UndoService {
     if (undoneTypeOf(action.type) !== null) return refuse('not possible', 'Undoing is not undone in turn');
     if (catalog.isReadOnly(action.type)) return refuse('nothing to undo', 'A read changes nothing');
     const latest = undos.filter((undo) => undo.target.actionId === action.id).at(-1);
-    if (latest?.status === 'executed') return { ...base, state: 'undone', reason: null, undoActionId: latest.id };
+    if (latest?.execution?.reconciliation === 'required') {
+      return { ...base, state: 'in progress', reason: 'Check the outcome of the previous undo first', undoActionId: latest.id };
+    }
+    if (latest && (latest.status === 'executed' || latest.execution?.reconciliation === 'observed')) {
+      return { ...base, state: 'undone', reason: null, undoActionId: latest.id };
+    }
     if (latest && IN_PROGRESS.has(latest.status)) return { ...base, state: 'in progress', reason: null, undoActionId: latest.id };
     if (!method) return refuse('not possible', `Trimtab can't undo a ${action.type}`);
     if (undoTypeOf(action.type) === POLICY_CHANGE_UNDO_TYPE && !(await this.#guardsPolicyUndo())) {

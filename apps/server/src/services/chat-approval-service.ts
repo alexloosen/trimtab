@@ -1,8 +1,9 @@
-import { createHmac, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import {
   actorOf,
   AuthenticationError,
   caseReference,
+  CHAT_CHANNELS,
   fieldsAsText,
   hasRole,
   PermissionError,
@@ -10,17 +11,27 @@ import {
   type Action,
   type Actor,
   type Case,
+  type ChatChannel,
+  type ChatLinkState,
+  type User,
 } from '@trimtab/core';
 import {
   findUserBySlackId,
   findUserByTeamsId,
   getAction,
   getCase,
+  confirmChatLink,
+  pendingChatLinks,
+  proveChatLink,
+  revokeChatLink,
+  startChatLink,
   recordChatApprovalSent,
   recordRefusedChatApproval,
   type Pool,
 } from '@trimtab/db';
 import type { ActionService } from './action-service.ts';
+import { deliverFollowups } from './followup-service.ts';
+import { hashToken, newToken } from './secrets.ts';
 
 const NOTIFIER: Actor = { type: 'system', id: 'notifier' };
 const MAX_REPLAY_SKEW_SECONDS = 300;
@@ -378,56 +389,107 @@ export class ChatApprovalService {
     };
   }
 
-  /** Posts approval cards to configured Slack/Teams webhooks in the background. Never throws. */
+  async links(user: User, token: string): Promise<ChatLinkState[]> {
+    const pending = await pendingChatLinks(this.#pool, { userId: user.id, sessionHash: hashToken(token) });
+    return CHAT_CHANNELS.map(channel => ({
+      channel, enabled: Boolean(this.#options[channel].signingSecret),
+      linkedId: channel === 'slack' ? user.slackUserId : user.teamsUserId,
+      pending: pending.get(channel),
+    }));
+  }
+
+  #checkLinking(channel: ChatChannel) {
+    if (!this.#options[channel].signingSecret) throw new PermissionError('Chat linking is unavailable. Use console decisions.');
+  }
+
+  async startLink(userId: string, token: string, channel: ChatChannel) {
+    this.#checkLinking(channel);
+    const code = newToken('ttl_');
+    const challenge = await startChatLink(this.#pool, { userId, sessionHash: hashToken(token) }, channel, hashToken(code));
+    return { ...challenge, code };
+  }
+
+  async confirmLink(userId: string, token: string, channel: ChatChannel, id: string) {
+    this.#checkLinking(channel);
+    await confirmChatLink(this.#pool, { userId, sessionHash: hashToken(token) }, channel, id);
+    return { ok: true };
+  }
+
+  async unlink(userId: string, channel: ChatChannel, by: Actor) {
+    await revokeChatLink(this.#pool, userId, channel, by);
+    return { ok: true };
+  }
+
+  /** Authenticate the original bytes before parsing the provider's sender or reading the challenge. */
+  async proveLink(channel: ChatChannel, raw: string, timestamp?: string, signature?: string) {
+    const verify = channel === 'slack' ? verifySlackSignature : verifyTeamsSignature;
+    if (!verify(raw, timestamp, signature, this.#options[channel].signingSecret)) throw new AuthenticationError('Invalid signature');
+    let code: unknown;
+    let external: unknown;
+    if (channel === 'slack') {
+      const form = new URLSearchParams(raw);
+      if (form.get('command') !== '/trimtab-link') throw new ValidationError('Use the private link command');
+      code = form.get('text')?.trim();
+      external = form.get('user_id');
+    } else {
+      let payload: unknown;
+      try { payload = JSON.parse(raw); } catch { throw new ValidationError('Invalid Teams link request'); }
+      if (!payload || typeof payload !== 'object' || !('command' in payload) || payload.command !== 'trimtab-link' ||
+          !('code' in payload) || !('userId' in payload)) throw new ValidationError('Invalid Teams link request');
+      code = payload.code;
+      external = payload.userId;
+    }
+    const identity = channel === 'slack' ? /^[A-Za-z0-9._-]{2,64}$/ : /^[A-Za-z0-9._:@-]{2,200}$/;
+    if (typeof code !== 'string' || !/^ttl_[A-Za-z0-9_-]{43}$/.test(code) ||
+        typeof external !== 'string' || !identity.test(external)) throw new ValidationError('Invalid link code or account');
+    await proveChatLink(this.#pool, channel, hashToken(code), external);
+    return { response_type: 'ephemeral', text: 'Return to your Trimtab Account to confirm this identity. No decision has been made.' };
+  }
+
+  /** Pin a queue entry to the original channel without persisting the webhook URL. */
+  #destinations() {
+    return (['slack', 'teams'] as const).flatMap(channel => {
+      const url = this.#options[channel].webhookUrl;
+      if (!url) return [];
+      const recipient = channel + ':' + createHash('sha256').update(url).digest('hex');
+      return [{ recipient, url, channel }];
+    });
+  }
+
+  recipients(): string[] {
+    return this.#destinations().map(item => item.recipient);
+  }
+
   notifyQueued(action: Action): Promise<void> {
-    if (!this.#options.slack.webhookUrl && !this.#options.teams.webhookUrl) return Promise.resolve();
-    const task = this.#deliver(action).catch(this.#options.onError);
+    if (!this.#destinations().length) return Promise.resolve();
+    const task = this.deliver(action.id).catch(this.#options.onError);
     this.#pending.add(task);
     return task.finally(() => this.#pending.delete(task));
   }
 
-  /** Resolves once all in-flight webhook deliveries have settled; useful for tests and shutdown. */
   async settled(): Promise<void> {
     while (this.#pending.size > 0) await Promise.allSettled([...this.#pending]);
   }
 
-  async #deliver(action: Action): Promise<void> {
-    const caseInfo = await getCase(this.#pool, action.caseId);
-    const interactive = action.riskTier !== 'T3';
-
-    if (this.#options.slack.webhookUrl) {
-      const payload = buildSlackApprovalMessage(action, caseInfo, this.#options.publicUrl);
-      const res = await fetch(this.#options.slack.webhookUrl, {
-        method: 'POST',
+  async deliver(actionId?: string) {
+    await deliverFollowups(this.#pool, ['approval_chat'], async (action, task) => {
+      const destination = this.#destinations().find(candidate => candidate.recipient === task.recipient);
+      if (!destination || action.status !== 'queued') return 'obsolete';
+      if (!(await this.#actions.readyForNotice(action))) return 'deferred';
+      const { channel, url } = destination;
+      const item = await getCase(this.#pool, action.caseId);
+      const build = channel === 'slack' ? buildSlackApprovalMessage : buildTeamsApprovalCard;
+      const res = await fetch(url, {
+        method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15_000),
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(payload),
+        body: JSON.stringify(build(action, item, this.#options.publicUrl)),
       });
-      if (!res.ok) throw new Error(`Slack webhook responded ${res.status}`);
+      if (!res.ok) throw new Error(`${channel} webhook responded ${res.status}`);
       await recordChatApprovalSent(this.#pool, {
-        actionId: action.id,
-        caseId: action.caseId,
-        channel: 'slack',
-        interactive,
-        by: NOTIFIER,
+        actionId: action.id, caseId: action.caseId, channel, interactive: action.riskTier !== 'T3', by: NOTIFIER,
       });
-    }
-
-    if (this.#options.teams.webhookUrl) {
-      const payload = buildTeamsApprovalCard(action, caseInfo, this.#options.publicUrl);
-      const res = await fetch(this.#options.teams.webhookUrl, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
-      if (!res.ok) throw new Error(`Teams webhook responded ${res.status}`);
-      await recordChatApprovalSent(this.#pool, {
-        actionId: action.id,
-        caseId: action.caseId,
-        channel: 'teams',
-        interactive,
-        by: NOTIFIER,
-      });
-    }
+      return 'sent';
+    }, this.#options.onError, actionId);
   }
 
   async handleSlackInteraction(input: {

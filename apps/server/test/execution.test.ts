@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { beforeEach, test } from 'node:test';
-import type { Action, OutboxEntry } from '@trimtab/core';
+import { evidenceHash, type Action, type OutboxEntry } from '@trimtab/core';
+import { simulateCompletionOutage } from '@trimtab/db/testing';
 import { ConnectorCatalog, OutboxConnector, type ActionTypeSpec, type Connector } from '@trimtab/connectors';
 import { loadConfig } from '../src/config.ts';
 import { createServices, pipelineEventOf } from '../src/services/index.ts';
@@ -86,7 +87,10 @@ test('a connector failure marks the action failed with the reason', async () => 
   assert.equal(failed?.status, 'failed');
   assert.equal(failed?.execution?.error, 'SMTP server unreachable');
   const entry = (await api.auditEntries()).at(-1);
-  assert.deepEqual([entry?.eventType, entry?.payload], ['action.failed', { error: 'SMTP server unreachable' }]);
+  assert.deepEqual([entry?.eventType, entry?.payload], ['action.failed', {
+    errorSha256: evidenceHash({ error: failed.execution.error }), attempt: 1, attemptId: action.id + ':1',
+    effectId: action.id, connectorId: 'broken', uncertain: true,
+  }]);
 });
 
 test('an execution interrupted by a crash is retried, without recording the effect twice', async () => {
@@ -106,7 +110,7 @@ test('an execution interrupted by a crash is retried, without recording the effe
   const outbox = (await api.inject({ method: 'GET', url: '/api/outbox' }, 'auditor')).json<OutboxEntry[]>();
   assert.equal(outbox.length, 1);
   const retry = (await api.auditEntries()).filter((e) => e.eventType === 'action.executing').at(-1);
-  assert.deepEqual(retry?.payload, { attempt: 2, retry: true, effectId: action.id });
+  assert.deepEqual(retry?.payload, { attempt: 2, retry: true, effectId: action.id, attemptId: action.id + ':2', connectorId: 'outbox' });
 });
 
 test('an execution in progress is not picked up a second time', async () => {
@@ -202,12 +206,12 @@ test('an uncertain real delivery cannot be resent by a replacement worker', asyn
 test('a failed completion transaction leaves an accepted effect for reconciliation', async () => {
   const action = await api.propose(token, (await api.openCase()).id);
   await api.inject({ method: 'POST', url: '/api/actions/' + action.id + '/approve', payload: { revision: action.revision } }, 'approver');
-  await context.pool.query("ALTER TABLE actions ADD CONSTRAINT simulate_storage_outage CHECK (status <> 'executed')");
+  await simulateCompletionOutage(context.pool, true);
   try {
     await assert.rejects(context.services.execution.runOnce(), /simulate_storage_outage/);
     assert.equal((await getAction(action.id)).status, 'executing');
     assert.equal((await context.services.execution.outbox()).length, 1);
   } finally {
-    await context.pool.query('ALTER TABLE actions DROP CONSTRAINT simulate_storage_outage');
+    await simulateCompletionOutage(context.pool, false);
   }
 });

@@ -1,6 +1,7 @@
 import {
   decisionRows,
   incidentReference,
+  redactSensitiveText,
   ValidationError,
   type Actor,
   type Report,
@@ -81,18 +82,22 @@ export class ReportService {
       const detail = await getIncident(this.#pool, incident.id);
       reportIncidents.push({
         number: incident.number,
-        title: `${incidentReference(incident.number)}: ${incident.title}`,
+        title: `${incidentReference(incident.number)}: ${redactSensitiveText(incident.title)}`,
         status: incident.status,
-        trigger: incident.trigger.kind === 'person' ? 'opened by a person' : `${incident.trigger.kind} ${incident.trigger.rule}`,
+        trigger: incident.trigger.kind === 'person' ? 'opened by a person' : redactSensitiveText(`${incident.trigger.kind} ${incident.trigger.rule}`),
         openedAt: incident.createdAt,
         resolvedAt: incident.resolved?.at ?? null,
-        postmortem: detail.postmortem ? { summary: detail.postmortem.summary, cause: detail.postmortem.cause, followUps: detail.postmortem.followUps } : null,
+        postmortem: detail.postmortem ? {
+          summary: redactSensitiveText(detail.postmortem.summary),
+          cause: redactSensitiveText(detail.postmortem.cause),
+          followUps: redactSensitiveText(detail.postmortem.followUps),
+        } : null,
         seqs: entries.filter((entry) => entry.subject.type === 'incident' && entry.subject.id === incident.id).map((entry) => entry.seq),
       });
     }
 
     const report: Report = {
-      tenant: { id: this.#tenantId, name },
+      tenant: { id: this.#tenantId, name: redactSensitiveText(name) },
       period: { from: period.from, to: period.to },
       generatedAt: new Date().toISOString(),
       generatedBy: by,
@@ -109,10 +114,10 @@ export class ReportService {
       agents: agents.map(
         (agent): ReportAgent => ({
           id: agent.id,
-          description: agent.description,
+          description: redactSensitiveText(agent.description),
           status: agent.status,
-          pausedReason: agent.pausedReason ?? null,
-          capabilities: capabilities(policy, agent.id),
+          pausedReason: agent.pausedReason ? redactSensitiveText(agent.pausedReason) : null,
+          capabilities: capabilities(policy, agent.id)?.map(value => redactSensitiveText(value)) ?? null,
         }),
       ),
       budgets: { actions: policy.budgets.map(budgetLine), cost: policy.costBudgets.map(costLine) },
@@ -121,7 +126,7 @@ export class ReportService {
         versions: versions
           .filter((version) => inPeriod(version.activatedAt))
           .reverse()
-          .map((version) => ({ ...version, auditSeq: activations.get(version.seq) ?? null })),
+          .map((version) => ({ ...version, reason: redactSensitiveText(version.reason), auditSeq: activations.get(version.seq) ?? null })),
       },
       ...decisionRows(entries),
       incidents: reportIncidents,

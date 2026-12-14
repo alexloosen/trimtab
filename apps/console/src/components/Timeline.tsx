@@ -4,9 +4,9 @@ import { Commits } from './Commits.tsx';
 import { ActorName, Hash, Json, Time } from './values.tsx';
 
 /** The commits an executed step made, from the result it recorded (ADR 0027). */
-function commitsOf(entry: AuditEntry) {
+function commitsOf(entry: AuditEntry, actions: Map<string, Action>) {
   if (entry.eventType !== 'action.executed') return [];
-  const result = entry.payload.result;
+  const result = entry.payload.result ?? actions.get(entry.subject.id)?.execution?.result;
   return typeof result === 'object' && result !== null && !Array.isArray(result) ? commitsIn(result as JsonObject) : [];
 }
 
@@ -42,6 +42,8 @@ export function describeEntry(entry: AuditEntry, actions: Map<string, Action>): 
       return `rated ${type} ${String(entry.payload.tier)} → ${String(entry.payload.decision)}`;
     case 'action.amended':
       return `changed ${type} before deciding`;
+    case 'action.approval_recorded':
+      return `gave the first of two approvals for ${type}`;
     case 'action.approved':
       return `approved ${type}${viaEmail(entry)}`;
     case 'action.rejected':
@@ -53,12 +55,22 @@ export function describeEntry(entry: AuditEntry, actions: Map<string, Action>): 
     case 'action.executing':
       return entry.payload.retry === true ? `retried ${type} (attempt ${String(entry.payload.attempt)})` : `started ${type}`;
     case 'action.executed': {
-      const result = entry.payload.result as { summary?: unknown; simulated?: unknown } | null;
+      const result = (entry.payload.result ?? action?.execution?.result) as { summary?: unknown; simulated?: unknown } | null;
       const what = typeof result?.summary === 'string' ? result.summary : 'done';
       return `executed ${type}: ${what}${result?.simulated === true ? ' (simulated)' : ''}`;
     }
     case 'action.failed':
-      return `could not execute ${type}: ${String(entry.payload.error)}`;
+      return `could not execute ${type}: ${String(entry.payload.error ?? action?.execution?.error ?? 'See action details')}`;
+    case 'action.reconciling':
+      return `checked the original ${type} attempt for a receipt`;
+    case 'action.reconciled':
+      return `recorded the effect of ${type} as ${String(entry.payload.outcome)}. ${String(entry.payload.note)}`;
+    case 'callback.unconfirmed':
+      return `could not confirm workflow resumption for ${type}`;
+    case 'followup.failed':
+      return `could not complete ${String(entry.payload.kind).replaceAll('_', ' ')} for ${type}`;
+    case 'followup.recovered':
+      return `completed ${String(entry.payload.kind).replaceAll('_', ' ')} for ${type} on retry`;
     case 'agent.run_requested': {
       const trigger = entry.payload.trigger as { rule?: unknown } | null | undefined;
       return `asked agent ${String(entry.payload.agentId)} to work on the case${worksWith(entry)}${trigger ? ` (rule ${String(trigger.rule)})` : ''}`;
@@ -121,7 +133,7 @@ export function Timeline({ entries, actions }: { entries: AuditEntry[]; actions:
             </p>
             <details>
               <summary>Event details</summary>
-              <Commits commits={commitsOf(entry)} />
+              <Commits commits={commitsOf(entry, actions)} />
               <Json value={entry.payload} />
             </details>
             <p className="muted small">

@@ -1,4 +1,5 @@
 export * from './connector.ts';
+export * from './docker-staging-connector.ts';
 export * from './action-types.ts';
 export * from './catalog.ts';
 export * from './outbox-connector.ts';

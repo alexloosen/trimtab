@@ -14,7 +14,7 @@ import { useState, type FormEvent } from 'react';
 import { api } from '../api.ts';
 import { useRefresh } from '../lib/refresh.ts';
 import { useResource } from '../lib/resource.ts';
-import { can, useSession } from '../lib/session.ts';
+import { canWork, useSession } from '../lib/session.ts';
 import { Disclosure } from './ui/Primitives.tsx';
 import { useToast } from './ui/Toast.tsx';
 import { Time } from './values.tsx';
@@ -297,7 +297,7 @@ export function PullRequestInspector({
   const prBody = data?.body?.trim() || null;
   const longPrBody = Boolean(prBody && (prBody.length > 260 || prBody.split('\n').length > 5));
   const visibleFiles = selectedFile === '__all__' ? files : files.filter((file) => file.filename === selectedFile);
-  const mayReview = can(user, 'approver') && pull.state === 'open';
+  const mayReview = canWork(user, 'approver', pull.repo) && pull.state === 'open';
 
   return (
     <article className={compact ? 'pr-inspector compact' : 'card message pr-inspector'}>

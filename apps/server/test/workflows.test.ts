@@ -193,11 +193,21 @@ test('a missing receipt holds the next revision until the administrator verifies
   await w.post('propose', { runId: first.externalRunId });
   w.simulate('offline');
   await services.execution.drain();
-  assert.equal((await services.cases.actionsOf(first.caseId))[0]?.status, 'failed');
+  const failed = (await services.cases.actionsOf(first.caseId))[0];
+  assert.equal(failed?.status, 'failed');
+  assert.equal(failed.execution?.reconciliation, 'required');
+  assert.equal((await admin('/api/actions/' + failed.id + '/reconcile', {
+    attemptId: failed.execution.attemptId, outcome: 'observed', note: 'Cannot override the test ledger',
+  })).statusCode, 409);
   await w.report(first.externalRunId, 'failed', 2);
   assert.equal((await start(2, 2)).json().outcome, 'needs_reconciliation');
   assert.equal((await admin(`/api/cases/${first.caseId}/external-runs/${first.externalRunId}/confirm-stopped`,
     { sequence: 2, evidence: 'Stopped the execution and checked the empty ledger.' })).statusCode, 200);
+  assert.equal((await services.actions.get(failed.id)).execution?.reconciliation, 'absent');
+  assert.equal((await services.execution.metrics()).uncertain, 0);
+  const event = (await api.auditEntries()).find(entry => entry.eventType === 'action.reconciled');
+  assert.equal(event?.payload.attemptId, failed.execution.attemptId);
+  assert.equal(event?.policyVersion, failed.policyVersion);
   assert.equal((await start(3, 2)).json().outcome, 'start');
   assert.deepEqual(w.receipts, []);
 });

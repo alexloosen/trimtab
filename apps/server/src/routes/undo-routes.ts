@@ -30,7 +30,7 @@ const ROLLBACK_BODY = {
 export const undoRoutes: FastifyPluginAsync = async (api) => {
   const approver = requireRole('approver');
 
-  api.get<{ Params: IdParams }>('/cases/:id/rollback', { onRequest: requireRole('auditor'), schema: { params: ID_PARAMS } }, async (request) =>
+  api.get<{ Params: IdParams }>('/cases/:id/rollback', { onRequest: requireRole('auditor', 'case'), schema: { params: ID_PARAMS } }, async (request) =>
     servicesOf(request).undo.plan(request.params.id),
   );
 

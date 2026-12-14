@@ -85,6 +85,7 @@ export class FakeGithub {
     });
 
     type RepoParams = { owner: string; name: string };
+    app.get('/user', async () => ({ login: 'trimtab-bot' }));
     type PullParams = RepoParams & { number: string };
 
     app.get<{ Params: RepoParams; Querystring: { head?: string; base?: string } }>('/repos/:owner/:name/pulls', async (request) => {
@@ -267,9 +268,11 @@ export class FakeGithub {
 
   /** A person comments on the pull request's conversation. */
   comment(repo: string, number: number, login: string, body: string): FakeComment & { html_url: string } {
-    const comment = { id: this.#nextId++, body, user: { login }, created_at: new Date().toISOString() };
+    const id = this.#nextId++;
+    const comment = { id, body, user: { login }, created_at: new Date().toISOString(),
+      html_url: `https://github.com/${repo}/pull/${number}#issuecomment-${id}` };
     this.#list(this.comments, repo, number).push(comment);
-    return { ...comment, html_url: `https://github.com/${repo}/pull/${number}#issuecomment-${comment.id}` };
+    return comment;
   }
 
   lineComment(repo: string, number: number, login: string, path: string, line: number, body: string): void {

@@ -2,6 +2,8 @@
 
 Accepted, 2026-12-12
 
+[ADR 0054](0054-effect-recovery.md) extends receipt checks and supersedes the original follow-up queue below.
+
 ## Context
 
 A browser poll used to recompute the entire audit chain. A restarted executor could retry a remote effect after a crash between acceptance and recording. A second server could interrupt healthy jobs during startup.

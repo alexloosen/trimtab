@@ -2,6 +2,9 @@ import type { Action, ActionStatus, ActorType, JsonObject, RiskTier } from '@tri
 
 /** A row of the actions table. Internal to the db package: the stores hand out Action objects. */
 export interface ActionRow {
+  repository?: string | null;
+  requires_two: boolean;
+  first_approval_by: string | null;
   revision: number;
   id: string;
   case_id: string;
@@ -23,6 +26,8 @@ export interface ActionRow {
   execution_mode: 'simulated' | 'pending' | 'internal' | 'real' | null;
   execution_finished_at: Date | null;
   execution_attempts: number;
+  execution_connector: string | null;
+  reconciliation: NonNullable<Action['execution']>['reconciliation'];
   execution_result: JsonObject | null;
   execution_error: string | null;
   original_target: JsonObject | null;
@@ -40,6 +45,8 @@ export interface ActionRow {
 
 export function toAction(row: ActionRow): Action {
   return {
+    ...(row.requires_two && { firstApprovalBy: row.first_approval_by }),
+    ...(row.repository && { repository: row.repository }),
     id: row.id,
     revision: row.revision,
     caseId: row.case_id,
@@ -63,6 +70,9 @@ export function toAction(row: ActionRow): Action {
         : null,
     execution: row.execution_started_at
       ? {
+          attemptId: row.id + ':' + row.execution_attempts,
+          connectorId: row.execution_connector ?? null,
+          reconciliation: row.reconciliation ?? null,
           startedAt: row.execution_started_at.toISOString(),
           finishedAt: row.execution_finished_at?.toISOString() ?? null,
           attempts: row.execution_attempts,

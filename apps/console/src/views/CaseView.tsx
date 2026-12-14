@@ -8,6 +8,7 @@ import { CaseActivity } from '../components/CaseActivity.tsx';
 import { CasePipelineSection } from '../components/CasePipelineSection.tsx';
 import { CaseTraceabilityBar } from '../components/CaseTraceabilityBar.tsx';
 import { ExecutionHolds } from '../components/ExecutionHolds.tsx';
+import { EffectRecovery } from '../components/EffectRecovery.tsx';
 import { ExternalRunHistory } from '../components/ExternalActivity.tsx';
 import { OpenIncidentDrawer } from '../components/OpenIncidentDrawer.tsx';
 import { Conversation } from '../components/Conversation.tsx';
@@ -25,7 +26,7 @@ import { ActorName, Time } from '../components/values.tsx';
 import { caseProgress, duplicateWarning, type Activity } from '../lib/case-progress.ts';
 import { useRefresh } from '../lib/refresh.ts';
 import { useResource } from '../lib/resource.ts';
-import { can, useSession } from '../lib/session.ts';
+import { canWork, decisionGroup, decisionGroups, useSession } from '../lib/session.ts';
 
 type CaseTab = 'overview' | 'actions' | 'runs' | 'timeline';
 
@@ -298,7 +299,7 @@ export function CaseView({ id }: { id: string }) {
   const external = useResource(`external-runs:${id}`, () => api.externalRuns(id), 3000);
   const runner = useResource('runner', api.runner);
   const rollback = useResource(`case-rollback:${id}:${version}`, () => api.rollbackPlan(id), 5000);
-  const pipelineInfo = useResource('pipeline', api.pipeline);
+  const pipelineInfo = useResource(user.projects?.tenantWide === false ? null : 'pipeline', api.pipeline);
   const casePipeline = useResource(`case-pipeline:${id}:${version}`, () => api.casePipeline(id), 3000);
   const pullRequests = useResource(`case-pull-requests:${id}:${version}`, () => api.casePullRequests(id), 10000);
   const artifacts = useResource(`case-artifacts:${id}:${version}`, () => api.caseArtifacts(id), 10000);
@@ -337,7 +338,8 @@ export function CaseView({ id }: { id: string }) {
     externalRuns, delivery: delivery.data ?? { separate: false, events: [] },
   };
   const release = delivery.data?.events.at(-1);
-  const mayRecover = can(user, 'approver') && release?.stage === 'failed' && !delivery.error;
+  const mayDecide = canWork(user, 'approver', detail.data.repository);
+  const mayRecover = mayDecide && user.projects?.tenantWide !== false && release?.stage === 'failed' && !delivery.error;
   const warning = duplicateWarning(activity, !!external.error || !!runs.error || !external.data || !runs.data);
   const recent = audit.data?.entries ?? [];
   const auditEntries = [...new Map([...recent, ...history].map(entry => [entry.seq, entry])).values()];
@@ -360,7 +362,14 @@ export function CaseView({ id }: { id: string }) {
   const verificationList = verifications.data ?? [];
   const hasQueuedMerge = queuedMergeKeys.size > 0;
   const overviewEmpty = queued.length === 0 && conversationCount === 0 && standalonePrs.length === 0 && verificationList.length === 0;
-  const isAdmin = can(user, 'admin');
+  const isAdmin = canWork(user, 'admin', detail.data.repository);
+  const repository = detail.data.repository;
+  const caseRunner = user.projects && runner.data ? {
+    ...runner.data,
+    repos: runner.data.repos.filter(repo => repo === repository),
+    roles: runner.data.roles.filter(role => repository && role.repository === repository),
+  } : runner.data?.isolated && repository
+    ? { ...runner.data, repos: runner.data.repos.filter(repo => repo === repository) } : runner.data;
 
   async function confirmDelete() {
     setDeleting(true);
@@ -400,7 +409,7 @@ export function CaseView({ id }: { id: string }) {
         }
         subtitle={
           <span className="muted">
-            <code>{caseReference(detail.data.number)}</code> · {detail.data.source ?? 'no source'} · opened <Time iso={detail.data.createdAt} />
+            <code>{caseReference(detail.data.number)}</code> · {detail.data.repository && <>{detail.data.repository} · </>}{detail.data.source ?? 'no source'} · opened <Time iso={detail.data.createdAt} />
             {(detail.data.url || detail.data.externalRef) && (
               <>
                 {' · '}
@@ -438,16 +447,31 @@ export function CaseView({ id }: { id: string }) {
 
       {delivery.error && <ErrorNote error={delivery.error} />}
       {delivery.data && (delivery.data.separate || delivery.data.events.length > 0) && (
-        <section className="card card-pad stack-sm">
+        <section className="card card-pad stack-sm" aria-label="Release progress" style={{ overflowWrap: 'anywhere' }}>
           <h2>Release progress</h2>
           {!delivery.data.merged && !release && <p>{prList.length ? 'Implemented · Awaiting merge' : 'Awaiting implementation'}</p>}
           {!release && <p>Reporting back and ticket closure require verified delivery.</p>}
+          {release?.stage === 'rolled_back' && (
+            <div className="callout">
+              <strong>Restored on {release.environment}{release.health === 'healthy' && ' · Healthy'}</strong>
+              <p><code>{release.restoredArtifact}</code></p>
+              <p>The deployment rollback left the merged code unchanged. Delivery remains blocked.</p>
+              {release.incidentId && user.projects?.tenantWide !== false &&
+                <a href={'#/incidents/' + release.incidentId}>Recovery incident</a>}
+            </div>
+          )}
+          {release && ['verified', 'delivered'].includes(release.stage) &&
+            <p>Last verified on {release.environment} · <code>{release.artifact}</code></p>}
+          {release?.stage === 'failed' && release.previousArtifact &&
+            <p>Link an incident before requesting approval to restore <code>{release.previousArtifact}</code>.</p>}
           {delivery.data.events.map(event => (
             <details key={event.stage}>
               <summary>{event.environment} · {event.stage === 'rolled_back' ? 'Deployment rolled back' : event.stage}</summary>
               <p>{event.repo} #{event.pr} · <code>{event.commit}</code></p>
-              <p>Artifact <code>{event.restoredArtifact ?? event.artifact}</code></p>
-              {event.incidentId && <a href={'#/incidents/' + event.incidentId}>Recovery incident</a>}
+              <p>{event.restoredArtifact ? 'Restored image' : 'Artifact'} <code>{event.restoredArtifact ?? event.artifact}</code></p>
+              {event.stage === 'tested' && event.previousArtifact && <p>Previous image <code>{event.previousArtifact}</code></p>}
+              {event.approvedBy && <p>Approved by {event.approvedBy} · Action <code>{event.actionId}</code></p>}
+              {event.health && <p>Docker health check · {event.health}</p>}
             </details>
           ))}
         </section>
@@ -459,11 +483,11 @@ export function CaseView({ id }: { id: string }) {
       <CaseTraceabilityBar
         caseRecord={detail.data}
         artifacts={artifacts.data ?? []}
-        mayEdit={can(user, 'approver')}
+        mayEdit={mayDecide}
         onUpdated={bump}
       />
 
-      {allActions.some(action => action.status === 'approved') && <ExecutionHolds />}
+      {user.projects?.tenantWide !== false && allActions.some(action => action.status === 'approved') && <ExecutionHolds />}
       {queued.length > 0 && tab !== 'overview' && (
         <div className="callout warn" style={{ marginBottom: 16 }}>
           <div className="row-between">
@@ -495,11 +519,11 @@ export function CaseView({ id }: { id: string }) {
 
       {tab === 'overview' && (
         <div className="stack">
-          {[false, true].map(waiting => {
-            const group = queued.filter(action => Boolean(action.waitingForReview) === waiting);
+          {decisionGroups.map(label => {
+            const group = queued.filter(action => decisionGroup(user, action) === label);
             return group.length > 0 && (
-              <section key={String(waiting)} className="section" style={{ marginTop: 0 }}>
-                <h2>{waiting ? 'Waiting for review' : 'Ready for decision'} ({group.length})</h2>
+              <section key={label} className="section" style={{ marginTop: 0 }}>
+                <h2>{label} ({group.length})</h2>
                 <div className="stack">
                   {group.map(action => (
                     <ActionCard key={action.id + '-' + action.revision} action={action} pullRequests={prList} unifiedPr={action.type === 'pr.merge'} />
@@ -516,9 +540,9 @@ export function CaseView({ id }: { id: string }) {
             </details>
           )}
 
-          {can(user, 'approver') && (
+          {mayDecide && (
             <section className="section" style={{ marginTop: queued.length === 0 && conversationCount === 0 ? 0 : undefined }}>
-              <SteeringForm caseId={id} runner={runner.data} warning={warning} onSaved={bump} />
+              <SteeringForm caseId={id} runner={caseRunner} warning={warning} onSaved={bump} />
             </section>
           )}
 
@@ -530,13 +554,13 @@ export function CaseView({ id }: { id: string }) {
           )}
 
           {standalonePrs.length > 0 && (
-            <section className="section" style={{ marginTop: queued.length === 0 && conversationCount === 0 && !can(user, 'approver') ? 0 : undefined }}>
+            <section className="section" style={{ marginTop: queued.length === 0 && conversationCount === 0 && !mayDecide ? 0 : undefined }}>
               <h2>Pull requests ({standalonePrs.length})</h2>
               <PullRequests pullRequests={standalonePrs} />
             </section>
           )}
 
-          {overviewEmpty && !can(user, 'approver') && (
+          {overviewEmpty && !mayDecide && (
             <Empty title="Nothing waiting for review.">
               Use the tabs above to inspect runs, actions and the audit timeline.
             </Empty>
@@ -546,6 +570,9 @@ export function CaseView({ id }: { id: string }) {
 
       {tab === 'actions' && (
         <div className="stack">
+          {allActions.filter(action => action.execution?.reconciliation).map(action => (
+            <EffectRecovery key={action.id} action={action} mayRecord={isAdmin} openRuns={() => setTab('runs')} />
+          ))}
           <section className="section" style={{ marginTop: 0 }}>
             <h2>Actions</h2>
             {allActions.length === 0 ? (
@@ -570,9 +597,9 @@ export function CaseView({ id }: { id: string }) {
                           <code>{a.type}</code>
                         </td>
                         <td>
-                          <a href={`#/agents/${encodeURIComponent(a.agentId)}`}>
+                          {user.projects?.tenantWide === false ? <code>{a.agentId}</code> : <a href={`#/agents/${encodeURIComponent(a.agentId)}`}>
                             <code>{a.agentId}</code>
-                          </a>
+                          </a>}
                         </td>
                         <td>
                           <TierBadge tier={a.riskTier} />
@@ -596,7 +623,7 @@ export function CaseView({ id }: { id: string }) {
           {rollback.data && rollback.data.length > 0 && (
             <section className="section">
               <h2>Undoing</h2>
-              <UndoSection caseId={id} items={rollback.data} mayDecide={can(user, 'approver')} />
+              <UndoSection caseId={id} items={rollback.data} mayDecide={mayDecide && user.projects?.tenantWide !== false} />
             </section>
           )}
         </div>
@@ -604,18 +631,19 @@ export function CaseView({ id }: { id: string }) {
 
       {tab === 'runs' && (
         <div className="stack">
-          {externalRuns.length > 0 && <ExternalRunHistory runs={externalRuns} actions={allActions}
+          {externalRuns.length > 0 && <ExternalRunHistory runs={externalRuns} actions={allActions} mayReconcile={isAdmin}
             pulls={prList} artifacts={artifacts.data ?? []} checks={verificationList} />}
           {showPipeline && casePipeline.data && (
             <section className="section" style={{ marginTop: 0 }}>
               <h2>Pipeline</h2>
-              <CasePipelineSection caseId={id} state={casePipeline.data} mayDecide={can(user, 'approver')} />
+              <CasePipelineSection caseId={id} state={casePipeline.data} mayDecide={mayDecide} />
             </section>
           )}
 
           <section className="section" style={{ marginTop: showPipeline ? undefined : 0 }}>
             <h2>Managed agent runs</h2>
-            <AgentRuns caseId={id} runs={runList} runner={runner.data} mayDecide={can(user, 'approver')}
+            <AgentRuns caseId={id} runs={runList} runner={caseRunner} mayDecide={mayDecide}
+              pulls={pullRequests.error ? undefined : pullRequests.data}
               warning={warning} historical={!!activity.delivery.merged || caseProgress(activity).external.length > 0} />
           </section>
         </div>
@@ -643,7 +671,7 @@ export function CaseView({ id }: { id: string }) {
           pendingRules={casePipeline.data?.triggers.filter(trigger => trigger.status === 'pending').map(trigger => trigger.rule) ?? []}
           queued={queued}
           defaultTask={messageList[0]?.text ?? detail.data.title}
-          runner={runner.data}
+          runner={caseRunner}
           onRestarted={(startedRole) => {
             setRestartOpen(false);
             bump();

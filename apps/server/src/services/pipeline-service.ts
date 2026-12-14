@@ -155,6 +155,9 @@ export class PipelineService {
     for (const entry of entries) {
       const event = await pipelineEventOf(this.#pool, entry, this.#options.allowSimulated);
       if (!event || (event.name === 'pr.merged' && this.#options.separateRelease)) continue;
+      const { repo, number, headSha, base } = entry.payload;
+      const reviewedPull = typeof repo === 'string' && typeof number === 'number' &&
+        typeof headSha === 'string' && typeof base === 'string' ? { repo, pr: number, headSha, base } : undefined;
       for (const rule of rulesFor(pipeline, event)) {
         if (rule.propose) {
           fired.push({
@@ -167,11 +170,7 @@ export class PipelineService {
             event: event.name,
             eventSeq: event.seq,
             proposeType: rule.propose.type,
-            ...(event.name === 'pr.reviewed' && typeof entry.payload.repo === 'string' &&
-              typeof entry.payload.number === 'number' && typeof entry.payload.headSha === 'string' &&
-              typeof entry.payload.base === 'string' ? {
-                reviewedPull: { repo: entry.payload.repo, pr: entry.payload.number, headSha: entry.payload.headSha, base: entry.payload.base },
-              } : {}),
+            reviewedPull: event.name === 'pr.reviewed' ? reviewedPull : undefined,
           });
         } else if (rule.run && rule.task) {
           fired.push({
@@ -183,6 +182,7 @@ export class PipelineService {
             task: rule.task,
             event: event.name,
             eventSeq: event.seq,
+            reviewedPull: event.name.startsWith('pr.') ? reviewedPull : undefined,
           });
         }
       }
@@ -244,6 +244,8 @@ export class PipelineService {
           caseId: trigger.caseId,
           agentId: trigger.agentId,
           task: trigger.task,
+          pull: ['pr.opened', 'pr.updated', 'pr.reviewed', 'pr.commented'].includes(trigger.event)
+            ? trigger.reviewedPull ?? null : undefined,
           by: PIPELINE,
           trigger: { pipelineVersion: trigger.pipelineVersion, rule: trigger.rule },
         });

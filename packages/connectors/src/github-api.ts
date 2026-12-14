@@ -205,6 +205,11 @@ export class GithubApi {
     await this.#request('DELETE', `/repos/${repo}/git/refs/heads/${branch}`);
   }
 
+  async currentLogin(): Promise<string> {
+    const user = await this.#request<{ login: string }>('GET', '/user');
+    return user.login;
+  }
+
   /** The conversation comments of a pull request (GitHub files them under the issue). */
   listComments(repo: string, number: number): Promise<GithubComment[]> {
     return this.#pages(`/repos/${repo}/issues/${number}/comments`);

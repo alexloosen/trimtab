@@ -3,6 +3,8 @@
 Status: Accepted
 Date: 2026-11-25
 
+[ADR 0052](0052-project-access.md) scopes ticket references by repository for project-bound work. Unbound cases keep the original tenant-wide behavior.
+
 ## Context
 
 A case is what actions and decisions belong to. So far a case was opened per customer mail, per policy change, or by hand. A pipeline that works on tickets ([ADR 0024](0024-n8n-connector.md)) touches one ticket many times: its triage, the implementation's pull request, every revision. Each workflow run opened a case of its own, so an approver saw a ticket's history spread over several cases, and nothing in Trimtab led back to the ticket.

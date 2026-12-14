@@ -3,7 +3,7 @@ import { beforeEach, test } from 'node:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
-import type { Action } from '@trimtab/core';
+import { evidenceHash, type Action } from '@trimtab/core';
 import { parsePolicy } from '@trimtab/policy';
 import { createServices } from '../src/services/index.ts';
 import { apiClient, useTestApp, fixedPolicy } from './helpers.ts';
@@ -39,8 +39,9 @@ test('an approver fixes a mail draft before approving it; both versions are on r
   const entry = (await api.auditEntries()).at(-1);
   assert.equal(entry?.eventType, 'action.amended');
   assert.deepEqual(entry?.actor, APPROVER);
-  assert.deepEqual(entry?.payload.before, { target: proposed.target, payload: proposed.payload });
-  assert.deepEqual(entry?.payload.after, { target: proposed.target, payload: fixedPayload });
+  assert.equal(entry?.payload.beforeSha256, evidenceHash({ target: proposed.target, payload: proposed.payload }));
+  assert.equal(entry?.payload.afterSha256, evidenceHash({ target: proposed.target, payload: fixedPayload }));
+  assert.ok(!JSON.stringify(entry).includes(fixedPayload.body));
 
   await api.inject({ method: 'POST', url: `/api/actions/${proposed.id}/approve`, payload: { revision: 2 } }, 'approver');
   await context.services.execution.drain();

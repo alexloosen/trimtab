@@ -79,6 +79,7 @@ export function ModelField({
           </span>
         </span>
         <select
+          aria-label="Model"
           value={another ? ANOTHER : value}
           disabled={disabled}
           onChange={(e) => {

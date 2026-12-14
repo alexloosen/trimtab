@@ -1,4 +1,4 @@
-import { ConflictError, TRIMTAB_AGENT_ID, ValidationError, type Action, type Actor } from '@trimtab/core';
+import { ConflictError, redactSensitiveText, TRIMTAB_AGENT_ID, ValidationError, type Action, type Actor } from '@trimtab/core';
 import { POLICY_CHANGE_TYPE } from '@trimtab/policy';
 import type { ActionService } from './action-service.ts';
 import type { AgentService } from './agent-service.ts';
@@ -43,7 +43,7 @@ export class PolicyChangeService {
    * invalid, would lower the bar for changing the policy, or changes nothing.
    */
   async propose(command: ProposePolicyChangeCommand): Promise<Action> {
-    const summary = command.summary.trim();
+    const summary = redactSensitiveText(command.summary.trim());
     if (!summary) throw new ValidationError('Say what changes and why');
     const proposed = checkedPolicy(command.source);
     const active = await this.#versions.active();

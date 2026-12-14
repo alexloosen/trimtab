@@ -1,8 +1,10 @@
 import {
   canonicalize,
+  hasRole,
   DEFAULT_GUARDRAIL_OUTBOUND_TYPES,
   PermissionError,
-  redactSecretsInPayload,
+  redactSensitiveData,
+  redactSensitiveText,
   scanPayloadForGuardrails,
   stricterTier,
   undoneTypeOf,
@@ -24,8 +26,11 @@ import {
   getAgent,
   getSwitches,
   getAction,
+  getRun,
   listActions,
   proposeAction,
+  reconcileEffect,
+  type NoticeTargets,
   type ActionEvaluation,
   type ActionQuery,
   type Pool,
@@ -33,8 +38,13 @@ import {
 } from '@trimtab/db';
 import { DEFAULT_POLICY_GUARDRAILS, budgetUsage, evaluate, matchesActionType, missingRuleFacts, targetFits, type Policy, type ProposalEvidence } from '@trimtab/policy';
 import type { PolicySource } from './policy-source.ts';
+import type { ProjectAccess } from './project-access.ts';
+import { requireSafeFields } from './data-boundary.ts';
 
-export type ProposeActionCommand = ProposeActionInput;
+export interface ProposeActionCommand extends ProposeActionInput {
+  reason: string;
+  compensation?: JsonObject | null;
+}
 
 export interface AmendActionCommand {
   /** The new target; unchanged if omitted. */
@@ -50,8 +60,11 @@ export interface AmendActionCommand {
  * approved (the executor is kicked) or queued (approvers are notified). They must not throw.
  */
 export interface ActionEvents {
+  notices?: () => NoticeTargets;
+  projects?: ProjectAccess;
   consoleOnly?: boolean;
   checkDelivery?: (action: ProposeActionCommand) => Promise<void>;
+  prepareRunProposal?: (action: ProposeActionCommand) => Promise<void>;
   approved?: (action: Action) => void;
   queued?: (action: Action) => void;
   /** Optional gate before notifying approvers of a queued action (e.g. hold `pr.merge` notice until automated review finishes). */
@@ -180,15 +193,21 @@ export class ActionService {
 
   async #propose(command: ProposeActionCommand, workflow?: { connectionId: string; threshold: number }): Promise<Action> {
     this.#catalog.validate(command);
+    if (command.callbackUrl && redactSensitiveText(command.callbackUrl) !== command.callbackUrl) {
+      throw new ValidationError('The callback address must not contain credentials or personal data');
+    }
+    const requiresTwo = await this.#events.projects?.checkProposal(command);
     await this.#events.checkDelivery?.(command);
     // Trimtab calls only its tenant's own n8n back, never an address a proposal names (ADR 0024).
     if (command.callbackUrl && !this.#events.acceptsCallback?.(command.callbackUrl)) {
       throw new ValidationError('callbackUrl must be a resume URL of this tenant’s n8n instance');
     }
+    if (command.runId) await this.#events.prepareRunProposal?.(command);
     const evidence = this.#events.resolveEvidence ? await this.#events.resolveEvidence(command) : undefined;
     const proposal = { ...command, reversible: this.reversible(command.type), ...(evidence ? { evidence } : {}) };
     const deployment = command.type === 'deployment.promote' || command.type === 'deployment.rollback';
-    const blocker = workflow && Number(command.payload.amount) > workflow.threshold
+    const blocker = requiresTwo ? 'Two people must approve this project action'
+      : workflow && Number(command.payload.amount) > workflow.threshold
       ? `Amount exceeds the workflow approval threshold of ${workflow.threshold}.`
       : deployment ? 'Staging changes require human authorization'
       : command.type === 'pr.merge' ? await this.#events.mergeBlocker?.(command) : null;
@@ -197,7 +216,14 @@ export class ActionService {
     const { action, tripped } = await proposeAction(this.#pool, command, async (client) => {
       if (workflow && command.externalRunId) await assertWorkflowProposal(client, workflow.connectionId, command.externalRunId);
       const policy = await this.#policy.forDecision(client);
+      const filters = { customPatterns: policy.guardrails?.customPatterns };
       return {
+        rationale: {
+          reason: redactSensitiveText(command.reason, filters),
+          compensation: command.compensation ? redactSensitiveData(command.compensation, filters) : null,
+        },
+        notices: this.#events.notices?.(),
+        requiresTwo,
         evidence: replayEvidence(evidence, policy),
         rate: (usage) => {
           const rating = this.applyGuardrails(policy, command.type, command.target, command.payload, evaluate(policy, proposal, usage));
@@ -226,18 +252,27 @@ export class ActionService {
    * The action stays queued.
    */
   async amend(id: string, command: AmendActionCommand): Promise<Action> {
+    const projects = this.#events.projects;
+    if (projects?.restricted) await projects.authorize(await projects.human(command.by), 'approver', 'action', id);
     const action = await getAction(this.#pool, id);
     if (action.type === WORKFLOW_WRITE) throw new ValidationError('Reject this write and submit a corrected source revision.');
+    if (action.type === 'deployment.promote' || action.type === 'deployment.rollback') {
+      throw new ValidationError('Reject this staging change and request a new proposal.');
+    }
+    if (action.runId && ['git.push', 'pr.open', 'pr.review'].includes(action.type) && (await getRun(this.#pool, action.runId)).isolated) {
+      throw new ValidationError('Reject this request and have an isolated run propose the corrected revision.');
+    }
     if (action.requestedBy) {
       throw new ValidationError(`Trimtab proposed this ${action.type} for ${action.requestedBy.id}; reject it and ask for another instead of changing it`);
     }
     const target = command.target ?? action.target;
     const payload = command.payload ?? action.payload;
+    await projects?.checkProposal({ ...action, target, payload });
     if (canonicalize(target) === canonicalize(action.target) && canonicalize(payload) === canonicalize(action.payload)) {
       throw new ValidationError('The amendment changes nothing');
     }
     this.#catalog.validate({ type: action.type, target, payload });
-    const comment = command.comment?.trim() || null;
+    const comment = redactSensitiveText(command.comment?.trim() ?? '') || null;
     const evidence = this.#events.resolveEvidence
       ? await this.#events.resolveEvidence({
           caseId: action.caseId,
@@ -248,6 +283,7 @@ export class ActionService {
         })
       : undefined;
     const amended = await amendAction(this.#pool, id, {
+      notices: this.#events.notices?.(),
       target,
       payload,
       by: command.by,
@@ -268,7 +304,7 @@ export class ActionService {
         return evaluation;
       },
     });
-    if (amended.type === 'plan.propose' && (!this.#events.shouldNotifyQueued || await this.#events.shouldNotifyQueued(amended))) {
+    if (!this.#events.shouldNotifyQueued || await this.#events.shouldNotifyQueued(amended)) {
       this.#events.queued?.(amended);
     }
     return amended;
@@ -276,18 +312,36 @@ export class ActionService {
 
   /** A human approves or rejects a queued action. Throws ConflictError if it isn't queued or gated. */
   async decide(id: string, command: DecideActionCommand): Promise<Action> {
+    const projects = this.#events.projects;
     if (this.#events.consoleOnly && command.channel && command.channel !== 'console') {
       throw new PermissionError('Decide in the console with a verified session');
     }
-    if (command.approve && this.#events.beforeApprove) {
-      const existing = await getAction(this.#pool, id);
-      if (existing.status === 'queued') await this.#events.beforeApprove(existing);
-    }
-    const comment = command.comment?.trim() || null;
-    const action = await decideAction(this.#pool, id, { ...command, comment });
+    if (projects?.restricted) await projects.authorize(await projects.human(command.by), 'approver', 'action', id);
+    const existing = command.approve ? await getAction(this.#pool, id) : null;
+    if (existing?.status === 'queued') await this.#events.beforeApprove?.(existing);
+    const repo = existing?.repository ?? null;
+    const comment = redactSensitiveText(command.comment?.trim() ?? '') || null;
+    const requiresTwo = existing && projects ? projects.requiresTwo(repo, existing.type) : false;
+    const action = await decideAction(this.#pool, id, {
+      ...command, comment, requiresTwo,
+      mayApprove: (userId, role) => projects?.mayApprove(repo, userId, role) === true,
+    });
+    if (action.status === 'queued') return action;
     if (action.status === 'approved') this.#events.approved?.(action);
     await this.#events.decided?.(action);
     return action;
+  }
+
+  async reconcile(id: string, input: { attemptId: string; outcome: 'observed' | 'absent'; note: string; by: Actor }) {
+    const projects = this.#events.projects;
+    if (!projects) throw new PermissionError('An administrator must verify the provider outcome');
+    const human = await projects.human(input.by);
+    if (human.kind !== 'human' || !hasRole(human.user.role, 'admin')) throw new PermissionError('Administrator required');
+    await projects.authorize(human, 'admin', 'action', id);
+    const note = input.note.trim();
+    if (!note || note.length > 500) throw new ValidationError('Describe the provider evidence in 1 to 500 characters');
+    requireSafeFields(note);
+    return reconcileEffect(this.#pool, id, { ...input, note });
   }
 
   get(id: string): Promise<Action> {
@@ -295,6 +349,10 @@ export class ActionService {
   }
 
   /** Use the same gate as approval notifications. Recheck at decision time. */
+  async readyForNotice(action: Action): Promise<boolean> {
+    return action.status === 'queued' && (await this.#events.shouldNotifyQueued?.(action) ?? true);
+  }
+
   async withReviewStatus(actions: Action[]): Promise<Action[]> {
     const ready = this.#events.shouldNotifyQueued;
     if (!ready) return actions;
@@ -305,11 +363,12 @@ export class ActionService {
   }
 
   /** Oldest first. */
-  list(query: ActionQuery = {}): Promise<Action[]> {
-    return listActions(this.#pool, query);
+  list(query: ActionQuery = {}, repositories?: readonly string[]): Promise<Action[]> {
+    return listActions(this.#pool, query, repositories);
   }
 
   #shouldScanGuardrails(policy: Policy, type: string): boolean {
+    if (this.#events.projects?.restricted) return true;
     if (type === 'policy.change' || type === 'policy.change.undo') return false;
     const cfg = policy.guardrails ?? DEFAULT_POLICY_GUARDRAILS;
     if (cfg.secrets === 'off' && cfg.pii === 'off') return false;
@@ -330,7 +389,10 @@ export class ActionService {
     evaluation: ActionEvaluation,
   ): ActionEvaluation {
     if (!this.#shouldScanGuardrails(policy, type)) return evaluation;
-    const cfg = policy.guardrails ?? DEFAULT_POLICY_GUARDRAILS;
+    const configured = policy.guardrails ?? DEFAULT_POLICY_GUARDRAILS;
+    // Deployment restrictions cannot be relaxed by editing the tenant policy.
+    const cfg = this.#events.projects?.restricted
+      ? { ...configured, secrets: 'deny', pii: 'deny' } as const : configured;
     const findings = scanPayloadForGuardrails(
       { target, payload },
       {
@@ -357,9 +419,8 @@ export class ActionService {
       .slice(0, 3)
       .map((f) => `${f.rule} in ${f.fieldPath} (${f.redacted})`)
       .join(', ');
-    const hasSecret = findings.some((f) => f.kind === 'secret');
-
     if (strongest === 'deny') {
+      const options = { customPatterns: cfg.customPatterns };
       return {
         ...evaluation,
         tier: stricterTier(evaluation.tier, 'T3'),
@@ -367,7 +428,7 @@ export class ActionService {
         limitedBy: 'guardrail',
         reason: `Blocked by payload guardrail: ${summary}`,
         guardrailFindings: findings,
-        ...(hasSecret ? { redactedInput: redactSecretsInPayload({ target, payload }, cfg.customPatterns) } : {}),
+        redactedInput: { target: redactSensitiveData(target, options), payload: redactSensitiveData(payload, options) },
       };
     }
 

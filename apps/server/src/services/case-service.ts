@@ -24,6 +24,8 @@ import {
 } from '@trimtab/db';
 import type { AuthenticatedAgent } from './agent-service.ts';
 import { externalSummary } from './external-summary.ts';
+import { requireSafeFields, requireSafeLink } from './data-boundary.ts';
+import type { ProjectAccess } from './project-access.ts';
 
 function checkExternalLabels(payload: JsonObject) {
   // Redacting an execution or step key could combine unrelated work.
@@ -33,6 +35,7 @@ function checkExternalLabels(payload: JsonObject) {
 }
 
 export interface OpenCaseCommand {
+  repository?: string;
   title: string;
   source?: string | null;
   /** Finds the case again: a second call with the same reference returns the first call's case. */
@@ -51,16 +54,21 @@ export class CaseService {
   readonly #pool: Pool;
   readonly #n8nOrigin?: string;
   readonly #releaseRepo?: string;
+  readonly #projects?: ProjectAccess;
 
-  constructor(pool: Pool, n8nOrigin?: string, releaseRepo?: string) {
+  constructor(pool: Pool, n8nOrigin?: string, releaseRepo?: string, projects?: ProjectAccess) {
     this.#pool = pool;
     this.#n8nOrigin = n8nOrigin;
     this.#releaseRepo = releaseRepo;
+    this.#projects = projects;
   }
 
   /** Opens a case, or returns the one with the same external reference (`created: false`). */
-  open(command: OpenCaseCommand): Promise<OpenedCase> {
-    return openCase(this.#pool, command);
+  async open(command: OpenCaseCommand): Promise<OpenedCase> {
+    const repository = await this.#projects?.forNewCase(command.openedBy, command.repository);
+    requireSafeFields(command.externalRef, command.source, command.briefMessageId, repository);
+    requireSafeLink(command.url, !!this.#projects?.restricted);
+    return openCase(this.#pool, { ...command, repository });
   }
 
   get(id: string): Promise<Case> {
@@ -68,8 +76,8 @@ export class CaseService {
   }
 
   /** Most recently active first, with action counts. */
-  async list(): Promise<CaseSummary[]> {
-    const cases = await listCases(this.#pool, 100, this.#releaseRepo);
+  async list(repositories?: readonly string[]): Promise<CaseSummary[]> {
+    const cases = await listCases(this.#pool, 100, this.#releaseRepo, repositories);
     for (const item of cases) this.#linkExecutions(item.externalRuns);
     return cases;
   }
@@ -150,6 +158,8 @@ export class CaseService {
 
   /** Attaches or updates a case's external ticket reference / URL (e.g. ClickUp or GitHub issue). */
   updateLink(id: string, input: { externalRef?: string | null; url?: string | null }, by: Actor): Promise<Case> {
+    requireSafeFields(input.externalRef);
+    requireSafeLink(input.url, !!this.#projects?.restricted);
     return updateCaseLink(this.#pool, id, input, by);
   }
 }

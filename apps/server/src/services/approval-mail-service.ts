@@ -8,13 +8,13 @@ import {
   getUser,
   isApprovalNotification,
   listEmailApprovers,
-  recordFollowup,
+  pullRequestForAction,
   recordRefusedReply,
   useApprovalRequest,
   type IncomingMessage,
   type Pool,
 } from '@trimtab/db';
-import type { OpenedPullRequest } from '@trimtab/connectors';
+import { deliverFollowups } from './followup-service.ts';
 import type { Mailer } from '../mail/mailer.ts';
 import type { ActionService } from './action-service.ts';
 
@@ -103,20 +103,16 @@ export class ApprovalMailService {
     this.#domain = mailer?.from.address.split('@')[1] ?? 'trimtab.invalid';
   }
 
-  /** Notifies every approver who wants mail. Never throws: a failed notification must not fail a proposal. */
+  /** The transaction already queued one job per eligible recipient. */
   notifyQueued(action: Action): Promise<void> {
-    return this.#track(this.#notify(action).catch(this.#options.onError));
+    if (!this.#mailer) return Promise.resolve();
+    return this.#track(this.deliver('approval_mail', action.id).catch(this.#options.onError));
   }
 
-  /**
-   * Tells every approver who wants mail that an action opened a pull request: the next step is a
-   * person's review on GitHub. Never throws: a failed notification must not fail the execution.
-   */
-  notifyPullRequest(action: Action, pull: OpenedPullRequest): Promise<void> {
-    return this.#track(this.#notifyPullRequest(action, pull).catch(this.#options.onError));
+  notifyPullRequest(action: Action): Promise<void> {
+    return this.#track(this.deliver('pull_request_mail', action.id).catch(this.#options.onError));
   }
 
-  /** Resolves once every notification started so far has gone out or failed; for tests and shutdown. */
   async settled(): Promise<void> {
     while (this.#pending.size > 0) await Promise.allSettled([...this.#pending]);
   }
@@ -126,48 +122,35 @@ export class ApprovalMailService {
     return notification.finally(() => this.#pending.delete(notification));
   }
 
-  async #notifyPullRequest(action: Action, pull: OpenedPullRequest): Promise<void> {
-    if (!this.#mailer) return;
-    const caseOfAction = await getCase(this.#pool, action.caseId);
-    const reference = caseReference(caseOfAction.number);
-    const what = pull.draft ? 'Draft pull request' : 'Pull request ready for review';
-    const text = [
-      `${action.type} by agent ${action.agentId} in case ${reference} “${caseOfAction.title}” opened ${pull.repo}#${pull.number}${pull.draft ? ' as a draft: the agent left points open, see its description' : ''}.`,
-      '',
-      pull.url,
-      '',
-      `The case, with how it came about: ${this.#options.publicUrl.replace(/\/$/, '')}/#/cases/${caseOfAction.id}`,
-    ].join('\n');
-    for (const approver of await listEmailApprovers(this.#pool)) {
-      await this.#mailer.send({
-        to: approver.email!,
-        subject: `[Trimtab] ${what}: ${caseOfAction.title} (${reference})`,
-        text,
-        messageId: `notice-${randomUUID()}@${this.#domain}`,
-      });
-    }
-  }
-
-  async retry(action: Action, recipient: string): Promise<boolean> {
-    if (!this.#mailer) throw new Error('Mail service unavailable');
-    const approver = (await listEmailApprovers(this.#pool)).find(person => person.id === recipient);
-    if (!approver || action.status !== 'queued') return false;
-    await this.#sendApproval(action, approver, this.#mailer);
-    return true;
-  }
-
-  async #notify(action: Action): Promise<void> {
-    if (!this.#mailer) return;
-    for (const approver of await listEmailApprovers(this.#pool)) {
-      try {
+  async deliver(kind: 'approval_mail' | 'pull_request_mail', actionId?: string) {
+    await deliverFollowups(this.#pool, [kind], async (action, task) => {
+      const approver = (await listEmailApprovers(this.#pool)).find(person => person.id === task.recipient);
+      if (!approver?.email) return 'obsolete';
+      if (kind === 'approval_mail') {
+        if (action.status !== 'queued') return 'obsolete';
+        if (!(await this.#actions.readyForNotice(action))) return 'deferred';
+        if (!this.#mailer) throw new Error('Mail service unavailable');
         await this.#sendApproval(action, approver, this.#mailer);
-      } catch (error) {
-        await recordFollowup(this.#pool, action, { kind: 'approval_mail', recipient: approver.id }, 'failed');
-        this.#options.onError(error);
+        return 'sent';
       }
-    }
+      const pull = await pullRequestForAction(this.#pool, action.id);
+      if (!pull || pull.state !== 'open' || pull.caseId !== action.caseId) return 'obsolete';
+      if (!this.#mailer) throw new Error('Mail service unavailable');
+      const item = await getCase(this.#pool, action.caseId);
+      const reference = caseReference(item.number);
+      const what = task.draft ? 'Draft pull request' : 'Pull request ready for review';
+      const text = [
+        `${action.type} by agent ${action.agentId} in case ${reference} “${item.title}” opened ${pull.repo}#${pull.number}${task.draft ? ' as a draft: the agent left points open, see its description' : ''}.`,
+        '', pull.url, '',
+        `The case, with how it came about: ${this.#options.publicUrl.replace(/\/$/, '')}/#/cases/${item.id}`,
+      ].join('\n');
+      await this.#mailer.send({
+        to: approver.email, subject: `[Trimtab] ${what}: ${item.title} (${reference})`, text,
+        messageId: `notice-${createHash('sha256').update(action.id + ':' + approver.id).digest('hex')}@${this.#domain}`,
+      });
+      return 'sent';
+    }, this.#options.onError, actionId);
   }
-
   async #sendApproval(action: Action, approver: User, mailer: Mailer): Promise<void> {
     const caseOfAction = await getCase(this.#pool, action.caseId);
     const reference = caseReference(caseOfAction.number);

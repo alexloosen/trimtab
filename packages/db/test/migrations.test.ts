@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { after, before, test } from 'node:test';
-import { createPool, migrate, type Pool } from '../src/index.ts';
+import { createPool, migrate, migrationHistory, type Pool } from '../src/index.ts';
 import { resetDatabase, testDatabaseUrl } from '../src/testing.ts';
 
 // Needs Postgres: `npm run services:up`.
@@ -20,6 +20,16 @@ before(async () => {
 after(async () => {
   await pool.end();
   await rm(partial, { recursive: true, force: true });
+});
+
+test('recovery accepts only an unbroken history known to the target build', async () => {
+  await resetDatabase(pool);
+  const all = await migrate(pool);
+  assert.deepEqual(await migrationHistory(pool), { applied: all, pending: [] });
+  await cp(join(MIGRATIONS, '001_init.sql'), join(partial, '001_init.sql'));
+  await assert.rejects(migrationHistory(pool, partial), /Unknown or incomplete migration history/);
+  await pool.query("DELETE FROM schema_migrations WHERE name = '002_decisions.sql'");
+  await assert.rejects(migrationHistory(pool), /Unknown or incomplete migration history/);
 });
 
 test('migration 003 adopts agents that proposed actions before agents were registered', async () => {

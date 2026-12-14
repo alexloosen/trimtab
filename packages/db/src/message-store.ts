@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import type { Actor, Case, Message, MessageDirection } from '@trimtab/core';
+import { redactSensitiveText, type Actor, type Case, type Message, type MessageDirection } from '@trimtab/core';
 import { appendAudit } from './audit-store.ts';
 import { findCaseByNumber, getCase, insertCase } from './case-action-store.ts';
 import { withTransaction, type Pool, type PoolClient } from './pool.ts';
@@ -54,6 +54,15 @@ export interface ReceiveResult {
   openedCase: boolean;
 }
 
+function storedMessage(message: IncomingMessage): IncomingMessage {
+  return {
+    ...message,
+    from: { ...message.from, name: message.from.name && redactSensitiveText(message.from.name) },
+    subject: redactSensitiveText(message.subject),
+    text: redactSensitiveText(message.text),
+  };
+}
+
 /** Thrown inside the transaction when a concurrent import stored the same message first. */
 class DuplicateMessage extends Error {}
 
@@ -80,6 +89,7 @@ async function findThread(client: PoolClient, message: IncomingMessage): Promise
  * The audit entry records sender, subject and a hash of the body, not the body itself (ADR 0009).
  */
 export async function receiveMessage(pool: Pool, message: IncomingMessage, by: Actor): Promise<ReceiveResult | null> {
+  message = storedMessage(message);
   return withTransaction(pool, async (client) => {
     const known = await client.query('SELECT 1 FROM messages WHERE message_id = $1', [message.messageId]);
     if (known.rowCount) return null;
@@ -137,6 +147,7 @@ export async function receiveMessage(pool: Pool, message: IncomingMessage, by: A
  * like incoming mail). Idempotent per Message-ID, so a retried execution doesn't file it twice.
  */
 export async function recordOutgoingMessage(pool: Pool, caseId: string, message: IncomingMessage, by: Actor): Promise<void> {
+  message = storedMessage(message);
   await withTransaction(pool, async (client) => {
     const inserted = await client.query<MessageRow>(
       `INSERT INTO messages (id, case_id, direction, message_id, in_reply_to, "references", from_address, from_name,
@@ -192,6 +203,7 @@ export interface ObservedIssueComment {
  * Idempotent per comment ID so repeated polls never duplicate comments or audit entries.
  */
 export async function recordIssueComment(pool: Pool, caseId: string, comment: ObservedIssueComment, by: Actor): Promise<Message | null> {
+  comment = { ...comment, body: redactSensitiveText(comment.body) };
   return withTransaction(pool, async (client) => {
     const messageId = `github:${comment.repo}#${comment.issue}:comment:${comment.commentId}`;
     const inserted = await client.query<MessageRow>(
@@ -254,7 +266,7 @@ export async function recordHumanNote(
                              to_addresses, subject, text_body, sent_at)
        VALUES ($1, $2, 'in', $3, NULL, '{}', $4, $5, '{}', 'Steering note', $6, now())
        RETURNING *`,
-      [id, caseId, messageId, by.id, note.authorName, note.text],
+      [id, caseId, messageId, by.id, redactSensitiveText(note.authorName), redactSensitiveText(note.text)],
     );
     const stored = toMessage(inserted.rows[0]!);
     await appendAudit(client, {
@@ -264,7 +276,7 @@ export async function recordHumanNote(
       caseId,
       payload: {
         author: by.id,
-        bodySha256: createHash('sha256').update(note.text, 'utf8').digest('hex'),
+        bodySha256: createHash('sha256').update(stored.text, 'utf8').digest('hex'),
       },
     });
     return stored;

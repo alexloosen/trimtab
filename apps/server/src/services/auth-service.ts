@@ -1,4 +1,4 @@
-import { actorOf, AuthenticationError, type User } from '@trimtab/core';
+import { actorOf, AuthenticationError, PermissionError, type User } from '@trimtab/core';
 import { endSession, findSessionUser, getUserCredentials, recordLoginFailure, recordLoginSuccess, setUserPassword, type Pool } from '@trimtab/db';
 import { identityHash, verifyIdentity, type IdentityGateway } from './identity-gateway.ts';
 import { assertPasswordAcceptable } from './user-service.ts';
@@ -33,12 +33,12 @@ export class AuthService {
     this.#options = options;
   }
 
-  /**
-   * Checks the password and starts a session. Every failure gives the same answer, so the response
-   * doesn't reveal whether a user exists, is disabled or is locked; the audit log records which it was.
-   */
   get gatewayRequired(): boolean {
     return Boolean(this.#options.gateway);
+  }
+
+  assertLocalPasswordChange() {
+    if (this.gatewayRequired) throw new PermissionError('Manage passwords through the identity provider');
   }
 
   async signIn(assertion: string): Promise<Session> {
@@ -50,6 +50,7 @@ export class AuthService {
     return { user, token, expiresAt };
   }
 
+  /** Password failures share one response. Only the audit log distinguishes the reason. */
   async login(userId: string, password: string): Promise<Session> {
     if (this.gatewayRequired) throw new AuthenticationError('Use the identity gateway');
     const credentials = await getUserCredentials(this.#pool, userId);
@@ -90,6 +91,7 @@ export class AuthService {
 
   /** The user changes their own password; their other sessions end, this one stays. */
   async changePassword(user: User, sessionToken: string, currentPassword: string, newPassword: string): Promise<void> {
+    this.assertLocalPasswordChange();
     const credentials = await getUserCredentials(this.#pool, user.id);
     if (!credentials || !(await verifyPassword(currentPassword, credentials.passwordHash))) {
       throw new AuthenticationError('The current password is wrong');

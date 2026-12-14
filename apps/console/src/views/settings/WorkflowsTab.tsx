@@ -146,7 +146,8 @@ function Setup({ agents, close, existing }: { agents: Agent[]; close: () => void
         {write && <span>Revision {result.input.revision} · Amount {result.input.amount} · {Number(result.input.amount) > write.threshold
           ? 'Requires approval' : 'Subject to policy'}</span>}
       </> : <p className="hint">{result.error}</p>}
-      <p className="hint">Saving stores the mapping. Each run also records the reporter, workflow and execution IDs, stages and timestamps.
+      <p className="hint">Saving stores the mapping. The sample stays in this browser. The generated n8n workflow sends the selected
+        fields to Trimtab. Each run also records the reporter, workflow and execution IDs, stages and timestamps.
         New executions with the same reference use the same case.</p>
     </section>
     {error && <ErrorNote error={error} />}
@@ -217,6 +218,9 @@ function Connection({ item, base, reload }: { item: WorkflowConnection; base: st
     {connected && <>
       <p className="small">Import the check in n8n, select the reporting agent’s Header Auth credential and run it manually.
         It creates no case. If the check never arrives, inspect the n8n execution for DNS, HTTPS or sign-in errors.</p>
+      {item.write && <p className="small">The return test sends a connection ID and a one-time challenge to n8n. Approved writes send
+        the step, reference, amount, revision, selected fields, expiry, executor address, action and case IDs and approval details.
+        The executor returns a receipt for the action.</p>}
       {item.write && <p className="small">In <a href="#/settings/integrations">Integrations</a>, open n8n, set the server and header token, then add
         the guided test ledger under Action types. Publish the executor once. Use <code>x-trimtab-token</code> on its webhook and
         the reporter credential on the receipt request. Check the <a href="#/policy">policy</a> grant for <code>{WORKFLOW_WRITE}</code>.</p>}

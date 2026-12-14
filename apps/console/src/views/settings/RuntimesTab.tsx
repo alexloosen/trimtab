@@ -10,8 +10,11 @@ function toError(err: unknown): Error {
   return err instanceof Error ? err : new Error(String(err));
 }
 
-function providerStatus(provider: RuntimeProviderConfigView): { tone: PillTone; label: string } {
+function providerStatus(provider: RuntimeProviderConfigView, isolated: boolean): { tone: PillTone; label: string } {
   if (!provider.enabled) return { tone: 'off', label: 'Disabled' };
+  if (isolated) return provider.available && provider.access === 'gateway'
+    ? { tone: 'connected', label: 'Isolated model proxy' }
+    : { tone: 'warning', label: 'Unavailable in isolation' };
   if (provider.available) {
     if (provider.access === 'api-key') return { tone: 'connected', label: 'Ready (API key)' };
     if (provider.access === 'login') return { tone: 'connected', label: 'Ready (Server login)' };
@@ -29,11 +32,13 @@ function sourceLabel(source: RuntimeProviderConfigView['apiKeySource']): string 
 
 function RuntimeCard({
   provider,
+  isolated,
   enabledList,
   secretsEnabled,
   onUpdated,
 }: {
   provider: RuntimeProviderConfigView;
+  isolated: boolean;
   enabledList: AgentRuntime[];
   secretsEnabled: boolean;
   onUpdated: (next: TenantConfigOverview) => void;
@@ -42,7 +47,7 @@ function RuntimeCard({
   const [apiKey, setApiKey] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<Error | null>(null);
-  const status = providerStatus(provider);
+  const status = providerStatus(provider, isolated);
 
   async function toggleEnabled(nextOn: boolean) {
     setBusy(true);
@@ -108,6 +113,8 @@ function RuntimeCard({
       </div>
 
       <div className="integration-meta">
+        <p>During runs, {provider.name} and its model provider can receive the task, role instructions, case context,
+          context packs, source code and tool results. Check the configured endpoint and its retention terms before enabling.</p>
         <Switch
           checked={provider.enabled}
           onChange={toggleEnabled}
@@ -118,8 +125,8 @@ function RuntimeCard({
 
         <dl className="facts" style={{ marginTop: 6 }}>
           <div>
-            <dt>API key</dt>
-            <dd>{sourceLabel(provider.apiKeySource)}</dd>
+            <dt>{isolated ? 'Credentials' : 'API key'}</dt>
+            <dd>{isolated ? 'Managed by the installation' : sourceLabel(provider.apiKeySource)}</dd>
           </div>
           <div>
             <dt>CLI command</dt>
@@ -128,7 +135,7 @@ function RuntimeCard({
         </dl>
       </div>
 
-      <form className="stack-sm" onSubmit={saveKey}>
+      {!isolated && <form className="stack-sm" onSubmit={saveKey}>
         <label className="field">
           <span className="field-label">
             <KeyIcon size={12} /> {provider.hasApiKey ? 'Replace API key' : 'Set API key'}
@@ -148,14 +155,14 @@ function RuntimeCard({
             </button>
           </div>
         </label>
-        {provider.apiKeySource === 'console' && (
-          <div>
-            <button type="button" className="button small ghost" disabled={busy} onClick={removeKey}>
-              Remove stored key
-            </button>
-          </div>
-        )}
-      </form>
+      </form>}
+      {provider.apiKeySource === 'console' && (
+        <div>
+          <button type="button" className="button small ghost" disabled={busy} onClick={removeKey}>
+            Remove stored key
+          </button>
+        </div>
+      )}
 
       {error && <ErrorNote error={error} />}
     </div>
@@ -218,7 +225,11 @@ export function RuntimesTab({
         </div>
       </div>
 
-      {!config.system.secretsEnabled && (
+      {config.runtimes.isolated && (
+        <p className="callout">All managed jobs run in isolated containers. The installation’s model proxy handles provider
+          credentials. Jobs cannot use saved API keys or server logins. Check readiness before starting a job.</p>
+      )}
+      {!config.runtimes.isolated && !config.system.secretsEnabled && (
         <div className="callout warn">
           <strong>Encrypted secret storage is disabled.</strong> Set <code>TRIMTAB_SECRET_KEY</code> in the server environment to save API keys from the console.
         </div>
@@ -229,6 +240,7 @@ export function RuntimesTab({
           <RuntimeCard
             key={provider.id}
             provider={provider}
+            isolated={!!config.runtimes.isolated}
             enabledList={config.runtimes.enabled}
             secretsEnabled={config.system.secretsEnabled}
             onUpdated={onUpdated}

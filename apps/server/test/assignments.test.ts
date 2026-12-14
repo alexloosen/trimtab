@@ -107,12 +107,54 @@ test('each role works as its file says until an admin assigns it another runtime
   );
 });
 
-test("under cost budgets, a runtime that reports no cost needs the model's prices, and its runs are costed from tokens", async () => {
+test('a bulk Codex assignment uses published prices without saving overrides and counts cached input once', async () => {
+  const policy: Policy = { ...context.policy, costBudgets: [{ usd: 0.8, per: 'day', reason: 'Daily cap.' }] };
+  const services = createServices(context.pool, fixedPolicy(policy), { runner: RUNNER });
+  codex.script = async () => ({ result: 'Done.', inputTokens: 200_000, cachedInputTokens: 150_000, outputTokens: 10_000 });
+  await services.runs.assignAll({ scope: 'all', runtime: 'codex', model: 'gpt-6.3-astra', pricing: null, by: TEST_SETUP });
+  const start = () => services.runs.start({ caseId, agentId: 'clarifier', task: 'Ask.', by: TEST_SETUP });
+  const run = await start();
+  await services.runs.settled();
+  const ended = await services.runs.get(run.id);
+  // 50k fresh input + 150k cached input + 10k output.
+  assert.deepEqual([ended.status, ended.costUsd], ['succeeded', 0.86]);
+  const audit = (await api.auditEntries()).find((e) => e.eventType === 'agent.run_finished' && e.subject.id === run.id);
+  assert.deepEqual(audit?.payload.costEstimate, {
+    pricing: { inputUsdPerMTok: 8, cachedInputUsdPerMTok: 0.4, outputUsdPerMTok: 40 },
+    cachedInputTokens: 150_000,
+  });
+  await assert.rejects(start(), /Budget exhausted/);
+  const roles = await services.runs.assignments();
+  for (const { assignment } of roles) {
+    assert.equal(assignment.assigned?.pricing, null);
+    assert.deepEqual(assignment.pricing, { inputUsdPerMTok: 8, cachedInputUsdPerMTok: 0.4, outputUsdPerMTok: 40 });
+  }
+});
+
+test('published pricing works for role defaults and gives way to explicit prices and reported costs', async () => {
+  const policy: Policy = { ...context.policy, costBudgets: [{ usd: 5, per: 'day', reason: 'Daily cap.' }] };
+  const role = testRole('planner', { runtime: 'codex', model: 'gpt-6.3-astra' });
+  const runner = { ...RUNNER, roles: new Map([[role.id, role]]) };
+  const services = createServices(context.pool, fixedPolicy(policy), { runner });
+  const runCost = async (costUsd: number | null) => {
+    codex.script = async () => ({ result: 'Done.', inputTokens: 100_000, cachedInputTokens: 50_000, outputTokens: 10_000, costUsd });
+    const run = await services.runs.start({ caseId, agentId: role.id, task: 'Plan.', by: TEST_SETUP });
+    await services.runs.settled();
+    return (await services.runs.get(run.id)).costUsd;
+  };
+  assert.equal(await runCost(null), 0.82);
+  const pricing = { inputUsdPerMTok: 2, outputUsdPerMTok: 5 };
+  await services.runs.assign({ agentId: role.id, runtime: role.runtime, model: role.model, pricing, by: TEST_SETUP });
+  assert.equal(await runCost(null), 0.25);
+  assert.equal(await runCost(0.13), 0.13);
+});
+
+test('an unknown model still needs manual prices under cost budgets', async () => {
   const policy: Policy = { ...context.policy, costBudgets: [{ usd: 5, per: 'day', reason: 'Five dollars a day.' }] };
   const services = createServices(context.pool, fixedPolicy(policy), { runner: RUNNER });
   codex.script = async () => ({ result: 'Planned.', inputTokens: 200_000, outputTokens: 10_000 });
 
-  await services.runs.assign({ agentId: 'planner', runtime: 'codex', model: 'gpt-5-codex', pricing: null, by: TEST_SETUP });
+  await services.runs.assign({ agentId: 'planner', runtime: 'codex', model: 'custom-model', pricing: null, by: TEST_SETUP });
   await assert.rejects(services.runs.start({ caseId, agentId: 'planner', task: 'Plan.', by: TEST_SETUP }), {
     name: 'ValidationError',
     message: /planner works with Codex CLI \(OpenAI\), which reports tokens but no cost\. The policy has cost budgets/,
@@ -121,7 +163,7 @@ test("under cost budgets, a runtime that reports no cost needs the model's price
   await services.runs.assign({
     agentId: 'planner',
     runtime: 'codex',
-    model: 'gpt-5-codex',
+    model: 'custom-model',
     pricing: { inputUsdPerMTok: 1.25, outputUsdPerMTok: 10 },
     by: TEST_SETUP,
   });

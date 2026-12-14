@@ -29,6 +29,9 @@ const PolicyView = lazy(async () => ({ default: (await import('./views/PolicyVie
 const SettingsView = lazy(async () => ({ default: (await import('./views/SettingsView.tsx')).SettingsView }));
 
 function Page({ route, user, queue }: { route: Route; user: User; queue: Resource<Action[]> }) {
+  if (user.projects?.tenantWide === false && !['case', 'cases', 'inbox', 'account'].includes(route.name)) {
+    return <InboxView queue={queue} />;
+  }
   switch (route.name) {
     case 'cockpit':
       return <CockpitView queueRes={queue} />;
@@ -66,6 +69,7 @@ function Page({ route, user, queue }: { route: Route; user: User; queue: Resourc
 /** Everything behind the login: the shell with the current page. */
 function LoggedIn({ session }: { session: SessionState }) {
   const route = useRoute();
+  const scoped = session.user.projects?.tenantWide === false;
   useEffect(() => {
     const key = 'setup-resume:' + session.tenant.id + ':' + session.user.id;
     if (route.name === 'settings') sessionStorage.setItem(key, '#/settings/' + route.section);
@@ -74,9 +78,9 @@ function LoggedIn({ session }: { session: SessionState }) {
   const [version, setVersion] = useState(0);
   const bump = useCallback(() => setVersion((n) => n + 1), []);
   const refresh = useMemo(() => ({ version, bump }), [version, bump]);
-  const audit = useResource('audit-status:' + session.tenant.id, api.auditStatus, 30000);
+  const audit = useResource(scoped ? null : 'audit-status:' + session.tenant.id, api.auditStatus, 30000);
   const queue = useResource(`nav-queue:${version}`, () => api.actions('queued'), 5000);
-  const incidents = useResource(`nav-incidents:${version}`, () => api.incidents(true), 10000);
+  const incidents = useResource(scoped ? null : `nav-incidents:${version}`, () => api.incidents(true), 10000);
   const online = useOnline();
   const unreachable = !!queue.error && (!(queue.error instanceof ApiError) || queue.error.status >= 500);
   const interrupted = useRef(false);
@@ -109,7 +113,8 @@ function LoggedIn({ session }: { session: SessionState }) {
   );
 }
 
-type Auth = { state: 'checking' } | { state: 'anonymous' } | { state: 'unreachable' } | { state: 'logged-in'; user: User; tenant: TenantRef };
+type Auth = { state: 'checking' } | { state: 'anonymous' } | { state: 'unreachable' }
+  | { state: 'logged-in'; user: User; tenant: TenantRef; gateway: boolean };
 
 export function App() {
   const [auth, setAuth] = useState<Auth>({ state: 'checking' });
@@ -121,7 +126,7 @@ export function App() {
 
   function loadSession() {
     api.session().then(
-      ({ user, tenant }) => setAuth({ state: 'logged-in', user, tenant }),
+      ({ user, tenant, gateway = false }) => setAuth({ state: 'logged-in', user, tenant, gateway }),
       (error: unknown) => setAuth({ state: error instanceof ApiError ? 'anonymous' : 'unreachable' }),
     );
   }
@@ -144,7 +149,7 @@ export function App() {
   }, []);
 
   const session = useMemo(
-    () => (auth.state === 'logged-in' ? { user: auth.user, tenant: auth.tenant, logout, switchTenant, addTenant } : null),
+    () => (auth.state === 'logged-in' ? { user: auth.user, tenant: auth.tenant, gateway: auth.gateway, logout, switchTenant, addTenant } : null),
     [auth, logout, switchTenant, addTenant],
   );
 
@@ -161,11 +166,11 @@ export function App() {
   if (!session) {
     return (
       <LoginView
-        onLogin={(user, tenant, firstAdmin) => {
+        onLogin={(user, tenant, method) => {
           setActiveTenant(tenant.id);
           const resume = sessionStorage.getItem('setup-resume:' + tenant.id + ':' + user.id);
-          window.location.hash = firstAdmin ? '#/settings/overview' : resume?.startsWith('#/settings/') ? resume : '#/';
-          setAuth({ state: 'logged-in', user, tenant });
+          window.location.hash = method === 'setup' ? '#/settings/overview' : resume?.startsWith('#/settings/') ? resume : '#/';
+          setAuth({ state: 'logged-in', user, tenant, gateway: method === 'gateway' });
         }}
       />
     );

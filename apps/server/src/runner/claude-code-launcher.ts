@@ -18,6 +18,8 @@ export interface LauncherSettings {
    * True for the default tenant; false for other tenants so they never spend the host's credentials.
    */
   allowHostAuth?: boolean;
+  /** The reviewed image routes requests to the installation's isolated model proxy. */
+  isolatedGateway?: boolean;
 }
 
 /** Where Claude Code keeps its configuration, and a cloud it may run through. Its API key comes from Trimtab (ADR 0032). */
@@ -78,7 +80,7 @@ export class ClaudeCodeLauncher implements AgentLauncher {
     this.#settings = settings;
     this.#env = env;
     this.#allowHostAuth = settings.allowHostAuth !== false;
-    this.access = settings.apiKey
+    this.access = settings.isolatedGateway ? 'gateway' : settings.apiKey
       ? 'api-key'
       : !this.#allowHostAuth
         ? null
