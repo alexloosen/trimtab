@@ -1,6 +1,6 @@
 # Roadmap
 
-Concepts are in [concepts.md](concepts.md), the target architecture in [architecture.md](architecture.md).
+See the [product direction](#product-direction), [concepts](concepts.md) and [target architecture](architecture.md).
 
 ## Next up
 
@@ -17,6 +17,8 @@ Use this sequence for handover. The numbers in the [development plan](developmen
 **Engineering checkpoint · 2026-12-14.** [15.1](#isolated-execution), [15.2](#approval-identity), [15.3](#project-access), [15.4](#data-boundary), [15.5](#effect-recovery), [15.6](#backup-and-recovery), [16.1](reference.md#release-evidence), [16.2](#staging-recovery), [16.3](capacity.md) and [Phase 17](#phase-17--live-workflow-cockpit-and-no-code-n8n-setup) have engineering evidence. The open walkthroughs in 11–14 are grouped below. The earlier phase descriptions and dated results remain as project history.
 
 ### Windows build for the round trip
+
+The original checksums below identify the earlier migration 047 rehearsal. The [case oversight build](#case-oversight) includes migration 048.
 
 **First finding · 2026-12-14.** The server launcher accepted a hostname, then failed to reach the Docker Desktop Linux engine. This made a second server installation look like the way to join a shared workspace. The updated launcher checks Docker first and starts locally without DNS. Existing server credentials and pending installations survive a retry. The [pairing tool](decisions/0058-lan-pairing.md) connects a Windows browser to one running installation. Company-managed HTTPS remains available.
 
@@ -35,6 +37,37 @@ Both checksums verified and 253 packaged files matched the workspace, including 
 | `npm run test:handover` | The packaged launcher recovered after an unavailable Docker engine. First sign-in worked locally. The packaged desktop tool verified the temporary certificate in check-only mode. Both HTTPS clients recovered the case after restarts and the audit chain verified through entry 22. |
 | `npm run test:staging` | Earlier feature checkpoint. Both Docker Engine drills passed. Healthy delivery and failed deployment with incident recovery are [recorded below](#staging-recovery). |
 | `npm run test:recovery` | Earlier feature checkpoint. Two tenants upgraded through 047. Legacy identity claims lost authority and backup verification passed after key rotation. |
+
+## Product direction
+
+**In progress · 2026-12-14.** Make Trimtab the place where a team can identify who started work, understand what is running and intervene on the right ticket. Keep the team's tracker for requests. A case brings together attempts, decisions and results whether a person, an external workflow or a Trimtab pipeline starts the work. Running agents in Trimtab remains optional.
+
+The [handover checks](#after-the-roadmap) and Phase 17 evidence stand. **Phase A is open** for the maintainer's field observations. Record private examples separately and carry reproducible scenarios into the [development plan](development-plan.md#agent-oversight). The first reported problem is already clear. An operator can see an agent but cannot tell what started it or prevent the next scheduled attempt without editing a ticket label.
+
+| Order | Work | What success looks like |
+| --- | --- | --- |
+| [B · Understand and control work](development-plan.md#phase-b) | Start with run origins, workflow responsibilities and intervention on one case. | From the cockpit, explain a run and prevent its next start without editing the ticket. Verify separately what happened to work already running. |
+| [C · Simplify connections](development-plan.md#phase-c) | Reuse reporting and control steps across n8n workflows and independent workers. | An operator can see which steps report activity, accept commands or require approval, and where coverage ends. |
+| [D · Evaluate orchestration](development-plan.md#phase-d) | Compare one existing workflow with a direct integration using the same case and controls. | Record a decision to retain, simplify or replace that workflow based on evidence. No migration is assumed. |
+
+### Case oversight
+
+**First Phase B package · 2026-12-14.** Opening a case now shows current work and a [chronological history](reference.md#work-history). People can filter their decisions and find the corresponding review, note or proposal. The PR inspector separates feedback from authorization to merge. The wide view places pending work beside history. Steering and recovery live under **Actions & Undo**. [Wide preview](images/case-overview-light.png) · [Phone preview](images/external-activity-phone-dark.png).
+
+The [step hold](reference.md#hold-new-starts) works for participating clients on a case where at least one grant exists. The original reporter still owns the claim. Migration 048 and [ADR 0059](decisions/0059-case-oversight.md) cover the durable state and the use of the existing non-start response. No source label changes. A hold cannot stop work that already has permission to start.
+
+**Engineering evidence.** Postgres tests cover more than 50 confirmations, a vote without a comment, two-person approval, amendments, matched PR text, credential and project checks, stale commands, competing polls and unaffected steps. The browser integration opened eight live views, then exercised a hold and resumption through an approver session. The recovery drill restored two populated tenants from migration 038 through 048 and verified their history after key rotation.
+
+The full check passed 544 tests. The final console passed lint, type checks, 135 browser tests and two [live activity tests](../apps/console/test/activity.integration.ts). Cases without external reports also show direct proposals by submission time. The proposing agent, actual executor and any known managed run remain distinct. See the [walkthrough and screenshots](usability.md#returning-to-a-case--2026-12-14).
+
+| Windows artifacts · 2026-12-14 | Verified SHA-256 |
+| --- | --- |
+| `dist/Trimtab-Windows.zip` | `c8054124d70facc3f534ba2fe2af09937d83080dd58568c1dbb2059367e929ec` |
+| `dist/Pair Trimtab.exe` | `96dd77898e898ca2f3d1002a6a3a947223cf16eed9bc693fa6e1e95f0656b225` |
+
+Both packaged rehearsals passed on Windows. The administrator held a step, an auditor saw the hold and two competing polls received no grant after restart. A separate disposable installation kept two HTTPS sessions and the case through a supervised restart and a database outage. Its audit verified through entry 22.
+
+**Still open.** Complete the [operator walkthrough](development-plan.md#phase-b). Verify the actual source trigger and eligibility for one participating ticket workflow. Source-side stop acknowledgement, safe repair of stale labels, coverage across schedulers and complete cost attribution remain open. Keep the earlier Phase 17 checks separate.
 
 ## After the roadmap
 

@@ -11,7 +11,7 @@ import { ActorName, Time } from './values.tsx';
 
 const STATUS_CLASSES: Record<RunStatus, string> = {
   queued: 'status-queued',
-  running: 'status-queued',
+  running: 'status-executing',
   succeeded: 'status-executed',
   failed: 'status-failed',
   timed_out: 'status-failed',
@@ -26,7 +26,7 @@ function duration(run: AgentRun): string | null {
 }
 
 function RunLiveStream({ run }: { run: AgentRun }) {
-  const active = isRunActive(run.status);
+  const active = run.status === 'running' && run.runnerState !== 'unconfirmed';
   const [chunks, setChunks] = useState<RunOutputChunk[]>([]);
   const [streaming, setStreaming] = useState(active);
   const [expanded, setExpanded] = useState(false);
@@ -57,7 +57,7 @@ function RunLiveStream({ run }: { run: AgentRun }) {
     return (
       <div className="row" style={{ marginTop: 4 }}>
         <button type="button" className="link-button small" onClick={() => setExpanded(true)}>
-          Show live output buffer
+          {active ? 'Show live output buffer' : 'Show recorded output'}
         </button>
       </div>
     );
@@ -123,6 +123,8 @@ function RunCard({ run, mayDecide, defaultCollapsed = false }: { run: AgentRun; 
   const [error, setError] = useState<string | null>(null);
   const [collapsed, setCollapsed] = useState(defaultCollapsed && !isRunActive(run.status));
   const took = duration(run);
+  const unconfirmed = run.runnerState === 'unconfirmed';
+  const cancelLabel = unconfirmed ? 'Record cancellation' : 'Stop run';
 
   async function cancel() {
     setBusy(true);
@@ -130,7 +132,7 @@ function RunCard({ run, mayDecide, defaultCollapsed = false }: { run: AgentRun; 
       await api.cancelRun(run.id);
       setConfirmOpen(false);
       bump();
-      toast.info(`Stopped ${run.agentId} run.`);
+      toast.info(unconfirmed ? 'Cancellation recorded. Check the worker before retrying.' : `Cancelled ${run.agentId} run.`);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
       setConfirmOpen(false);
@@ -142,7 +144,8 @@ function RunCard({ run, mayDecide, defaultCollapsed = false }: { run: AgentRun; 
   return (
     <article className="card message">
       <header className="message-head">
-        <span className={`badge status ${STATUS_CLASSES[run.status]}`}>{run.status.replace('_', ' ')}</span>
+        {run.runnerState === 'unconfirmed' ? <span className="badge status-queued">Run unconfirmed</span>
+          : <span className={`badge status ${STATUS_CLASSES[run.status]}`}>{run.runnerState === 'stopping' ? 'Stopping' : run.status.replace('_', ' ')}</span>}
         <strong>{run.agentId}</strong>
         {run.runtime && (
           <span className="muted small">
@@ -220,19 +223,21 @@ function RunCard({ run, mayDecide, defaultCollapsed = false }: { run: AgentRun; 
           {error}
         </p>
       )}
-      {mayDecide && isRunActive(run.status) && (
+      {mayDecide && isRunActive(run.status) && run.runnerState !== 'stopping' && (
         <div className="row">
-          <span className="small">Stops only this managed run. External workflows continue.</span>
+          <span className="small">{unconfirmed ? 'Check the worker first. No active controller was found.'
+            : 'Stops only this managed run. External workflows continue.'}</span>
           <button type="button" className="button small danger" onClick={() => setConfirmOpen(true)}>
-            Stop run
+            {cancelLabel}
           </button>
         </div>
       )}
       <ConfirmDialog
         open={confirmOpen}
-        title={`Stop ${run.agentId} run?`}
-        message="Trimtab cancels this managed run. Uncommitted work may be lost. External workflows and actions already proposed are unaffected."
-        confirmLabel="Stop run"
+        title={unconfirmed ? `Record cancellation of ${run.agentId}?` : `Stop ${run.agentId} run?`}
+        message={unconfirmed ? 'Trimtab marks this run as cancelled but cannot confirm that the process has stopped. Check the worker before starting another run.'
+          : 'Trimtab cancels this managed run. Uncommitted work may be lost. External workflows and actions already proposed are unaffected.'}
+        confirmLabel={cancelLabel}
         danger
         busy={busy}
         onConfirm={() => void cancel()}

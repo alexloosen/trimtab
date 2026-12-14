@@ -1194,10 +1194,13 @@ dialog.overlay-backdrop::backdrop {
   border-top: 1px solid var(--border);
 }
 
-.pr-verdict-group {
-  display: inline-flex;
-  flex-wrap: wrap;
-  gap: 6px;
+.pr-feedback summary {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.pr-review-form select {
+  max-width: 24rem;
 }
 
 /* Live agent output stream & human steering */

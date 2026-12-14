@@ -230,7 +230,7 @@ export function Shell({ route, version, queuedCount, incidentCount, children }: 
           {!scoped && <ChainBadge />}
         </div>
         {!scoped && <KillSwitchBanner switches={switches} />}
-        <main className="content">{children}</main>
+        <main className={'content content-' + route.name}>{children}</main>
       </div>
     </div>
   );

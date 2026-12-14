@@ -239,8 +239,15 @@
 
 .content {
   width: 100%;
-  max-width: 1120px;
+  max-width: 1400px;
   padding: 26px 32px 72px;
+}
+
+.content-case,
+.content-cases,
+.content-inbox,
+.content-cockpit {
+  max-width: 1840px;
 }
 
 .page-header {

@@ -2,7 +2,11 @@ import type { CaseSummary, ExternalRunSummary, ManagedRunSummary } from '@trimta
 import { isExternalRunActive, isRunActive } from '@trimtab/core/domain';
 
 export type Activity = Pick<CaseSummary, 'status' | 'queuedCount' | 'failedCount' | 'latestRun' |
-  'pipelinePaused' | 'externalRuns' | 'stage' | 'delivery'>;
+  'pipelinePaused' | 'heldSteps' | 'externalRuns' | 'stage' | 'delivery'>;
+
+export function hasPause(item: Activity) {
+  return item.pipelinePaused || !!item.heldSteps?.length;
+}
 
 /** Four missed 15-second worker confirmations. A declared wait has no heartbeat deadline. */
 export function contactLost(run: ExternalRunSummary, now = Date.now()) {
@@ -40,18 +44,19 @@ export function caseProgress(item: Activity) {
   const stopped = showManagedResult && latestRun && latestRun.status !== 'succeeded';
   const hints: string[] = [];
   if (pipelinePaused) hints.push('Pipeline paused · An operator must review before resuming automation.');
+  if (item.heldSteps?.length) hints.push('New starts paused · ' + item.heldSteps.join(', '));
   if (failedCount) hints.push('An action failed · Inspect its outcome in Actions & Undo.');
   if (item.status === 'closed') hints.push('Closed');
   else if (!queuedCount && external.some(run => run.status === 'waiting')) {
     hints.push('Check the waiting execution at the source. There is no pending decision here.');
   } else if (!queuedCount && !release && !delivery?.merged && external[0]?.status === 'succeeded') {
     hints.push('Review the result in Runs & Pipeline.');
-  } else if (showManagedResult && !queuedCount && !pipelinePaused && !failedCount) {
+  } else if (showManagedResult && !queuedCount && !hasPause(item) && !failedCount) {
     if (stopped) hints.push(`${latestRun.agentId} stopped (${latestRun.status}) · Inspect the run before retrying.`);
     else if (latestRun) hints.push(`${latestRun.agentId} finished · Review the result.`);
     else hints.push('Open · Check the brief and choose the next step.');
   }
-  const problem = pipelinePaused || failedCount > 0 || external[0]?.status === 'failed' ||
+  const problem = hasPause(item) || failedCount > 0 || external[0]?.status === 'failed' ||
     (stopped && latestRun.status !== 'cancelled');
   const attention = release?.stage === 'failed' || (item.status !== 'closed' && !!problem);
   const awaitingDelivery = !!delivery?.separate && !!delivery.merged &&

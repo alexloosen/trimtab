@@ -33,7 +33,7 @@ Open [the console](http://127.0.0.1:5173) and create the first administrator usi
 
 1. In **Settings → Overview**, choose **Practice without credentials**. Approve or reject a sample email. This exercise stays in the browser and creates no audit entry.
 2. Open **Inbox** and select a seeded email. Check the recipient, policy reason and execution mode. With the default simulated connector, approve the message and find it in **Outbox**.
-3. Open its case and select **Timeline**. Expand the evaluation to see the policy version and decision. Compare it with the execution entry.
+3. Open its case. Choose **My decisions** in **Work history** to find your decision. In **Audit Timeline**, expand the evaluation to see the policy version and compare it with the execution entry.
 
 <details>
 <summary>Compare a practice decision with a simulated action in Outbox</summary>
@@ -102,7 +102,7 @@ The screenshots show the built console in light and dark mode. The fictional fit
 <details>
 <summary>Follow a case from the ticket to the decision and audit entry</summary>
 
-**Cases** moves a case up when its workers report progress. Search by agent, stage, reference or title. Open the case for decisions, then **Runs & Pipeline** for output and trigger history.
+**Cases** moves a case up when its workers report progress. Search by agent, stage, reference or title. Open the case to see current activity and pending decisions. **Work history** puts agent stages, reviews and human decisions in time order. **My decisions** includes your votes, edits and steering notes, even when you left no approval comment.
 
 <picture>
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/activity-phone-dark.png">
@@ -115,6 +115,10 @@ Home, Cases, the case header and Agents show the [same activity](docs/reference.
 
 Scheduled workflows can [claim a step before calling a worker](docs/pipeline.md#claim-a-step-before-starting-work). A later poll skips an implementation whose linked PR has merged, even if the ticket still looks open. A deliberate reopen starts a new revision on the same case and goes through policy again.
 
+Use [**Pause new starts**](docs/images/case-hold-light.png) for a step that has already claimed work. Give a reason and find the case again under **Cases → Paused**. The hold survives later polls and leaves the ticket unchanged. Existing workers, authorized actions and other steps can continue. Stop an external execution at its source. **Resume new starts** allows the next eligible request. It never replays an earlier grant.
+
+If a client sends only a proposal, the case can show who proposed it and when. A successful n8n action means n8n carried out that action. The agent's start time and trigger remain unknown. Open [**My decisions**](docs/images/case-decision-light.png) to inspect your part of the history.
+
 For the CSV export, the pull request is open and a new commit needs review.
 
 <picture>
@@ -122,14 +126,14 @@ For the CSV export, the pull request is open and a new commit needs review.
   <img alt="Case TT-41 shows code review, release progress, the linked pull request and a merge waiting for review." src="docs/images/case-overview-light.png">
 </picture>
 
-**Actions & Undo** shows the status, decision maker and links for each step. The ticket comment in this example was simulated.
+**Actions & Undo** groups steering notes, link editing and recovery with the decision maker and status of each action. Restart and delete have a separate disclosure for administrators. The ticket comment in this example was simulated.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/case-actions-dark.png">
   <img alt="Action history with a queued merge, executed branch push, draft pull request and simulated ticket comment." src="docs/images/case-actions-light.png">
 </picture>
 
-**Timeline** shows the latest events first. Entry 348 explains why the merge went to the queue. Open the event to see the recorded fields.
+**Audit Timeline** shows the latest events first. Entry 348 explains why the merge went to the queue. Open the event to see the recorded fields.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/case-timeline-dark.png">
@@ -211,7 +215,9 @@ A plan review belongs to one plan revision. A merge proposal identifies the repo
   <img alt="The PR inspector shows a changed commit, a failing CSV test and one file outside the approved plan." src="docs/images/pull-review-light.png">
 </picture>
 
-**Approve review** submits a GitHub review. **Authorize merge** decides the separate merge action. For [protected repositories](docs/decisions/0040-reviewed-merge-targets.md), Trimtab requires trusted GitHub checks and independent formal approval for the exact commit. An agent report or a comment alone cannot satisfy that gate. Keep GitHub branch protection enabled.
+Open **Leave pull request feedback** on a merge proposal. Select one **Review outcome** and submit it once. Comment, request changes or approve the current commit as a reviewer. With GitHub disconnected the feedback stays in Trimtab. The inspector tells you if GitHub accepted only a comment.
+
+**Authorize merge** decides the separate merge action. For [protected repositories](docs/decisions/0040-reviewed-merge-targets.md), Trimtab requires trusted GitHub checks and independent formal approval for the exact commit. An agent report or a comment alone cannot satisfy that gate. Keep GitHub branch protection enabled.
 
 <details>
 <summary>Track verified delivery after merge</summary>

@@ -243,6 +243,49 @@ The [n8n connector](decisions/0024-n8n-connector.md) already handles proposals, 
   - **Repeat protection** — Offer the check from 17.2a in the template. Let the operator select the fields that identify an invoice and its revision. Run the same revision again under a fresh execution ID. It creates no second approval, write or failure notice. A corrected revision goes through policy again.
   - [x] **Implemented 2026-12-13** — [Guided approval and test ledger](shared-setup.md#add-a-governed-test-step). An idle Observe connection keeps its cases when upgraded. Automatic, approved, rejected, expired, repeated and corrected requests were exercised against disposable Postgres. A disconnected n8n instance ran the template and its authenticated executor.
 
+## Agent oversight
+
+This work follows [Phase 17](#phase-17--live-workflow-cockpit-and-no-code-n8n-setup). [Phase A](roadmap.md#product-direction) remains open for field observations. Start with a synthetic ticket that still has its approval label after an interrupted run. Two schedulers see the ticket again. The operator needs to know what will happen on the next poll and how to intervene from the case.
+
+### Phase B
+
+**Understand and control work from the cockpit.** Deliver the first three items together for one participating ticket workflow before expanding the dashboard.
+
+- [x] **Case overview and decisions · 2026-12-14.** Separate current activity, work history and action details. Interleave agents, steering notes, decisions, reviews and results. Let people find their own decisions. Keep policy evidence in Audit Timeline. Give the PR reviewer one outcome selector and submit button. Keep the merge decision separate. Show unconfirmed runs and let an authorized operator hold new starts for a participating step. See [engineering evidence](roadmap.md#case-oversight) and [ADR 0059](decisions/0059-case-oversight.md).
+  - **Walkthrough still needed** — Have a reviewer return to a case after a handoff, find their last decision and identify who acted next. Ask what will happen on the next source poll and which work a pause leaves running. Record time, wrong turns and any help required. Include a phone and a wide monitor.
+
+- [ ] **B1 Explain where each run came from.** Trace the ticket and request revision through the triggering event or schedule, workflow and execution, worker, agent role and runtime to the proposed action and its executor. Show the requester when known, the authenticated reporter, and who approved the action separately. Distinguish reported details from verified identities. Link to the source execution when available. Show missing evidence explicitly.
+  - **Pass** — From Home, explain within 30 seconds why two agents with the same role are active, which one a person started in Trimtab and which one an external worker started, and who acts next. A manually opened case alone proves no agent started.
+
+- [ ] **B2 Explain what each workflow does.** From a case, show which system schedules work, which worker runs it, which Trimtab rule or connection applies and which executor can write to the target. Identify the condition for the next start, including any source label, hold or [step claim](reference.md#external-step-claims). Distinguish configured behavior, observed activity and unknown upstream state.
+  - **Next** — Collect verified trigger and eligibility information from one consenting source. The current case distinguishes a reported execution, a granted step, a managed trigger and an action executor. The source schedule, current labels and any independent schedulers are unknown unless the source supplies evidence.
+  - **Pass** — An operator can tell a scheduled n8n workflow from a webhook executor called by Trimtab, a reporting connection and a built-in pipeline rule. Show which can start an agent and which only handles a decision or its result. Do not infer this from a workflow name.
+
+- [ ] **B3 Intervene on one ticket.** Offer a durable hold on new starts for a selected case and step. Check it when granting work, including on later polls. Show separately whether a running worker can accept a stop request, whether pending actions can still execute and what resuming will allow. Show requested, acknowledged and confirmed outcomes. For unsupported controls, explain the limit and link to the responsible system. [Confirming a stop](reference.md#workflow-recovery) records evidence and sends no stop command.
+  - **Implemented in part** — [Holding a step](reference.md#hold-new-starts) acts at the grant boundary. A running external process still needs intervention at the source. Stop acknowledgements, comparison with a changed source label and governed repair remain open.
+  - **Pass** — Place a hold from the case without editing the source label. Concurrent polls and a service restart start no new worker for the held step. Other tickets proceed. A lost acknowledgement leaves the outcome unknown. Resume preserves claims and completed effects, and at most one eligible attempt starts. A stale command cannot stop a later attempt.
+  - **Recovery** — If a stale source lock blocks the next attempt, identify the exact condition and offer a governed repair from the case where supported. Verify the previous worker stopped and reconcile outstanding effects first. Test a changed label between preview and execution. Never clear a newer lock or silently override a hold.
+  - **Authority** — Scope each command to the authorized project and target. Record the authenticated actor, reason, target and outcome in the append-only audit log transactionally with each change. Route external effects through policy and required approvals. Test rejected commands, duplicate delivery and a worker that cannot be reached.
+
+- [ ] **B4 Prioritize team attention.** Group work across authorized projects by ticket. Surface overlapping attempts, lost contact, failed checks, pending decisions and measured cost per ticket. Show the last confirmation and flag incomplete costs.
+  - **Pass** — A team member can identify the blocked ticket, distinguish parallel review from duplicate implementation and open the next decision without inspecting worker logs.
+
+### Phase C
+
+**Simplify connections.** Carry the same activity and control model into existing automations.
+
+- [ ] **C1 Reuse the integration.** Provide reusable n8n subworkflows and a guided worker registration path. Document reporting, claims, commands and action proposals for direct clients using REST or MCP where supported.
+  - **Pass** — Two workflows and a direct worker can contribute to one ticket history. Repeated delivery creates no duplicate work or effects.
+- [ ] **C2 Discover and verify coverage.** Offer read-only discovery of accessible n8n workflows. Suggest mappings for triggers, workers and writes. Let an operator choose the steps to observe or govern and test each connection before activation.
+  - **Pass** — Discovery changes no live workflow. Show unverified, observed, controllable and policy-enforced capabilities per step. A successful heartbeat alone never establishes control over a write.
+
+### Phase D
+
+**Evaluate where orchestration belongs.** Keep specialized build and test logic in the worker.
+
+- [ ] **D1 Compare one workflow end to end.** Replay the same synthetic ticket through the current n8n route and an isolated direct route. Compare setup and maintenance effort, visibility, time to intervene, recovery after interruption and duplicate prevention.
+  - **Pass** — Record an ADR for that workflow with the evidence, trade-offs and decision. Any proposed switch preserves case history, claims, approvals and audit evidence, names a single active scheduler and includes a tested rollback. Retaining n8n is a valid outcome.
+
 ## Completion and handover
 
 For each package, add a failing regression test first for fixes, cover pure logic with unit tests and persistence with real Postgres. Use only a disposable `_test` database. Run `npm run check` before committing and `npm run build` for console work. Keep CI green after pushes.

@@ -1,0 +1,79 @@
+import type { StepControl } from '@trimtab/core';
+import { useState, type FormEvent } from 'react';
+import { api } from '../api.ts';
+import { Modal } from './ui/Modal.tsx';
+import { useToast } from './ui/Toast.tsx';
+
+export function StepControls({ caseId, steps, canChange, onSaved }: {
+  caseId: string;
+  steps: StepControl[];
+  canChange: boolean;
+  onSaved: () => void;
+}) {
+  const toast = useToast();
+  // Keep the version the person actually reviewed, even if a refresh brings in a newer one.
+  const [selected, setSelected] = useState<StepControl>();
+  const [reason, setReason] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  if (!steps.length) return null;
+  const changed = selected && !steps.some(step => step.step === selected.step && step.version === selected.version);
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (!selected || !canChange || changed || busy || !reason.trim()) return;
+    setBusy(true);
+    try {
+      const { step, version, held } = selected;
+      const result = await api.changeStepControl(caseId, { step, version, held: !held, reason: reason.trim() });
+      toast.success((result.held ? 'New starts paused for ' : 'New starts allowed for ') + (selected.name ?? step) + '.');
+      setSelected(undefined);
+      onSaved();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Check the current state before retrying.');
+      onSaved();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="step-controls">
+      {steps.map(step => (
+        <div key={step.step} className="row-between">
+          <div className="small">
+            <strong>{step.name ?? step.step}</strong> · {step.held
+              ? <span className="step-held">New starts paused · {step.reason}</span>
+              : 'Checks with Trimtab before starting'}
+          </div>
+          {canChange && <button className="button small" onClick={() => {
+            setReason('');
+            setError('');
+            setSelected(step);
+          }}>{step.held ? 'Resume' : 'Pause'} new starts</button>}
+        </div>
+      ))}
+      {selected && <Modal open onClose={() => !busy && setSelected(undefined)}
+        title={(selected.held ? 'Resume' : 'Pause') + ' new starts for ' + (selected.name ?? selected.step) + '?'}>
+        <form className="stack" onSubmit={submit}>
+          <p>{selected.held
+            ? 'The next eligible poll can start work on this case. Completed work stays protected. Resuming does not retry failed work.'
+            : 'Trimtab will refuse new requests to start this step on this case, even if the source ticket stays eligible.'}</p>
+          <p>Current runs, pending actions and other steps continue. The source ticket stays unchanged.</p>
+          <label className="field">
+            <span>Reason for this change</span>
+            <textarea required maxLength={500} rows={3} value={reason} onChange={event => setReason(event.target.value)} />
+          </label>
+          {changed || !canChange ? <p role="alert">The step changed or is unavailable. Close this dialog and check again.</p>
+            : error && <p className="error-note" role="alert">{error}</p>}
+          <div className="row">
+            <button type="button" className="button" disabled={busy} onClick={() => setSelected(undefined)}>Cancel</button>
+            <button className="button primary" disabled={!reason.trim() || busy || changed || !canChange}>
+              {busy ? 'Saving…' : selected.held ? 'Resume new starts' : 'Pause new starts'}
+            </button>
+          </div>
+        </form>
+      </Modal>}
+    </div>
+  );
+}

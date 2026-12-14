@@ -480,14 +480,26 @@ export class AgentRunService {
     );
   }
 
-  get(id: string): Promise<AgentRun> {
-    return getRun(this.#pool, id);
+  runnerState(id: string): NonNullable<AgentRun['runnerState']> {
+    const controller = this.#active.get(id);
+    if (!controller) return 'unconfirmed';
+    return controller.signal.aborted ? 'stopping' : 'tracking';
+  }
+
+  async get(id: string): Promise<AgentRun> {
+    const run = await getRun(this.#pool, id);
+    if (run.status === 'running') run.runnerState = this.runnerState(id);
+    return run;
   }
 
   /** Newest first. Throws NotFoundError for an unknown case. */
   async ofCase(caseId: string): Promise<AgentRun[]> {
     await getCase(this.#pool, caseId);
-    return listRunsOfCase(this.#pool, caseId);
+    const runs = await listRunsOfCase(this.#pool, caseId);
+    for (const run of runs) {
+      if (run.status === 'running') run.runnerState = this.runnerState(run.id);
+    }
+    return runs;
   }
 
   /** Queues a run of the agent's role on the case and starts it if a slot is free. */

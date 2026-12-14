@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { SERVER, type Action, type StepClaimResult } from '@trimtab/core';
 import {
-  claimNextAction, completeAction, failAction, findPullRequestByNumber, recordDelivery, recordPullRequestEvents, trackPullRequest,
+  claimNextAction, completeAction, failAction, findPullRequestByNumber, listCases, recordDelivery, recordPullRequestEvents, trackPullRequest,
 } from '@trimtab/db';
 import { pipelineEventOf } from '../src/services/pipeline-events.ts';
 import { apiClient, useTestApp } from './helpers.ts';
@@ -32,6 +32,45 @@ async function setup() {
   };
   return { token, id, poll, report };
 }
+
+test('a case hold survives new polls, leaves current work alone and resumes without replaying a claim', async () => {
+  const { id, poll, report, token } = await setup();
+  const url = '/api/cases/' + id + '/step-control';
+  const payload = { step: first.step, held: true, version: 0, reason: 'Inspect the failed build' };
+  const write = { method: 'POST' as const, url, payload };
+  assert.equal((await api.inject(write, 'auditor')).statusCode, 403);
+  assert.equal((await api.inject(write, 'anonymous')).statusCode, 401);
+  assert.equal((await api.inject(write)).statusCode, 409);
+  assert.equal((await poll(1)).outcome, 'start');
+  const holds = await Promise.all([api.inject(write, 'approver'), api.inject(write, 'approver')]);
+  assert.deepEqual(holds.map(res => res.statusCode).sort(), [200, 409]);
+  const history = () => api.inject({ url: '/api/cases/' + id + '/history' }, 'auditor');
+  assert.deepEqual((await history()).json().steps, [{ step: first.step, held: true, version: 1, reason: payload.reason }]);
+  assert.deepEqual((await api.inject({ url: '/api/cases' }, 'auditor')).json()[0].heldSteps, ['implementation']);
+  await report(1, 'failed');
+  assert.deepEqual((await listCases(context.pool, 0)).map(item => item.id), [id]);
+  const blocked = await Promise.all([poll(2, 2), poll(3, 2)]);
+  assert.deepEqual(blocked.map(r => r.outcome), ['needs_reconciliation', 'needs_reconciliation']);
+  const [skipped] = await context.services.cases.externalRuns(id);
+  assert.equal(skipped?.skipReason, 'needs_reconciliation');
+  assert.equal(skipped?.stage, 'Held by operator');
+  assert.equal((await claim(id, token, { executionId: 'n8n:9', step: 'test' })).json().outcome, 'start');
+  const other = await api.openCase('Other request');
+  assert.equal((await claim(other.id, token)).json().outcome, 'start');
+  const resume = { ...write, payload: { ...payload, version: 1, held: false, reason: 'Build issue resolved' } };
+  assert.equal((await api.inject(resume, 'approver')).statusCode, 200);
+  assert.deepEqual((await context.services.cases.list()).find(item => item.id === id)?.heldSteps, []);
+  assert.equal((await api.inject(write, 'approver')).statusCode, 409);
+  assert.equal((await poll(2, 2)).outcome, 'needs_reconciliation');
+  assert.equal((await poll(4)).outcome, 'needs_reconciliation');
+  const resumed = await Promise.all([poll(5, 2), poll(6, 2)]);
+  assert.deepEqual(resumed.map(r => r.outcome).sort(), ['already_running', 'start']);
+  const commands = (await api.auditEntries()).filter(entry => entry.eventType.startsWith('external_step.'));
+  assert.deepEqual(commands.map(entry => entry.eventType), ['external_step.held', 'external_step.resumed']);
+  assert.equal(commands[0]?.actor.type, 'human');
+  assert.equal(commands[0]?.payload.reason, payload.reason);
+  assert.equal((await api.verify()).ok, true);
+});
 
 test('only one competing execution can start a step and even the winner cannot start twice', async () => {
   const { id, poll } = await setup();

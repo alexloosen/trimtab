@@ -46,6 +46,7 @@ async function fixture(page: Page, role = 'admin') {
     '/audit/status': { state: 'current', chain: { ok: true, checked: 1, lastHash: '12345678' } },
     '/ready': { ready: false, issues: ['Offline isolated runner cannot reach MCP'] },
     '/cases/export/delivery': { separate: true, events: [] }, '/cases/export/external-runs': [],
+    '/cases/export/history': { steps: [], events: [] },
     '/policy': policy, '/cases': [],
     '/policy/catalog': { managedRoleIds: ['implementer', 'auditor-bot'], actionTypes: [{
       type: 'git.push', description: 'Push a branch', targetFields: ['repo', 'branch'],
@@ -75,6 +76,196 @@ async function fixture(page: Page, role = 'admin') {
   return { responses, writes };
 }
 
+for (const colorScheme of ['light', 'dark'] as const) {
+  for (const width of [390, 1920]) {
+    test(`case overview puts my decisions between agent stages at ${width}px in ${colorScheme}`, async t => {
+      const page = await browser.newPage({ viewport: { width, height: 900 }, colorScheme });
+      t.after(() => page.close());
+      await page.clock.setFixedTime(now);
+      const { responses, writes } = await fixture(page);
+      const worker = { type: 'agent', id: 'ticket-worker' };
+      const me = { type: 'human', id: 'sam' };
+      const run = { kind: 'external_run.reported', subjectId: 'external', actor: worker, status: 'running' };
+      const vote = { kind: 'action.approved', subjectId: 'sent', revision: 1 };
+      Object.assign(responses, externalCase(), {
+        '/auth/session': { user: { id: 'sam', displayName: 'Sam', role: 'approver' }, tenant: { id: 'test', name: 'Demo' } },
+        '/cases/ticket/actions': [{ ...decision('sent'), status: 'executed' },
+          { ...decision('next', 'demo.record'), payload: { location: { postalCode: '11111' } } }],
+        '/cases/ticket/history': { steps: [], events: [
+          { ...run, agent: 'planner', stage: 'Planning' },
+          { kind: 'agent.run_finished', subjectId: 'earlier', actor: me, agent: 'planner', status: 'cancelled' },
+          { kind: 'case.note', subjectId: 'note', actor: me, comment: 'Add a regression test' },
+          { ...vote, kind: 'action.approval_recorded', actor: { type: 'human', id: 'lee' }, comment: 'First vote' },
+          { ...vote, actor: me },
+          { ...run, agent: 'implementer', stage: 'Editing' },
+          { ...vote, subjectId: 'next', kind: 'action.amended', actor: me, comment: 'Update the address' },
+        ].map((event, seq) => ({ ...event, seq, at: new Date(+now - (10 - seq) * 60000).toISOString() })) },
+      });
+      await page.goto(url + '/#/cases/ticket');
+      const feed = page.getByRole('region', { name: 'Work history' });
+      await feed.getByText('Update the address').waitFor();
+      assert.match(await feed.innerText(), /planner.*First vote.*Approved.*implementer.*Update the address/s);
+      assert.equal(await feed.locator('time').count(), 7);
+      await feed.getByRole('button', { name: /My decisions/ }).press('Enter');
+      assert.equal(await feed.locator('li').count(), 4);
+      assert.match(await feed.innerText(), /Steering note.*Add a regression test/s);
+      assert.match(await feed.innerText(), /Cancelled by sam/);
+      assert.match(await feed.innerText(), /Approved · Send email/);
+      assert.doesNotMatch(await feed.innerText(), /Planning|Editing|First vote/);
+      assert.match(await feed.innerText(), /Proposed by planner/);
+      await page.locator('#case-decisions').getByText('Postal code', { exact: true }).waitFor();
+      assert.equal(await page.locator('.action-card pre.json, .steering-form').count(), 0);
+      assert.equal(await page.getByText(/Full target and content/).count(), 0);
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+      if (width > 1500) assert.ok(await page.locator('main').evaluate(el => el.clientWidth > 1500));
+      await page.getByRole('tab', { name: /Actions & Undo/ }).click();
+      await page.getByRole('textbox', { name: /Add a note/ }).waitFor();
+      assert.deepEqual(writes, []);
+    });
+  }
+}
+
+for (const [width, colorScheme] of [[390, 'dark'], [1920, 'light']] as const) {
+  test(`a direct proposal shows its place in history without implying an n8n trigger at ${width}px in ${colorScheme}`, async t => {
+    const page = await browser.newPage({ viewport: { width, height: 900 }, colorScheme });
+    t.after(() => page.close());
+    const { responses, writes } = await fixture(page, 'auditor');
+    const direct = { ...decision('publish', 'github.pr.publish'), runId: null, agentId: 'implementer',
+      status: 'executed', caseId: 'ticket', execution: { connectorId: 'n8n' } };
+    const human = { type: 'human', id: 'sam' };
+    Object.assign(responses, externalCase(), {
+      '/cases/ticket/external-runs': [],
+      '/cases/ticket/actions': [direct, { ...direct, id: 'manual', requestedBy: human },
+        { ...direct, id: 'managed', runId: 'earlier' }],
+      '/cases/ticket/history': { steps: [], events: [
+        { seq: 1, at: '2026-12-10T11:58:00Z', actor: human, kind: 'case.opened', subjectId: 'ticket' },
+        { seq: 2, at: '2026-12-10T12:01:00Z', actor: human, kind: 'action.approved', subjectId: 'publish' },
+        { seq: 3, at: '2026-12-10T12:02:00Z', actor: { type: 'system', id: 'executor' },
+          kind: 'action.executed', mode: 'real', subjectId: 'publish' },
+      ] },
+    });
+    await page.goto(url + '/#/cases/ticket');
+    const feed = page.getByRole('region', { name: 'Work history' });
+    await feed.getByText(/Executed ·/).waitFor();
+    assert.match(await feed.innerText(), /Opened case.*implementer · Proposed.*Start time and trigger unknown.*Approved.*Executed.*n8n/s);
+    assert.equal(await feed.locator('time').count(), 4);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+    await feed.getByRole('button', { name: 'Decisions', exact: true }).click();
+    assert.equal(await feed.locator('time').count(), 1);
+    assert.deepEqual(writes, []);
+  });
+}
+
+test('a hold targets only the reviewed step and does not claim that a running worker stopped', async t => {
+  const page = await browser.newPage({ viewport: { width: 390, height: 850 }, colorScheme: 'dark' });
+  t.after(() => page.close());
+  await page.clock.setFixedTime(now);
+  const { responses, writes } = await fixture(page);
+  Object.assign(responses, concurrentCase());
+  const path = '/cases/ticket/step-control';
+  const initial = { step: 'implementation', version: 0, held: false, reason: null };
+  const changed = { ...initial, version: 1, held: true, reason: 'Investigate the checks' };
+  responses[path] = changed;
+  await page.goto(url + '/#/cases/ticket');
+  const pause = page.getByRole('button', { name: 'Pause new starts' });
+  await pause.press('Enter');
+  const dialog = page.getByRole('dialog');
+  await dialog.getByText(/Current runs, pending actions and other steps continue/).waitFor();
+  await page.keyboard.press('Escape');
+  assert.ok(await pause.evaluate(button => button === document.activeElement));
+  assert.deepEqual(writes, []);
+  await pause.click();
+  await dialog.getByLabel('Reason for this change').fill(changed.reason);
+  const submitted = page.waitForRequest(request => request.url().endsWith(path));
+  responses['/cases/ticket/history'] = { events: [], steps: [changed] };
+  await dialog.getByRole('button', { name: 'Pause new starts' }).click();
+  assert.deepEqual((await submitted).postDataJSON(), { ...changed, version: 0 });
+  await page.getByRole('button', { name: 'Resume new starts' }).click();
+  await page.locator('.case-activity').getByText('Running', { exact: true }).waitFor();
+  responses['/cases/ticket/history'] = { events: [], steps: [{ ...initial, version: 2 }] };
+  await dialog.getByText(/The step changed/).waitFor({ timeout: 6500 });
+  assert.ok(await dialog.getByRole('button', { name: 'Resume new starts' }).isDisabled());
+  assert.deepEqual(writes, [path]);
+});
+
+test('a held step remains discoverable under Paused even when the internal pipeline is active', async t => {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+  t.after(() => page.close());
+  const { responses } = await fixture(page, 'auditor');
+  const data = concurrentCase();
+  Object.assign(responses, data, { '/cases': [{ ...data['/cases'][0], heldSteps: ['implementation'] }] });
+  await page.goto(url + '/#/cases');
+  await page.getByRole('tab', { name: /Paused/ }).click();
+  await page.getByText('New starts paused · implementation').waitFor();
+});
+
+test('approving a commit on a tracked external PR posts one review and leaves merge authorization alone', async t => {
+  const page = await browser.newPage({ viewport: { width: 1920, height: 1080 }, colorScheme: 'dark' });
+  t.after(() => page.close());
+  const { responses, writes } = await fixture(page);
+  const headSha = 'a'.repeat(40);
+  const pull = { id: 'one', state: 'open', repo: 'demo/app', number: 12, head: 'agent/work', base: 'main',
+    headSha, events: [], url: 'https://github.com/demo/app/pull/12', createdAt: now.toISOString() };
+  Object.assign(responses, externalCase(), {
+    '/cases/ticket/pull-requests': [pull],
+    '/cases/ticket/actions': [{ ...decision('merge', 'github.pr.merge'), caseId: 'ticket',
+      target: { repo: pull.repo, pr: 12 }, payload: { commit: headSha } }],
+    '/catalog': [{ type: 'github.pr.merge', mode: 'real', connectorId: 'n8n' }],
+    '/pull-requests/one/inspect': { pullRequest: pull, live: true, files: [], checks: [], commits: [] },
+    '/pull-requests/one/review': { kind: 'review' },
+  });
+  await page.goto(url + '/#/cases/ticket');
+  await page.getByText(/n8n executor/).waitFor();
+  await page.getByText(/Trimtab calls this webhook after authorization/).waitFor({ timeout: 3500 });
+  assert.equal(await page.locator('.pr-inspector').count(), 1);
+  await page.getByText('Leave pull request feedback').click();
+  await page.getByRole('combobox', { name: 'Review outcome' }).selectOption('approve');
+  await page.getByText(/Merging requires a separate decision/).waitFor();
+  assert.deepEqual(writes, []);
+  const request = page.waitForRequest(req => req.url().endsWith('/one/review'));
+  await page.getByRole('button', { name: 'Approve pull request' }).click();
+  assert.deepEqual((await request).postDataJSON(), { verdict: 'approve', headSha, body: '' });
+  await page.getByRole('button', { name: 'Authorize merge' }).waitFor();
+  assert.deepEqual(writes, ['/pull-requests/one/review']);
+});
+
+test('a disconnected review clearly states where feedback will be saved', async t => {
+  const page = await browser.newPage();
+  t.after(() => page.close());
+  const { responses, writes } = await fixture(page);
+  const pull = { id: 'one', state: 'open', repo: 'demo/app', number: 12, head: 'agent/work', base: 'main',
+    headSha: 'b'.repeat(40), events: [], url: 'https://github.com/demo/app/pull/12', createdAt: now.toISOString() };
+  Object.assign(responses, externalCase(), {
+    '/cases/ticket/pull-requests': [pull],
+    '/pull-requests/one/inspect': { pullRequest: pull, live: false, error: null, files: [], checks: [], commits: [] },
+    '/pull-requests/one/review': { kind: 'comment' },
+  });
+  await page.goto(url + '/#/cases/ticket');
+  await page.getByText(/GitHub is not connected/).waitFor({ timeout: 3500 });
+  await page.getByRole('textbox', { name: 'Review feedback' }).fill('Please check the empty state.');
+  await page.getByRole('button', { name: 'Save in Trimtab' }).click();
+  await page.getByText('Feedback saved in Trimtab only.').waitFor();
+  assert.deepEqual(writes, ['/pull-requests/one/review']);
+});
+
+test('unconfirmed managed work never looks like a live process', async t => {
+  const page = await browser.newPage({ viewport: { width: 390, height: 850 }, colorScheme: 'dark' });
+  t.after(() => page.close());
+  const { responses } = await fixture(page);
+  const data = externalCase();
+  Object.assign(responses, data, { '/cases/ticket/external-runs': [], '/cases/ticket/runs': [{
+    ...data['/cases/ticket/runs'][0], status: 'running', runnerState: 'unconfirmed', finishedAt: null, error: null,
+  }] });
+  await page.goto(url + '/#/cases/ticket');
+  const status = page.locator('.case-activity');
+  await status.getByText('Run unconfirmed').waitFor();
+  assert.doesNotMatch(await status.innerText(), /Running|Last confirmed/);
+  await page.getByRole('button', { name: 'Inspect runs' }).click();
+  assert.equal(await page.getByRole('button', { name: 'Stop run' }).count(), 0);
+  await page.getByRole('button', { name: 'Record cancellation' }).click();
+  await page.getByRole('dialog').getByText(/cannot confirm that the process has stopped/).waitFor();
+});
+
 test('a workflow start leaves the agent unknown and an unavailable feed never looks current', async t => {
   const page = await browser.newPage({ viewport: { width: 390, height: 850 }, colorScheme: 'dark' });
   t.after(() => page.close());
@@ -94,9 +285,13 @@ test('a workflow start leaves the agent unknown and an unavailable feed never lo
   pending.resolve();
   const activity = page.getByRole('region', { name: 'External activity' });
   await activity.getByText('Agent status unknown').waitFor();
+  await page.getByRole('button', { name: 'Inspect runs' }).click();
+  await page.getByText('What can start or stop this work?').click({ timeout: 3500 });
+  await page.getByText(/No start check was recorded for this attempt/).waitFor();
   assert.doesNotMatch(await activity.innerText(), /implementer|planner/);
   status = 503;
   await page.getByRole('alert').filter({ hasText: /Previous reports may be out of date/ }).waitFor({ timeout: 6000 });
+  await page.locator('.external-report').getByText(/Last known/).waitFor({ timeout: 1500 });
   await activity.getByText('Agent status unknown').waitFor();
   status = 403;
   await page.getByRole('alert').filter({ hasText: /permission to view external activity/ }).waitFor({ timeout: 6000 });
@@ -288,6 +483,7 @@ test('an overdue worker has an unknown outcome and restart, steering and manual 
   await page.goto(url + '/#/cases/ticket');
   await page.locator('.case-activity').getByText('Contact lost', { exact: true }).waitFor();
   assert.match(await page.locator('.case-activity').innerText(), /Outcome unknown/);
+  await page.getByRole('tab', { name: /Actions & Undo/ }).click();
   await page.getByLabel('Optional agent role to start').selectOption('planner');
   await page.locator('.steering-form').getByText(/avoid duplicate work/).waitFor();
   await page.getByText('Restart or delete').press('Enter');
@@ -1127,6 +1323,8 @@ for (const colorScheme of ['light', 'dark'] as const) {
       await page.goto(url + '/#/inbox');
       await page.locator('#queue-merge').press('Enter');
       await page.getByText('The commit changed.', { exact: false }).waitFor();
+      assert.equal(await page.locator('.pr-inspector .callout').count(), 1);
+      await page.getByText(/A passing trusted check is required/).waitFor();
       await page.getByText(/1 path outside scope/).waitFor();
       assert.equal(await page.locator('.pr-check-name').first().innerText(), 'unit');
       assert.ok(await page.getByRole('button', { name: /Authorize merge/ }).isDisabled());
@@ -1135,7 +1333,13 @@ for (const colorScheme of ['light', 'dark'] as const) {
         page.waitForResponse(response => response.url().includes('patches=true')),
         page.getByRole('button', { name: 'Inspect diff' }).click(),
       ]);
-      await page.getByRole('button', { name: 'Request changes' }).click();
+      await page.getByText('Leave pull request feedback').click();
+      const form = page.locator('.pr-review-form');
+      assert.equal(await form.getByRole('button').count(), 1);
+      assert.ok(await form.locator('option[value="approve"]').isDisabled());
+      await form.getByRole('combobox', { name: 'Review outcome' }).selectOption('changes_requested');
+      assert.deepEqual(writes, []);
+      assert.ok(await form.getByRole('button', { name: 'Request changes' }).isDisabled());
       await page.locator('.pr-review-form textarea').fill('Please fix the test.');
       await page.locator('.pr-review-form button[type=submit]').click();
       await page.getByText(/GitHub accepted a comment only/).waitFor();
@@ -1290,6 +1494,7 @@ test('case summaries identify the next step for active, waiting and stopped work
   const item: Activity = { status: 'open', queuedCount: 0, failedCount: 0, pipelinePaused: false, latestRun: null,
     stage: 'Planning', externalRuns: [], delivery: { separate: false, events: [] } };
   const planner = { id: 'planner-run', agentId: 'planner', createdAt: externalRun.startedAt,
+    startedBy: { type: 'human', id: 'sam' }, trigger: null,
     stage: 'Planning', startedAt: externalRun.startedAt, finishedAt: null, status: 'running' } as const;
   const paused = caseProgress({ ...item, queuedCount: 1, pipelinePaused: true, latestRun: planner,
     externalRuns: [{ ...externalRun, status: 'waiting' }] });
@@ -1391,6 +1596,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
       await page.keyboard.press('a');
       assert.equal(await page.locator('a[href="#/reports"], a[href="#/settings"]').count(), 0);
       await page.goto(url + '/#/cases/export');
+      await page.getByRole('tab', { name: /Actions & Undo/ }).click();
       const rolePicker = page.getByRole('combobox', { name: 'Optional agent role to start' });
       await rolePicker.waitFor();
       assert.deepEqual(await rolePicker.locator('option').evaluateAll(options => options.map(o => o.getAttribute('value'))), ['', 'writer']);
@@ -1600,6 +1806,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
       await page.getByText(/could not execute mail.send: Test mail failure/).waitFor();
       await page.getByText(/executed an action: Earlier delivery/).waitFor();
       await page.getByText('Event details').first().click();
+      await page.getByRole('tab', { name: /Actions & Undo/ }).click();
       await page.getByText('Restart or delete').click();
       await page.getByRole('button', { name: 'Restart case' }).click();
       await page.getByText(/Skip 1 pending trigger/).waitFor();

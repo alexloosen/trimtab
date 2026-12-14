@@ -103,7 +103,7 @@ test('a project admin cannot read, administer or decide another project through 
   const action = (await propose(writer, opened.id, alpha)).json<Action>();
   const head = await getAuditHead(context.pool);
   const headers = sessionHeaders(reviewer);
-  for (const path of ['cases/' + opened.id, 'cases/' + opened.id + '/messages', 'cases/' + opened.id + '/runs',
+  for (const path of ['cases/' + opened.id, 'cases/' + opened.id + '/messages', 'cases/' + opened.id + '/runs', 'cases/' + opened.id + '/history',
     'cases/' + opened.id + '/artifacts', 'actions/' + action.id, 'actions/' + action.id + '/review-gate', 'audit?caseId=' + opened.id]) {
     const response = await api.inject({ method: 'GET', url: '/api/' + path, headers });
     assert.equal(response.statusCode, 404, path + ' ' + response.body);
@@ -113,6 +113,8 @@ test('a project admin cannot read, administer or decide another project through 
     assert.equal((await api.inject({ method: 'GET', url: '/api/' + path, headers })).statusCode, 403, path);
   }
   assert.deepEqual((await api.inject({ method: 'GET', url: '/api/actions?limit=1', headers })).json(), []);
+  assert.equal((await api.inject({ method: 'POST', url: '/api/cases/' + opened.id + '/step-control', headers,
+    payload: { step: 'implementation', version: 0, held: true, reason: 'Inspect the build' } })).statusCode, 404);
   assert.equal((await api.inject({ method: 'DELETE', url: '/api/cases/' + opened.id, headers })).statusCode, 404);
   assert.equal((await decide(reviewer, action)).statusCode, 404);
   assert.equal((await decide(reviewer, action, 'reject')).statusCode, 404);
@@ -195,6 +197,11 @@ test('one agent and one human never count as two votes, including concurrent cli
   assert.deepEqual(entries.filter(e => e.eventType === 'action.approval_recorded').map(e => e.actor.id), ['approver', 'peer']);
   assert.ok(entries.filter(e => e.eventType === 'action.approval_recorded').every(e => e.policyVersion === action.policyVersion));
   assert.equal(entries.filter(e => e.eventType === 'action.approved').length, 1);
+  const { events } = await context.services.cases.history(opened.id);
+  assert.deepEqual(events.filter(event => event.subjectId === action.id).map(event => [event.kind, event.actor.id, event.revision]), [
+    ['action.approval_recorded', 'approver', 1], ['action.amended', 'admin', 2],
+    ['action.approval_recorded', 'peer', 2], ['action.approved', 'approver', 2],
+  ]);
 });
 
 test('a project approval requirement cannot turn a policy denial into a queued action', async () => {

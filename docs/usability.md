@@ -1,5 +1,13 @@
 # Console usability checks
 
+## Returning to a case · 2026-12-14
+
+The [browser tests](../apps/console/test/policy.browser.ts) check order and keyboard filtering in light and dark mode at 390 and 1920 pixels. Find a decision without a comment, the previous vote, a cancellation, an edit and a steering note. Open **My decisions** and check that another person's vote stays out of that view. In a separate case with no worker reports, a direct agent proposal precedes the approval and n8n execution. The trigger remains unknown.
+
+Check a changed PR at 390 and 1280 pixels. The review form offers one outcome and a single submission. A comment-only fallback, a disconnected review and a separate merge authorization each have their own explanation. The hold dialog returns focus on Escape and refuses a stale confirmation. The [live browser tests](../apps/console/test/activity.integration.ts) use a disposable Postgres database.
+
+For the participant check, let someone return to a case they worked on earlier. Ask who started the work, which decision they made and what the next poll can start. Record time, hesitation and any incorrect interpretation. Human validation remains open. See [the decision](images/case-decision-light.png) and [the scope of a hold](images/case-hold-dark.png).
+
 ## Approval identity and staging · 2026-12-14
 
 The [Chrome tests](../apps/console/test/policy.browser.ts) use synthetic responses at 390 and 1280 pixels in light and dark mode. **Account → Chat approvals** showed the private command, required a signed reply before offering confirmation and displayed the verified sender before removal. Email edits sent only email preferences.

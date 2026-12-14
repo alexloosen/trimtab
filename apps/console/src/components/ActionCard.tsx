@@ -10,7 +10,8 @@ import { StatusBadge, TierBadge } from './badges.tsx';
 import { PolicyChangeDiff } from './PolicyDiff.tsx';
 import { ActionPullRequestPreview } from './PullRequestInspector.tsx';
 import { VerificationEvidence } from './VerificationEvidence.tsx';
-import { ActorName, Json, Time } from './values.tsx';
+import { ActorName, Time } from './values.tsx';
+import { Fields, ProposedContent } from './ActionFields.tsx';
 
 function text(value: unknown): string | null {
   return typeof value === 'string' && value !== '' ? value : null;
@@ -240,7 +241,8 @@ function ActionContent({
       );
     }
   }
-  if ((action.type === 'pr.merge' || action.type === 'pr.comment' || action.type === 'pr.review') && typeof action.target.repo === 'string' && typeof action.target.pr === 'number') {
+  if ((action.type === 'pr.merge' || action.type === 'github.pr.merge' || action.type === 'pr.comment' || action.type === 'pr.review') &&
+      typeof action.target.repo === 'string' && typeof action.target.pr === 'number') {
     const method = action.type === 'pr.merge' ? text(action.payload.method) : null;
     return (
       <div className="stack">
@@ -262,58 +264,12 @@ function ActionContent({
             )}
           </>
         ) : (
-          <div className="action-data">
-            <div>
-              <h4>Target</h4>
-              <Fields value={action.target} />
-            </div>
-            {Object.keys(action.payload).length > 0 && (
-              <div>
-                <h4>Payload</h4>
-                <Fields value={action.payload} />
-              </div>
-            )}
-          </div>
+          <ProposedContent target={action.target} payload={action.payload} />
         )}
       </div>
     );
   }
-  return (
-    <div className="action-data">
-      <div>
-        <h4>Target</h4>
-        <Fields value={action.target} />
-      </div>
-      {Object.keys(action.payload).length > 0 && (
-        <div>
-          <h4>Payload</h4>
-          <Fields value={action.payload} />
-        </div>
-      )}
-    </div>
-  );
-}
-
-/** Field by field, with text as written: a ticket comment in Markdown reads as one, not as escaped JSON. */
-function Fields({ value }: { value: JsonObject }) {
-  return (
-    <dl className="data-fields">
-      {fieldsOf(value).map((field) => (
-        <div key={field.name} className={field.block ? 'data-field block' : 'data-field'}>
-          <dt>{field.name}</dt>
-          <dd>
-            {!field.block && /^https?:\/\/\S+$/.test(field.text) ? (
-              <a href={field.text} target="_blank" rel="noreferrer">
-                {field.text}
-              </a>
-            ) : (
-              field.text
-            )}
-          </dd>
-        </div>
-      ))}
-    </dl>
-  );
+  return <ProposedContent target={action.target} payload={action.payload} />;
 }
 
 /** For a change the trust ramp proposed (ADR 0020): whose track record it rests on. */
@@ -356,7 +312,9 @@ function Reversibility({ type, suggestion }: { type: string; suggestion: JsonObj
   return (
     <div className={undo?.restores ? 'reversibility' : 'reversibility irreversible'}>
       <p style={{ margin: 0 }}>
-        <strong>Execution · {entry.mode === 'unavailable' ? 'Held until a real connector is available' : entry.mode}</strong>{' '}
+        <strong>Execution · {entry.mode === 'unavailable' ? 'Held until a real connector is available' : entry.mode}
+          {entry.mode === 'real' && entry.connectorId && ' · ' + (entry.connectorId === 'n8n' ? 'n8n executor' : entry.connectorId)}</strong>{' '}
+        {entry.mode === 'real' && entry.connectorId === 'n8n' && 'Trimtab calls this webhook after authorization to carry out the action. '}
         {!undo && 'Trimtab cannot undo this once it is carried out.'}
         {undo?.restores && `Trimtab can undo this once it is carried out: ${undo.how.charAt(0).toLowerCase()}${undo.how.slice(1)}.`}
         {undo && !undo.restores && `This can't be taken back once it is carried out, only answered: undoing ${undo.how.charAt(0).toLowerCase()}${undo.how.slice(1)}.`}
@@ -462,13 +420,14 @@ function DecisionForm({
         {' '}Editing starts the approval process again.
       </p>}
       {own && <p className="hint">You asked for or changed this critical action, so another person must approve it. You can still reject it.</p>}
-      <label className="sr-only" htmlFor={`comment-${action.id}`}>
-        Comment
+      <label className="small" htmlFor={`comment-${action.id}`}>
+        {action.type === 'pr.merge' || action.type === 'github.pr.merge'
+          ? 'Merge decision note (optional)' : 'Decision note (optional)'}
       </label>
       <textarea
         id={`comment-${action.id}`}
-        placeholder="Comment or answers to the agent's questions (optional). Recorded with your decision; a workflow that carries the action out receives it too."
-        rows={3}
+        placeholder="Saved with your decision and shared with the workflow."
+        rows={2}
         value={comment}
         onChange={(event) => setComment(event.target.value)}
         disabled={busy !== null}
@@ -481,7 +440,7 @@ function DecisionForm({
           disabled={busy !== null || approveDisabled}
           title={reviewBlockedReason ?? undefined}
         >
-          {busy === 'approve' ? 'Approving…' : action.type === 'pr.merge' ? 'Authorize merge' : 'Approve'}
+          {busy === 'approve' ? 'Approving…' : action.type === 'pr.merge' || action.type === 'github.pr.merge' ? 'Authorize merge' : 'Approve'}
           {enableShortcuts && !approveDisabled && <kbd className="kbd-hint">A</kbd>}
         </button>
         <button type="button" className="button danger" onClick={() => void decide(false)} disabled={busy !== null}>
@@ -519,16 +478,7 @@ function AmendmentNote({ action }: { action: Action }) {
       </p>
       <details>
         <summary className="muted small">What the agent proposed</summary>
-        <div className="action-data">
-          <div>
-            <h4>Target</h4>
-            <Json value={original.target} />
-          </div>
-          <div>
-            <h4>Payload</h4>
-            <Json value={original.payload} />
-          </div>
-        </div>
+        <ProposedContent target={original.target} payload={original.payload} />
       </details>
     </div>
   );
@@ -551,7 +501,7 @@ export function ActionCard({
   const [editing, setEditing] = useState(false);
   const isEditing = editing && action.status === 'queued';
   const isPrAction =
-    (action.type === 'pr.merge' || action.type === 'pr.comment' || action.type === 'pr.review') &&
+    (action.type === 'pr.merge' || action.type === 'github.pr.merge' || action.type === 'pr.comment' || action.type === 'pr.review') &&
     typeof action.target.repo === 'string' &&
     typeof action.target.pr === 'number';
   const fetchedPulls = useResource(
@@ -624,10 +574,6 @@ export function ActionCard({
         <ActionContent action={action} matchedPull={matchedPull} planGate={planGate} unifiedPr={unifiedPr} />
       )}
       <AmendmentNote action={action} />
-      <details>
-        <summary>Full target and content</summary>
-        <Json value={{ target: action.target, payload: action.payload }} />
-      </details>
 
       <div className="policy-note">
         <span className="label">Policy</span>

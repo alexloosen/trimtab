@@ -22,6 +22,36 @@ async function activity(id: string) {
   return res.json<ExternalRun[]>();
 }
 
+test('case history keeps agent changes and a decision without a comment across more than one audit page', async () => {
+  const token = await api.registerAgent();
+  const { id } = await api.openCase();
+  const other = await api.openCase('Another ticket');
+  const url = '/api/cases/' + id + '/history';
+  assert.equal((await api.inject({ url }, 'anonymous')).statusCode, 401);
+  const action = await api.propose(token, id);
+  const initial = { ...start, reportedAgent: 'planner', stage: 'Planning', details: { summary: 'Internal summary' } };
+  await report(id, token, initial);
+  await report(other.id, token, { ...start, executionId: 'n8n:992', reportedAgent: 'other' });
+  const result = await api.inject({ method: 'POST', url: '/api/actions/' + action.id + '/approve',
+    payload: { revision: action.revision } }, 'approver');
+  assert.equal(result.statusCode, 200, result.body);
+  for (let sequence = 2; sequence <= 54; sequence++) {
+    const response = await report(id, token, { ...editing, sequence });
+    assert.equal(response.statusCode, 200, response.body);
+  }
+  await report(id, token, { ...editing, sequence: 55, stage: 'Checking' });
+  await report(id, token, { ...start, sequence: 56, status: 'succeeded' });
+  const response = await api.inject({ url }, 'auditor');
+  assert.equal(response.statusCode, 200, response.body);
+  const { events } = response.json<{ events: { kind: string; actor: { id: string }; agent?: string; stage?: string }[] }>();
+  assert.deepEqual(events.map(event => event.kind), ['case.opened', 'external_run.reported', 'action.approved',
+    'external_run.reported', 'external_run.reported', 'external_run.reported']);
+  assert.equal(events[2]?.actor.id, result.json().decision.by.id);
+  assert.deepEqual(events.filter(event => event.kind === 'external_run.reported').map(event => [event.agent, event.stage]),
+    [['planner', 'Planning'], ['implementer', 'Editing'], ['implementer', 'Checking'], [null, null]]);
+  assert.doesNotMatch(response.body, /Internal summary|n8n:992|prevHash/);
+});
+
 test('a worker can check compatibility and report bounded, redacted details without inventing costs', async () => {
   const token = await api.registerAgent('worker');
   const url = '/api/external-runs/capabilities';
@@ -109,6 +139,22 @@ async function managedPlanner(caseId: string) {
   await claimNextQueuedRun(context.pool, { hash: hashToken(token), expiresAt: new Date(Date.now() + 60000) });
   return token;
 }
+
+test('a running row without a local controller is unconfirmed on both the case and work list', async () => {
+  const { id } = await api.openCase();
+  await managedPlanner(id);
+  const list = (await api.inject({ url: '/api/cases' }, 'auditor')).json();
+  const detail = (await api.inject({ url: '/api/cases/' + id + '/runs' }, 'auditor')).json();
+  assert.equal(detail[0].status, 'running');
+  assert.equal(detail[0].runnerState, 'unconfirmed');
+  assert.equal(list[0].latestRun.runnerState, 'unconfirmed');
+  assert.deepEqual(list[0].latestRun.startedBy, TEST_SETUP);
+  assert.equal(list[0].latestRun.trigger, null);
+  await interruptRunningRuns(context.pool);
+  const fresh = (await api.inject({ url: '/api/cases/' + id + '/runs' }, 'auditor')).json();
+  assert.equal(fresh[0].status, 'interrupted');
+  assert.equal(fresh[0].runnerState, undefined);
+});
 
 test('one ticket shows a confirmed external implementer after an interrupted planner without launching another job', async () => {
   const token = await api.registerAgent('ticket-worker');

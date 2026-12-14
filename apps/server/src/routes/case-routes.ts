@@ -3,6 +3,7 @@ import {
   AGENT_ID_PATTERN_SOURCE,
   isRunActive,
   DELIVERY_STAGES,
+  type ChangeStepControl,
   type DeliveryEvent,
   EXTERNAL_RUN_STATUSES,
   type ExternalRunReport,
@@ -189,6 +190,21 @@ const OPEN_CASE_BODY = {
  */
 export const caseRoutes: FastifyPluginAsync = async (api) => {
   const read = { onRequest: requireRole('auditor', 'case') };
+
+  api.get<{ Params: IdParams }>('/cases/:id/history', { ...read, schema: { params: ID_PARAMS } },
+    request => servicesOf(request).cases.history(request.params.id));
+
+  api.post<{ Params: IdParams; Body: ChangeStepControl }>('/cases/:id/step-control', {
+    onRequest: requireRole('approver', 'case'),
+    schema: { params: ID_PARAMS, body: {
+      type: 'object', additionalProperties: false, required: ['step', 'held', 'version', 'reason'],
+      properties: {
+        step: { type: 'string', pattern: '^[a-z][a-z0-9._-]{0,127}$' }, held: { type: 'boolean' },
+        version: { type: 'integer', minimum: 0, maximum: 2147483646 },
+        reason: { type: 'string', minLength: 1, maxLength: 500 },
+      },
+    } },
+  }, request => servicesOf(request).cases.changeStepControl(request.params.id, request.body, actorOf(humanOf(request).user)));
 
   api.get<{ Params: IdParams }>('/cases/:id/external-runs', { ...read, schema: { params: ID_PARAMS } },
     request => servicesOf(request).cases.externalRuns(request.params.id));

@@ -334,7 +334,7 @@ export function createServices(pool: Pool, policy: PolicySource, options: Partia
   });
   const switches = new SwitchService(pool, runs);
   const agents = new AgentService(pool, tenantId);
-  const cases = new CaseService(pool, options.callbacks?.sender?.origin, options.releaseFeed?.repo, projects);
+  const cases = new CaseService(pool, options.callbacks?.sender?.origin, options.releaseFeed?.repo, projects, runs);
   const verifications = new VerificationService(pool, projects.restricted);
   const contextPacks = new ContextPackService(pool);
   const policyChanges = new PolicyChangeService(actions, agents, cases, policyVersions);

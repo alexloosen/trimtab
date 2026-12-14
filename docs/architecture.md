@@ -108,6 +108,8 @@ The console reads execution details from the authorized action for new events an
 
 ## Worker and evidence boundaries
 
+The [case history store](../packages/db/src/case-history-store.ts) projects selected audit events in sequence order. The service adds local controller state to managed run snapshots. External reports keep their authenticated reporter separate from the reported agent. Migration 048 adds durable, versioned holds on a case and step. The [claim store](../packages/db/src/external-run-store.ts) serializes a hold and a grant on the same case row. See [ADR 0059](decisions/0059-case-oversight.md).
+
 The server takes the [installation lock](decisions/0041-operational-safety.md) before migration and startup recovery. Tenant workers check interrupted connector attempts against [specific receipts](decisions/0054-effect-recovery.md). The action UUID identifies the effect. Each dispatch adds an attempt number. Recovery retains that attempt. Unconfirmed effects stay visible in readiness and the case until an authorized administrator records evidence.
 
 The producing transaction queues approval mail, chat notices, PR notices and artifact indexing in Postgres. A [separate worker loop](../apps/server/src/services/followup-service.ts) claims due jobs by lease, rechecks eligibility and records results independently of execution. A workflow resume uses a one-shot reservation because repeating it could advance another workflow.

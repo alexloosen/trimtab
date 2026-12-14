@@ -8,6 +8,7 @@ import { PlusIcon, SearchIcon } from '../components/ui/Icons.tsx';
 import { Disclosure, Tabs } from '../components/ui/Primitives.tsx';
 import { useToast } from '../components/ui/Toast.tsx';
 import { Time } from '../components/values.tsx';
+import { hasPause } from '../lib/case-progress.ts';
 import { useRefresh } from '../lib/refresh.ts';
 import { useResource } from '../lib/resource.ts';
 import { can, canWork, useSession } from '../lib/session.ts';
@@ -214,12 +215,12 @@ export function CasesView({ create = false }: { create?: boolean }) {
   const [drawerOpen, setDrawerOpen] = useState(create);
   const cases = casesRes.data ?? [];
   const waitingCount = cases.filter((c) => c.queuedCount > 0).length;
-  const pausedCount = cases.filter((c) => c.pipelinePaused).length;
+  const pausedCount = cases.filter(hasPause).length;
   const mayCreate = user.projects ? Object.keys(user.projects.repositories).some(repo => canWork(user, 'approver', repo)) : can(user, 'approver');
   const trimmed = query.trim().toLowerCase();
   const visible = cases.filter((c) => {
     if (filter === 'waiting' && c.queuedCount === 0) return false;
-    if (filter === 'paused' && !c.pipelinePaused) return false;
+    if (filter === 'paused' && !hasPause(c)) return false;
     if (!trimmed) return true;
     return (
       c.title.toLowerCase().includes(trimmed) ||

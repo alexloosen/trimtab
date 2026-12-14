@@ -105,6 +105,11 @@ test('approvers can post human steering notes on a case and plan.propose queues 
   const noteAudit = (await api.auditEntries()).filter((e) => e.caseId === opened.id && e.eventType === 'case.note');
   assert.equal(noteAudit.length, 1);
   assert.equal(noteAudit[0]?.actor.type, 'human');
+  const history = await context.services.cases.history(opened.id);
+  const note = history.events.find(entry => entry.kind === 'case.note');
+  assert.equal(note?.comment, message.text);
+  assert.deepEqual(note?.actor, noteAudit[0]?.actor);
+  assert.ok(!JSON.stringify(noteAudit).includes(message.text));
 
   // plan.propose is granted to planner and rated T2 in the shipped default policy.
   const plannerToken = await api.registerAgent('planner');

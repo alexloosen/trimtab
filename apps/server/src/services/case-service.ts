@@ -1,17 +1,20 @@
 import {
   PermissionError, scanPayloadForGuardrails, ValidationError,
   type Action, type Actor, type Case, type CaseArtifact, type CaseSummary, type CockpitOverview,
-  type ExternalRun, type ExternalRunReport, type ExternalRunSummary, type JsonObject, type StepClaimRequest,
+  type CaseHistory, type ChangeStepControl, type ExternalRun, type ExternalRunReport, type ExternalRunSummary, type JsonObject, type StepClaimRequest,
 } from '@trimtab/core';
 import {
+  changeStepControl,
   claimExternalStep,
   confirmStopped,
   deleteCase,
   getCase,
   listActionsForCase,
   listCaseArtifacts,
+  listCaseHistory,
   listCases,
   listExternalRuns,
+  listStepControls,
   openCase,
   readCockpitOverview,
   recordExternalRun,
@@ -23,6 +26,7 @@ import {
   type RestartCaseResult,
 } from '@trimtab/db';
 import type { AuthenticatedAgent } from './agent-service.ts';
+import type { AgentRunService } from './agent-run-service.ts';
 import { externalSummary } from './external-summary.ts';
 import { requireSafeFields, requireSafeLink } from './data-boundary.ts';
 import type { ProjectAccess } from './project-access.ts';
@@ -55,12 +59,14 @@ export class CaseService {
   readonly #n8nOrigin?: string;
   readonly #releaseRepo?: string;
   readonly #projects?: ProjectAccess;
+  readonly #runs?: Pick<AgentRunService, 'runnerState'>;
 
-  constructor(pool: Pool, n8nOrigin?: string, releaseRepo?: string, projects?: ProjectAccess) {
+  constructor(pool: Pool, n8nOrigin?: string, releaseRepo?: string, projects?: ProjectAccess, runs?: Pick<AgentRunService, 'runnerState'>) {
     this.#pool = pool;
     this.#n8nOrigin = n8nOrigin;
     this.#releaseRepo = releaseRepo;
     this.#projects = projects;
+    this.#runs = runs;
   }
 
   /** Opens a case, or returns the one with the same external reference (`created: false`). */
@@ -78,7 +84,12 @@ export class CaseService {
   /** Most recently active first, with action counts. */
   async list(repositories?: readonly string[]): Promise<CaseSummary[]> {
     const cases = await listCases(this.#pool, 100, this.#releaseRepo, repositories);
-    for (const item of cases) this.#linkExecutions(item.externalRuns);
+    for (const item of cases) {
+      this.#linkExecutions(item.externalRuns);
+      if (item.latestRun?.status === 'running' && this.#runs) {
+        item.latestRun.runnerState = this.#runs.runnerState(item.latestRun.id);
+      }
+    }
     return cases;
   }
 
@@ -86,6 +97,19 @@ export class CaseService {
   async actionsOf(id: string): Promise<Action[]> {
     await getCase(this.#pool, id);
     return listActionsForCase(this.#pool, id);
+  }
+
+  async history(id: string): Promise<CaseHistory> {
+    await getCase(this.#pool, id);
+    const [events, steps] = await Promise.all([listCaseHistory(this.#pool, id), listStepControls(this.#pool, id)]);
+    return { events, steps };
+  }
+
+  changeStepControl(id: string, command: ChangeStepControl, by: Actor) {
+    const reason = command.reason.trim();
+    if (!reason) throw new ValidationError('Give a reason for changing this step.');
+    requireSafeFields(reason);
+    return changeStepControl(this.#pool, id, { ...command, reason }, by);
   }
 
   async externalRuns(id: string): Promise<ExternalRun[]> {

@@ -32,6 +32,7 @@ export function externalCase() {
     '/cases/ticket': { id: 'ticket', number: 43, title: 'Add a date filter to workout history', source: 'n8n',
       status: 'open', externalRef: 'FIT-43', url: 'https://example.com/tickets/FIT-43', createdAt: ago(70) },
     '/cases/ticket/external-runs': [externalRun],
+    '/cases/ticket/history': { steps: [], events: [] },
     '/cases/ticket/runs': [{ id: 'earlier', caseId: 'ticket', status: 'interrupted', agentId: 'planner', startedBy: actor,
       createdAt: ago(45), startedAt: ago(45), finishedAt: ago(40), error: 'Server stopped', task: 'Plan the date filter',
       costUsd: null, turns: null, inputTokens: null }],
@@ -52,6 +53,16 @@ export function concurrentCase() {
   ];
   return {
     ...detail, '/cases/ticket/external-runs': workers,
+    '/cases/ticket/history': {
+      steps: [{ step: 'implementation', version: 0, held: false, reason: null }],
+      events: [
+        { seq: 34, at: ago(45), actor: { type: 'system', id: 'runner' }, kind: 'agent.run_started', subjectId: 'earlier', agent: 'planner' },
+        { seq: 35, at: ago(40), actor: { type: 'system', id: 'runner' }, kind: 'agent.run_finished', subjectId: 'earlier', agent: 'planner', status: 'interrupted' },
+        { seq: 36, at: ago(16), actor: { type: 'agent', id: 'ticket-worker' }, kind: 'external_run.reported', subjectId: 'external', status: 'running', agent: 'implementer', stage: 'Editing' },
+        { seq: 37, at: ago(12), actor: { type: 'agent', id: 'ticket-worker' }, kind: 'external_run.reported', subjectId: 'check', status: 'running', agent: 'reviewer', stage: 'Reviewing' },
+        { seq: 38, at: ago(4), actor: { type: 'agent', id: 'ticket-worker' }, kind: 'external_run.reported', subjectId: 'check', status: 'waiting', agent: 'reviewer', stage: 'Approval' },
+      ],
+    },
     '/cases/ticket/actions': [{ ...mail, caseId: 'ticket', agentId: 'ticket-worker', id: 'approval',
       reason: 'Confirm which date to use for workouts that cross midnight.',
       payload: { subject: 'Workout date filter', body: 'Hi Sam, should we use the date the workout started or the date it finished?' } }],
@@ -138,8 +149,9 @@ const history = [
 ].map(([type, agentId, reason, how], i) => ({
   action: { ...mail, caseId: 'export', id: 'past-' + i, status: 'executed', type, reason, agentId, revision: 1,
     createdAt: ago(40 + i * 5), riskTier: i === 3 ? 'T2' : 'T1', target: i === 3 ? mail.target : { repo, branch: pull.head },
-    decision: { by: i === 3 ? actor : { type: 'system', id: 'policy-engine' } },
-    payload: {}, execution: { attempts: 1, finishedAt: ago(39 + i * 5),
+    decision: { by: i === 3 ? { type: 'human', id: 'alex' } : { type: 'system', id: 'policy-engine' } },
+    payload: i === 3 ? { subject: 'Workout history export', body: 'Should the CSV include the date and duration of every workout?' } : {},
+    execution: { attempts: 1, finishedAt: ago(39 + i * 5),
       result: i === 0 ? { number: 17, url: pull.url } : { simulated: i === 2 } } },
   undo: { state: 'possible', how, restores: i !== 3, accepts: i === 3 ? ['body'] : [] },
 }));
@@ -168,7 +180,10 @@ export function tourResponses(): Record<string, unknown> {
   })) };
   return {
     '/catalog': catalog.specs().map(spec => ({
-      ...spec, undo: catalog.undoMethod(spec.type), undoable: catalog.canUndo(spec.type),
+      ...spec, undoable: catalog.canUndo(spec.type),
+      undo: spec.type === 'pr.merge' ? { how: 'Pushes a commit to the base branch that reverts the merge', restores: false }
+        : catalog.undoMethod(spec.type),
+      connectorId: spec.type === 'policy.change' ? 'policy' : spec.type.startsWith('pr.') ? 'github' : 'outbox',
       mode: spec.type === 'policy.change' ? 'internal' : spec.type.startsWith('pr.') ? 'real' : 'simulated',
     })),
     '/auth/session': { user: { displayName: 'Alex Taylor', role: 'admin', id: 'alex' }, tenant: { id: 'fitness', name: 'Fitness Studio' } },
@@ -193,6 +208,17 @@ export function tourResponses(): Record<string, unknown> {
     '/cases/request/messages': [], '/cases/request/actions': [revisedMail], '/cases/policy/messages': [], '/cases/policy/actions': [change],
     '/cases/export': cases[1], '/cases/export/actions': [merge, ...history.map(item => item.action)],
     '/cases/export/messages': [], '/cases/export/rollback': history, '/cases/export/runs': [],
+    '/cases/theme/history': { steps: [], events: [] },
+    '/cases/export/history': { steps: [], events: [
+      { seq: 310, at: ago(60), actor: { type: 'agent', id: 'intake' }, kind: 'case.opened', subjectId: 'export' },
+      { seq: 311, at: ago(58), actor: { type: 'agent', id: 'ticket-worker' }, kind: 'external_run.reported', subjectId: 'one', agent: 'clarifier', stage: 'Reading the brief', status: 'running' },
+      { seq: 312, at: ago(55), actor: { type: 'human', id: 'alex' }, kind: 'action.approved', subjectId: 'past-3', revision: 1, comment: 'Include the workout date and duration.' },
+      { seq: 313, at: ago(51), actor: { type: 'agent', id: 'ticket-worker' }, kind: 'external_run.reported', subjectId: 'one', agent: 'planner', stage: 'Planning', status: 'running' },
+      { seq: 314, at: ago(48), actor: { type: 'agent', id: 'ticket-worker' }, kind: 'external_run.reported', subjectId: 'one', agent: 'implementer', stage: 'Writing tests', status: 'running' },
+      { seq: 315, at: ago(39), actor: { type: 'system', id: 'executor' }, kind: 'action.executed', subjectId: 'past-0', mode: 'real' },
+      { seq: 316, at: ago(31), actor: { type: 'agent', id: 'ticket-worker' }, kind: 'external_run.reported', subjectId: 'one', agent: 'reviewer', stage: 'Checking changes', status: 'running' },
+      { seq: 317, at: ago(20), actor: { type: 'agent', id: 'ticket-worker' }, kind: 'external_run.reported', subjectId: 'one', agent: 'reviewer', stage: 'Review complete', status: 'succeeded' },
+    ] },
     '/cases/export/external-runs': [], '/cases/theme/external-runs': [],
     '/cases/export/pipeline': { stage: 'Code review', paused: null, triggers: [] },
     '/cases/export/artifacts': [
@@ -214,7 +240,7 @@ export function tourResponses(): Record<string, unknown> {
       openedBy: { type: 'system', id: 'policy-engine' }, createdAt: ago(9), containedAt: ago(7),
       links: [{ type: 'case', id: 'request', caseId: 'request', label: 'TT-42 · Share weekly training summaries' }],
       notes: [{ id: 'note', author: actor, createdAt: ago(5), text: 'Checked the outbox. No duplicate messages were sent.' }] },
-    '/pull-requests/csv/inspect': { pullRequest: pull, live: true, headSha, files, commits: [],
+    '/pull-requests/csv/inspect': { pullRequest: pull, live: true, headSha, files, commits: [], changedFiles: 3, additions: 88, deletions: 6,
       checks: ['Lint', 'CSV export tests', 'Type check'].map((name, i) => ({
         id: i + 1, name, status: 'completed', conclusion: i === 1 ? 'failure' : 'success',
       })), checksOverall: 'failing', planScope: { revision: 3, outside: ['src/date.ts'] },

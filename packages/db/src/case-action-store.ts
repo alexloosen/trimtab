@@ -341,6 +341,7 @@ interface CaseSummaryRow extends CaseRow, ReleaseRow {
   last_activity_at: Date;
   stage: string | null;
   pipeline_paused_at: Date | null;
+  held_steps: string[];
 }
 
 /** Rank before expanding the summaries. A long approval wait must survive a busy day on other cases. */
@@ -362,7 +363,11 @@ export async function listCases(pool: Pool, limit = 100, releaseRepo?: string, r
        SELECT *, row_number() OVER (ORDER BY last_activity_at DESC, id) AS position FROM activity
      )
      SELECT c.*, ranked.action_count, ranked.failed_count, ranked.queued_count, ranked.last_activity_at,
+       ARRAY(SELECT step FROM external_step_controls WHERE case_id = c.id AND held ORDER BY step) AS held_steps,
        (SELECT json_build_object('id', r.id, 'agentId', r.agent_id, 'status', r.status,
+                 'startedBy', json_build_object('type', r.started_by_type, 'id', r.started_by_id),
+                 'trigger', CASE WHEN r.trigger_rule IS NOT NULL THEN
+                   json_build_object('rule', r.trigger_rule, 'pipelineVersion', r.pipeline_version) END,
                  'createdAt', r.created_at, 'startedAt', r.started_at, 'finishedAt', r.finished_at, 'stage', t.stage)
           FROM agent_runs r LEFT JOIN pipeline_triggers t ON t.case_id = r.case_id AND t.run_id = r.id
           WHERE r.case_id = c.id ORDER BY r.created_at DESC, r.id LIMIT 1) AS latest_run,
@@ -382,6 +387,8 @@ export async function listCases(pool: Pool, limit = 100, releaseRepo?: string, r
        ${releaseFields}
      FROM ranked JOIN cases c ON c.id = ranked.id
      WHERE ranked.position <= $1
+        OR c.pipeline_paused_at IS NOT NULL
+        OR EXISTS (SELECT 1 FROM external_step_controls WHERE case_id = c.id AND held)
         OR EXISTS (SELECT 1 FROM agent_runs WHERE case_id = c.id AND status IN ('queued', 'running'))
         OR EXISTS (SELECT 1 FROM external_run_activity WHERE case_id = c.id AND NOT superseded AND status IN ('running', 'waiting'))
      ORDER BY ranked.position`,
@@ -407,6 +414,7 @@ export async function listCases(pool: Pool, limit = 100, releaseRepo?: string, r
     lastActivityAt: row.last_activity_at.toISOString(),
     stage: row.stage,
     pipelinePaused: row.pipeline_paused_at !== null,
+    heldSteps: row.held_steps,
   }));
 }
 

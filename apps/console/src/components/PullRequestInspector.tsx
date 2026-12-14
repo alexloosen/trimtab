@@ -163,11 +163,13 @@ function ReviewForm({
   pullRequestId,
   headSha,
   gate,
+  localOnly,
   onSubmitted,
 }: {
   pullRequestId: string;
   headSha: string | null;
   gate?: PullRequestReviewGate;
+  localOnly: boolean;
   onSubmitted: () => void;
 }) {
   const toast = useToast();
@@ -176,11 +178,18 @@ function ReviewForm({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const approveBlocked = gate?.blocked === true || !headSha;
+  const blocked = busy || (verdict !== 'comment' && !headSha) ||
+    (verdict === 'approve' ? approveBlocked : !body.trim());
 
   async function submit(event: FormEvent) {
     event.preventDefault();
+    if (busy) return;
     if (verdict === 'approve' && approveBlocked) {
       setError(gate?.reason ?? 'Waiting for automated review to finish before approving.');
+      return;
+    }
+    if (verdict !== 'comment' && !headSha) {
+      setError('Refresh and review the current commit.');
       return;
     }
     if (verdict !== 'approve' && !body.trim()) {
@@ -192,7 +201,9 @@ function ReviewForm({
     try {
       const posted = await api.submitPullRequestReview(pullRequestId, { verdict, body: body.trim(), headSha: headSha ?? undefined });
       setBody('');
-      if (posted.kind === 'comment' && verdict !== 'comment') toast.info('GitHub accepted a comment only. No formal review was recorded.');
+      setVerdict('comment');
+      if (localOnly) toast.success('Feedback saved in Trimtab only.');
+      else if (posted.kind === 'comment' && verdict !== 'comment') toast.info('GitHub accepted a comment only. No formal review was recorded.');
       else toast.success(verdict === 'changes_requested' ? 'Changes requested on pull request.' : verdict === 'approve' ? 'Pull request approved.' : 'Comment posted.');
       onSubmitted();
     } catch (e) {
@@ -204,38 +215,29 @@ function ReviewForm({
 
   return (
     <form className="pr-review-form" onSubmit={submit}>
-      <div className="row-between" style={{ gap: 8, flexWrap: 'wrap' }}>
-        <strong className="small">Review from Trimtab</strong>
-        <div className="pr-verdict-group" role="group" aria-label="Review verdict">
-          {(
-            [
-              ['comment', 'Comment'],
-              ['changes_requested', 'Request changes'],
-              ['approve', 'Approve review'],
-            ] as const
-          ).map(([id, label]) => {
-            const disabled = busy || (id !== 'comment' && !headSha) || (id === 'approve' && approveBlocked);
-            return (
-              <button
-                key={id}
-                type="button"
-                className={verdict === id ? 'button small primary' : 'button small'}
-                onClick={() => setVerdict(id)}
-                disabled={disabled}
-                title={id === 'approve' && approveBlocked ? (gate?.reason ?? 'Waiting for automated review') : undefined}
-              >
-                {label}
-              </button>
-            );
-          })}
-        </div>
-      </div>
-      {approveBlocked && (
-        <p className="hint small" style={{ margin: '4px 0 0' }}>
-          {gate?.reason}
-        </p>
-      )}
+      <label className="field">
+        <span>Review outcome</span>
+        <select value={verdict} disabled={busy} onChange={event => {
+          const outcome = event.target.value;
+          if (outcome === 'approve' || outcome === 'changes_requested' || outcome === 'comment') {
+            setVerdict(outcome);
+            setError(null);
+          }
+        }}>
+          <option value="comment">Comment only</option>
+          <option value="changes_requested" disabled={!headSha}>Changes needed</option>
+          <option value="approve" disabled={approveBlocked}>Approve this commit</option>
+        </select>
+      </label>
+      <p className="small muted">
+        {verdict === 'approve' ? 'Approves the current commit as a reviewer. Merging requires a separate decision.'
+          : verdict === 'changes_requested' ? 'Tells the author what to change on this commit. Any merge decision stays separate.'
+          : 'Adds feedback to the pull request without a verdict.'}
+      </p>
+      {localOnly && <p className="hint small">GitHub is not connected. Only people in Trimtab will see this feedback.</p>}
+      {!headSha && <p className="hint small">Only comments are available until the current commit is known.</p>}
       <textarea
+        aria-label="Review feedback"
         rows={3}
         value={body}
         onChange={(e) => setBody(e.target.value)}
@@ -257,9 +259,10 @@ function ReviewForm({
         <button
           type="submit"
           className={verdict === 'changes_requested' ? 'button small danger' : 'button small primary'}
-          disabled={busy || (verdict === 'approve' && approveBlocked)}
+          disabled={blocked}
         >
-          {busy ? 'Submitting…' : verdict === 'changes_requested' ? 'Request changes' : verdict === 'approve' ? 'Submit approval' : 'Post comment'}
+          {busy ? 'Submitting…' : localOnly ? 'Save in Trimtab' : verdict === 'changes_requested' ? 'Request changes'
+            : verdict === 'approve' ? 'Approve pull request' : 'Post comment'}
         </button>
       </div>
     </form>
@@ -273,9 +276,11 @@ function ReviewForm({
 export function PullRequestInspector({
   pull,
   compact = false,
+  embedded = false,
 }: {
   pull: PullRequestWithEvents;
   compact?: boolean;
+  embedded?: boolean;
 }) {
   const { version, bump } = useRefresh();
   const { user } = useSession();
@@ -294,10 +299,19 @@ export function PullRequestInspector({
   const overall = OVERALL_LABEL[data?.checksOverall ?? 'none'];
   const reviewGate = currentPull.reviewGate;
   const reviewBadge = pull.state === 'open' ? reviewBadgeFor(currentPull.reviewStatus, reviewGate) : null;
+  const changed = currentPull.reviewedHeadSha && currentPull.reviewedHeadSha !== currentPull.headSha;
+  const blockers = [
+    changed && (reviewGate?.reviewerActive ? 'The commit changed. Automated review is running.'
+      : 'The commit changed. Request a fresh review.'),
+    !changed && reviewGate?.blocked && (reviewGate.reason ?? 'Waiting for automated review.'),
+    data?.protection?.blocker,
+  ].filter((reason): reason is string => !!reason);
   const prBody = data?.body?.trim() || null;
   const longPrBody = Boolean(prBody && (prBody.length > 260 || prBody.split('\n').length > 5));
   const visibleFiles = selectedFile === '__all__' ? files : files.filter((file) => file.filename === selectedFile);
-  const mayReview = canWork(user, 'approver', pull.repo) && pull.state === 'open';
+  const mayReview = canWork(user, 'approver', pull.repo) && pull.state === 'open' && currentPull.state === 'open';
+  const review = <ReviewForm key={currentPull.headSha} headSha={currentPull.headSha} pullRequestId={pull.id}
+    gate={reviewGate} localOnly={data?.live === false && data.error === null} onSubmitted={bump} />;
 
   return (
     <article className={compact ? 'pr-inspector compact' : 'card message pr-inspector'}>
@@ -323,11 +337,13 @@ export function PullRequestInspector({
         {data?.live && (
           <>
             <span className={`badge ${overall.cls}`}>{overall.text}</span>
-            <span className="diff-stats small">
-              <span>{data.changedFiles} {data.changedFiles === 1 ? 'file' : 'files'}</span>
-              <span className="diff-stat-add">+{data.additions}</span>
-              <span className="diff-stat-del">−{data.deletions}</span>
-            </span>
+            {data.changedFiles !== undefined && (
+              <span className="diff-stats small">
+                <span>{data.changedFiles} {data.changedFiles === 1 ? 'file' : 'files'}</span>
+                {data.additions !== undefined && <span className="diff-stat-add">+{data.additions}</span>}
+                {data.deletions !== undefined && <span className="diff-stat-del">−{data.deletions}</span>}
+              </span>
+            )}
           </>
         )}
         <a className="small muted" href={pull.url} target="_blank" rel="noreferrer">
@@ -345,24 +361,19 @@ export function PullRequestInspector({
           <a href={githubCommitUrl(pull.repo, currentPull.headSha)} target="_blank" rel="noreferrer"><code>{currentPull.headSha}</code></a>
         ) : 'unknown'} · Reviewed commit <code>{currentPull.reviewedHeadSha ?? 'none'}</code>
       </p>
-      {currentPull.reviewedHeadSha && currentPull.reviewedHeadSha !== currentPull.headSha && (
-        <p className="callout warn">The commit changed. Request a fresh review.</p>
+      {blockers.length > 0 && (
+        <div className="callout warn small">
+          {[...new Set(blockers)].map(reason => <div key={reason}>{reason}</div>)}
+        </div>
       )}
-      {currentPull.reviewSummary && <p>Reviewer findings · {currentPull.reviewSummary}</p>}
-      {data?.protection && (
-        <p className={data.protection.blocker ? 'callout warn' : 'hint'}>
-          {data.protection.blocker ?? 'Required GitHub checks and independent review passed for this commit.'}
-        </p>
+      {currentPull.reviewSummary && (reviewGate?.blocked || currentPull.reviewStatus !== 'changes_requested' || pull.state !== 'open') &&
+        <p>Reviewer findings · {currentPull.reviewSummary}</p>}
+      {data?.protection && !data.protection.blocker && (
+        <p className="hint">Required GitHub checks and independent review passed for this commit.</p>
       )}
       {data?.live && <p className="small">{data.planScope
         ? `Approved plan revision ${data.planScope.revision} · ${data.planScope.outside.length} ${data.planScope.outside.length === 1 ? 'path' : 'paths'} outside scope ${data.planScope.outside.join(', ')}`
         : 'No approved plan with file scope is available for comparison.'}</p>}
-      {reviewGate?.blocked && (
-        <div className="callout info small" style={{ marginTop: 8 }}>
-          <strong>{reviewGate.reviewerActive ? 'Automated review in progress' : 'Waiting for automated review'}:</strong>{' '}
-          {reviewGate.reason}
-        </div>
-      )}
       {!reviewGate?.blocked && currentPull.reviewStatus === 'changes_requested' && pull.state === 'open' && (
         <div className="callout warn small" style={{ marginTop: 8 }}>
           <strong>Changes requested by automated review{currentPull.reviewedBy ? ` (${currentPull.reviewedBy})` : ''}:</strong>{' '}
@@ -381,6 +392,7 @@ export function PullRequestInspector({
       )}
 
       {inspection.loading && !data && <p className="muted small">Loading diff and CI checks…</p>}
+      {inspection.error && <p role="alert" className="callout warn">Pull request details unavailable. Check GitHub before deciding.</p>}
       {data?.error && <p className="muted small">Could not load live diff from GitHub: {data.error}</p>}
 
       {data?.live && checks.length > 0 && <ChecksList checks={checks} />}
@@ -486,7 +498,12 @@ export function PullRequestInspector({
 
       {!compact && events.length === 0 && !data?.live && <p className="muted small">No comments or reviews yet.</p>}
 
-      {mayReview && <ReviewForm key={currentPull.headSha} headSha={currentPull.headSha} pullRequestId={pull.id} gate={reviewGate} onSubmitted={bump} />}
+      {mayReview && (embedded ? (
+        <details className="pr-feedback">
+          <summary>Leave pull request feedback</summary>
+          {review}
+        </details>
+      ) : review)}
     </article>
   );
 }
@@ -515,5 +532,5 @@ export function ActionPullRequestPreview({
   );
   const matched = pull ?? pulls.data?.find((candidate) => candidate.repo === repo && candidate.number === prNumber) ?? null;
   if (!matched) return null;
-  return <PullRequestInspector pull={matched} compact={compact} />;
+  return <PullRequestInspector pull={matched} compact={compact} embedded />;
 }

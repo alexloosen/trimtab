@@ -204,8 +204,10 @@ test('a fresh Windows installation keeps both HTTPS sessions and the invoice acr
     for (const page of [admin, auditor]) {
       await page.goto(caseUrl);
       await page.getByText('Shared invoice', { exact: true }).first().waitFor();
-      await page.getByText(/Workflow · Workflow started/).waitFor();
+      await page.locator('.case-activity').getByText(/Workflow · Workflow started/).waitFor();
+      await page.getByRole('tab', { name: /Actions & Undo/ }).click();
       assert.equal(await page.getByText('Restart or delete').count(), page === admin ? 1 : 0);
+      await page.getByRole('tab', { name: /Overview/ }).click();
     }
 
     const settings = () => manage<{ startedAt: string; variables: { name: string }[] }>('GET', '/settings');
@@ -220,7 +222,7 @@ test('a fresh Windows installation keeps both HTTPS sessions and the invoice acr
     assert.ok((await settings()).variables.some(v => v.name === 'HANDOVER'));
     await report('POST', path + '/report', { runId: run.externalRunId, sequence: 2, event: 'progress' });
     for (const page of [admin, auditor]) {
-      await page.getByText(/Workflow · Processing/).waitFor();
+      await page.locator('.case-activity').getByText(/Workflow · Processing/).waitFor();
       await page.close();
     }
     await report('POST', path + '/report', { runId: run.externalRunId, sequence: 3, event: 'succeeded' });

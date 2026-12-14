@@ -690,6 +690,13 @@ test('in-console PR inspection returns files, unified diffs, commits, and CI che
   assert.equal(humanReviews.length, 1);
   assert.equal(humanReviews[0]?.payload.verdict, 'changes_requested');
   assert.ok(audit.some(entry => entry.eventType === 'pull_request.comment' && entry.actor.type === 'human'));
+  const { events } = await services.cases.history(caseId);
+  const feedback = events.filter(entry => entry.subjectId === tracked.id && entry.actor.type === 'human');
+  assert.deepEqual(feedback.map(entry => [entry.kind, entry.verdict, entry.comment]), [
+    ['pull_request.review', 'changes_requested', reviewEvent.body],
+    ['pull_request.comment', null, fallback.body],
+  ]);
+  assert.doesNotMatch(JSON.stringify(humanReviews), /Please add a unit test/);
 
   // Role guard check over HTTP: auditor can inspect, cannot submit review.
   const inspectRes = await api.inject({ method: 'GET', url: `/api/pull-requests/${tracked.id}/inspect` }, 'auditor');

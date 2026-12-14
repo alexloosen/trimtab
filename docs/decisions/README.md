@@ -62,6 +62,7 @@ One short record per decision a newcomer would otherwise question. Records are n
 | [0056](0056-chat-ownership.md) | Verify the owner of each approval account | Accepted |
 | [0057](0057-docker-staging.md) | Deploy one tested image to Docker staging | Accepted |
 | [0058](0058-lan-pairing.md) | Start locally and pair Windows desktops on a trusted LAN | Accepted |
+| [0059](0059-case-oversight.md) | Read case milestones from the audit and hold new step claims | Accepted |
 
 ## Template
 

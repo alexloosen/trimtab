@@ -36,7 +36,7 @@ async function tour(page: Page, url: string, theme: string) {
       'agent-assignments': 1270, 'live-cases': 920, 'activity-phone': 750, 'external-activity-phone': 860,
       workflows: 1510, 'workflow-status': 850,
     };
-    await page.setViewportSize({ width: name.endsWith('-phone') ? 390 : 1360, height: height[name] ?? 900 });
+    await page.setViewportSize({ width: name.endsWith('-phone') ? 390 : name === 'case-overview' ? 1920 : 1360, height: height[name] ?? 900 });
     if (heading) {
       await page.getByText(heading, { exact: true }).first().evaluate(element => {
         window.scrollBy(0, element.getBoundingClientRect().top - (element.textContent === 'Actions' ? 152 : 92));
@@ -71,21 +71,30 @@ async function tour(page: Page, url: string, theme: string) {
     await capture('pull-review');
     await open('cases/export');
     await page.getByText(/Implemented · Awaiting merge/).waitFor();
+    await page.getByText('Include the workout date and duration.').waitFor();
     await page.getByText(/1 path outside scope/).first().waitFor();
     await capture('case-overview');
+    await page.getByRole('button', { name: /My decisions/ }).click();
+    await page.getByText('View proposal', { exact: true }).click();
+    await page.getByText('Should the CSV include the date and duration of every workout?').waitFor();
+    await capture('case-decision', 'Work history');
     await page.getByRole('tab', { name: /Actions & Undo/ }).click();
     await page.getByText('Rollback preview').waitFor();
     await capture('case-actions', 'Actions');
     await capture('case-undo', 'Rollback preview');
     await page.getByRole('tab', { name: /Timeline/ }).click();
     await page.getByText('Event details').first().click();
-    await capture('case-timeline', 'Straight from the audit log: who did what, under which policy version.');
+    await capture('case-timeline', 'All recorded events and policy versions, newest first. Overview shows the main steps in working order.');
     await open('cases/ticket');
     await page.getByRole('region', { name: 'External activity' }).getByText(/implementer/).waitFor();
     await page.getByRole('button', { name: 'Inspect runs' }).waitFor();
     await capture('external-activity');
     await capture('external-activity-phone');
     await page.setViewportSize({ width: 1360, height: 900 });
+    await page.getByRole('button', { name: 'Pause new starts' }).click();
+    await page.getByRole('dialog').getByLabel('Reason for this change').fill('Check the first result before starting more work.');
+    await capture('case-hold');
+    await page.keyboard.press('Escape');
     await open('cases/theme');
     await page.getByText('staging · verified').click();
     await capture('delivery');

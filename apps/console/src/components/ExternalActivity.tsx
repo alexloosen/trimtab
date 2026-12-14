@@ -14,6 +14,7 @@ const badges: Record<ExternalRunStatus, string> = {
 
 interface Evidence {
   mayReconcile: boolean;
+  stale: boolean;
   actions: Action[];
   pulls: PullRequest[];
   artifacts: CaseArtifact[];
@@ -38,6 +39,7 @@ function AttemptDetails({ run, evidence }: { run: ExternalRun; evidence: Evidenc
         <details key={action.id} className="small">
           <summary><strong>{action.type}</strong> · {action.status}</summary>
           <p>{action.reason}</p>
+          {action.execution?.connectorId && <p>Executor · {action.execution.connectorId}</p>}
           <p className="muted">Action <code>{action.id}</code></p>
         </details>
       ))}
@@ -85,11 +87,16 @@ function Reconcile({ run }: { run: ExternalRun }) {
 }
 
 function Report({ run, evidence }: { run: ExternalRun; evidence: Evidence }) {
+  const online = useOnline();
+  const stale = evidence.stale || !online;
+  const lost = !stale && contactLost(run);
   return (
     <div className="external-report">
       <div className="row-between">
         <div className="row">
-          <span className={`badge ${badges[run.status]}`}>{run.status[0]?.toUpperCase()}{run.status.slice(1)}</span>
+          <span className={`badge ${lost ? 'status-queued' : badges[run.status]}`}>
+            {stale && 'Last known · '}{lost ? 'Contact lost' : run.status[0]?.toUpperCase() + run.status.slice(1)}
+          </span>
           <strong>{run.reportedAgent ?? 'Workflow'}{run.stage && ` · ${run.stage}`}</strong>
           {!run.reportedAgent && isExternalRunActive(run.status) && <span>Agent status unknown</span>}
           {run.skipReason && <span>{run.skipReason.replaceAll('_', ' ')}</span>}
@@ -99,13 +106,24 @@ function Report({ run, evidence }: { run: ExternalRun; evidence: Evidence }) {
       </div>
       <p className="muted small">
         Reported by {run.reporterId}
+        {run.details?.workflowId && <> · Workflow {run.details.workflowId}</>}
         {run.startedAt && <> · Workflow started <Time iso={run.startedAt} /></>}
         {' · Execution '}{run.executionUrl
           ? <a href={run.executionUrl} target="_blank" rel="noreferrer">{run.executionId}</a>
           : <code>{run.executionId}</code>} · Attempt {run.attempt} · Report {run.sequence}
       </p>
+      {run.claim && <p className="small">Step {run.claim.step} · Request {run.claim.requestRevision}
+        {run.claim.outcome === 'start' && ' · Start granted by Trimtab'}</p>}
+      <details className="small">
+        <summary>What can start or stop this work?</summary>
+        <p>The external workflow controls the trigger. Its schedule and current ticket conditions are unknown to Trimtab.</p>
+        <p>{run.claim
+          ? 'This workflow asks Trimtab before starting the step. Pausing new starts leaves existing work and authorized actions in place.'
+          : 'No start check was recorded for this attempt. Reporting activity alone gives Trimtab no control over the next start.'}</p>
+        {isExternalRunActive(run.status) && <p>Stop this execution at the source. Check the result there before retrying.</p>}
+      </details>
       <AttemptDetails run={run} evidence={evidence} />
-      {evidence.mayReconcile && <Reconcile key={run.sequence} run={run} />}
+      {!stale && evidence.mayReconcile && <Reconcile key={run.sequence} run={run} />}
     </div>
   );
 }
@@ -127,7 +145,7 @@ function CurrentReport({ run, stale }: { run: ExternalRunSummary; stale: boolean
         <span>Last confirmed <Time iso={run.lastConfirmedAt} /></span>
       </div>
       <div className="small muted">
-        Reported by {run.reporterId} · {run.executionUrl
+        Reported by {run.reporterId}{run.details?.workflowId && <> · Workflow {run.details.workflowId}</>} · {run.executionUrl
           ? <a href={run.executionUrl} target="_blank" rel="noreferrer">Open {run.executionId}</a>
           : run.executionId} · Attempt {run.attempt}
       </div>
@@ -155,7 +173,7 @@ export function ExternalRunHistory({ runs, ...evidence }: Evidence & { runs: Ext
   return (
     <section className="card card-pad stack-sm">
       <h2>External workflows</h2>
-      <p className="muted small">Trimtab observes these workflows. Use the source system to stop them. See Timeline for earlier reports.</p>
+      <p className="muted small">For steps that check with Trimtab, pause new starts under Current activity. See Work history for earlier stages.</p>
       {runs.map(run => <Report key={run.id} run={run} evidence={evidence} />)}
     </section>
   );

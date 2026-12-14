@@ -84,6 +84,9 @@ test('Observe verifies the reporter, groups executions, records coverage and ref
   const first = await w.start(1);
   assert.equal(first.statusCode, 200, first.body);
   const { caseId, externalRunId } = first.json();
+  const history = await services.cases.history(caseId);
+  assert.equal(history.events.at(-1)?.connection, mapping.name);
+  assert.deepEqual(history.steps, [], 'reporting alone cannot offer a hold');
   assert.equal((await w.post('propose', { runId: externalRunId })).statusCode, 403);
   assert.equal((await w.start(2)).json().caseId, caseId);
   const other = (await w.start(3, { ...sample, number: 'INV-43' })).json();
@@ -121,6 +124,7 @@ test('a write requires a verified return path, and a lost acknowledgement or a f
   await w.enable();
   const first = (await w.start(4, input)).json();
   assert.equal(first.outcome, 'start');
+  assert.equal((await services.cases.history(first.caseId)).steps[0]?.name, mapping.name);
   const propose = () => w.post('propose', { runId: first.externalRunId });
   const proposal = await propose();
   assert.equal(proposal.statusCode, 200, proposal.body);

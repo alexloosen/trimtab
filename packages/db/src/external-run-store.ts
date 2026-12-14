@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import {
   acceptsExternalReport, ConflictError, isExternalRunActive, NotFoundError, PermissionError, stepClaimOutcome,
   type ActionStatus, type Actor, type ExternalRun, type ExternalRunDetails, type ExternalRunReport, type ExternalRunStatus,
-  type PreviousStep, type StepClaim, type StepClaimRequest, type StepClaimResult,
+  type ChangeStepControl, type PreviousStep, type StepClaim, type StepClaimRequest, type StepClaimResult,
 } from '@trimtab/core';
 import { appendAudit } from './audit-store.ts';
 import { reconcileGuidedWrite } from './execution-store.ts';
@@ -194,6 +194,38 @@ async function assertCanStart(client: PoolClient, reporterId: string) {
   if ((await getSwitches(client)).halt) throw new ConflictError('Trimtab is halted. No new work can start.');
 }
 
+/** Take the same case lock as a claim. A hold affects future grants only, never work already granted. */
+export async function changeStepControl(pool: Pool, caseId: string, command: ChangeStepControl, by: Actor) {
+  const { step, held, reason, version } = command;
+  return withTransaction(pool, async client => {
+    const parent = await client.query('SELECT id FROM cases WHERE id = $1 FOR NO KEY UPDATE', [caseId]);
+    if (!parent.rowCount) throw new NotFoundError('Case', caseId);
+    const grant = await client.query(
+      "SELECT 1 FROM external_runs WHERE case_id = $1 AND claim_step = $2 AND claim_outcome = 'start' LIMIT 1",
+      [caseId, step],
+    );
+    if (!grant.rowCount) throw new ConflictError('Only a step that uses claims on this case can be held.');
+    const current = await client.query<{ held: boolean; version: number }>(
+      'SELECT held, version FROM external_step_controls WHERE case_id = $1 AND step = $2', [caseId, step],
+    );
+    const prior = current.rows[0] ?? { held: false, version: 0 };
+    if (version !== prior.version || held === prior.held) {
+      throw new ConflictError('The step changed. Review the current state before trying again.');
+    }
+    await client.query(
+      `INSERT INTO external_step_controls (case_id, step, held, reason, version) VALUES ($1, $2, $3, $4, $5)
+       ON CONFLICT (case_id, step) DO UPDATE SET held = excluded.held, reason = excluded.reason, version = excluded.version`,
+      [caseId, step, held, reason, version + 1],
+    );
+    const updated = { step, held, reason, version: version + 1 };
+    await appendAudit(client, {
+      actor: by, eventType: held ? 'external_step.held' : 'external_step.resumed',
+      caseId, subject: { type: 'case', id: caseId }, payload: updated,
+    });
+    return updated;
+  });
+}
+
 export async function claimExternalStep(
   pool: Pool, caseId: string, reporterId: string, request: StepClaimRequest, binding?: WorkflowBinding,
 ): Promise<StepClaimResult> {
@@ -210,16 +242,21 @@ export async function claimExternalStep(
     }
 
     const owner = await previousStep(client, caseId, reporterId, request);
-    const outcome = stepClaimOutcome(requestRevision, owner);
+    const eligible = stepClaimOutcome(requestRevision, owner);
     if (previous?.attempt === attempt) {
       // Replaying the winning request must never hand out permission to call the worker twice.
-      return { outcome: outcome === 'start' ? 'needs_reconciliation' : outcome };
+      return { outcome: eligible === 'start' ? 'needs_reconciliation' : eligible };
     }
+    // Older clients already stop on needs_reconciliation. Keep the specific reason in the report.
+    const held = eligible === 'start' && (await client.query(
+      'SELECT 1 FROM external_step_controls WHERE case_id = $1 AND step = $2 AND held', [caseId, step],
+    )).rowCount !== 0;
+    const outcome = held ? 'needs_reconciliation' : eligible;
     if (outcome === 'start') await assertCanStart(client, reporterId);
     const report: ExternalRunReport = {
       executionId, attempt, sequence: 1, ...(workflowId && { details: { workflowId } }),
       ...(outcome === 'start' ? { status: 'running', stage: binding ? 'Workflow started' : 'Preparing worker' }
-        : { status: 'skipped', skipReason: outcome }),
+        : { status: 'skipped', skipReason: outcome, ...(held && { stage: 'Held by operator' }) }),
     };
     acceptsExternalReport(previous, report);
     const externalRunId = await saveReport(client, caseId, reporterId, report, { step, requestRevision, outcome },

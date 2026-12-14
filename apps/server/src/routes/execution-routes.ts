@@ -10,7 +10,8 @@ export const executionRoutes: FastifyPluginAsync = async (api) => {
     const { actions: { catalog }, execution, projects } = servicesOf(request);
     return catalog.specs().filter(spec => projects.allowsActionType(spec.type)).map((spec) => {
       const method = catalog.undoMethod(spec.type);
-      return { ...spec, mode: execution.modeFor(spec.type), readOnly: spec.readOnly === true, undoable: catalog.canUndo(spec.type), undo: method && { how: method.how, restores: method.restores } };
+      return { ...spec, connectorId: catalog.connectorFor(spec.type).id, mode: execution.modeFor(spec.type),
+        readOnly: spec.readOnly === true, undoable: catalog.canUndo(spec.type), undo: method && { how: method.how, restores: method.restores } };
     });
   });
 

@@ -12,6 +12,7 @@ export * from './contracts.ts';
 export * from './role-improvements.ts';
 export * from './guardrails.ts';
 export * from './external-runs.ts';
+export * from './case-history.ts';
 export * from './workflows.ts';
 
 /** T0 read · T1 internal and reversible · T2 visible outside or hard to undo · T3 critical. See docs/concepts.md. */
@@ -373,7 +374,8 @@ export function externalLinkLabel(url: string | null, externalRef: string | null
   return { provider: 'Ticket', label: externalRef || url || 'External link' };
 }
 
-export type ManagedRunSummary = Pick<AgentRun, 'id' | 'agentId' | 'status' | 'createdAt' | 'startedAt' | 'finishedAt'> & {
+export type ManagedRunSummary = Pick<AgentRun,
+  'id' | 'agentId' | 'status' | 'createdAt' | 'startedAt' | 'finishedAt' | 'runnerState' | 'startedBy' | 'trigger'> & {
   stage: string | null;
 };
 
@@ -400,6 +402,8 @@ export interface CaseSummary extends Case {
   /** Where the pipeline has taken the case: the stage of the last rule that started a run. */
   stage: string | null;
   pipelinePaused: boolean;
+  /** External steps for which new claims are on hold. Existing runs may still be active. */
+  heldSteps?: string[];
 }
 
 export const TRIGGER_STATUSES = ['pending', 'started', 'skipped'] as const;
@@ -652,6 +656,8 @@ export interface ContextPack extends ContextPackRef {
 }
 
 export interface AgentRun {
+  /** Presence of the local run controller at read time. This is not a heartbeat from the model. */
+  runnerState?: 'tracking' | 'stopping' | 'unconfirmed';
   id: string;
   caseId: string;
   /** The agent, which is also its role: `agents/roles/<agentId>.md`. */

@@ -145,7 +145,8 @@ test('proposals are checked against the catalog before the policy sees them', as
 });
 
 test('the catalog is readable for everyone logged in', async () => {
-  const specs = (await api.inject({ method: 'GET', url: '/api/catalog' }, 'auditor')).json<(ActionTypeSpec & { undoable: boolean })[]>();
+  const specs = (await api.inject({ method: 'GET', url: '/api/catalog' }, 'auditor')).json<(ActionTypeSpec & { undoable: boolean; connectorId: string })[]>();
+  assert.equal(specs.find(s => s.type === 'ticket.create')?.connectorId, 'outbox');
   const types = specs.filter((s) => !s.type.endsWith('.undo')).map((s) => s.type);
   // The reference pipeline's types, simulated, and Trimtab's own policy.change (ADR 0019).
   assert.deepEqual(types, [...new OutboxConnector().actionTypes.map((s) => s.type), 'policy.change'].sort());

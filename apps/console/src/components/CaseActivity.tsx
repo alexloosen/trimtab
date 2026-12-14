@@ -3,25 +3,31 @@ import { caseReference } from '@trimtab/core/domain';
 import { ApiError } from '../api.ts';
 import { activeCount, caseProgress, elapsed, type Activity } from '../lib/case-progress.ts';
 import type { Resource } from '../lib/resource.ts';
+import { useOnline } from '../lib/resource.ts';
 import { ExternalActivity } from './ExternalActivity.tsx';
 import { Time } from './values.tsx';
 
 function ManagedActivity({ run, stale }: { run: ManagedRunSummary; stale: boolean }) {
   const queued = run.status === 'queued';
+  const missing = run.runnerState === 'unconfirmed';
+  const stopping = run.runnerState === 'stopping';
   const confirmed = run.startedAt ?? run.createdAt;
   return (
     <div className="activity-run">
       <div className="row">
-        <span className={queued ? 'badge status-queued' : 'badge status-executing'}>
-          {stale && 'Last known · '}{queued ? 'Queued' : 'Running'}
+        <span className={queued || missing || stopping ? 'badge status-queued' : 'badge status-executing'}>
+          {stale && 'Last known · '}{queued ? 'Queued' : missing ? 'Run unconfirmed' : stopping ? 'Stopping' : 'Running'}
         </span>
         <strong>{run.agentId} · {run.stage ?? (queued ? 'Waiting for worker' : 'Managed run')}</strong>
       </div>
       <div className="row small activity-times">
-        {!stale && <span>{elapsed(confirmed)} {queued ? 'in queue' : 'elapsed'}</span>}
-        <span>Last confirmed <Time iso={confirmed} /></span>
+        {!stale && !missing && <span>{elapsed(confirmed)} {queued ? 'in queue' : 'elapsed'}</span>}
+        <span>{queued ? 'Queued' : 'Started'} <Time iso={confirmed} /></span>
       </div>
-      <div className="muted small">Managed by Trimtab · {queued ? 'Waiting for a worker' : 'Inspect runs for output'}</div>
+      <div className="muted small">Managed by Trimtab
+        {run.trigger ? ' · Rule ' + run.trigger.rule : run.startedBy && ' · Started by ' + run.startedBy.id}
+        {missing && ' · No active controller found. Check the worker before retrying.'}
+      </div>
     </div>
   );
 }
@@ -63,13 +69,14 @@ export function CaseActivity({ item, stale = false, onRecovery }: {
   onRecovery?: () => void;
 }) {
   const { external, managed, decision, stage, hints } = caseProgress(item);
+  const online = useOnline();
   return (
     <div className="case-activity">
       <ExternalActivity runs={external} stale={stale} />
-      {managed && <ManagedActivity run={managed} stale={stale} />}
+      {managed && <ManagedActivity run={managed} stale={stale || !online} />}
       {item.delivery && <ReleaseStatus delivery={item.delivery} onRecovery={onRecovery} />}
       {stage && !stale && <strong>{stage}</strong>}
-      {decision && <div className="small"><strong>{decision}</strong> · Check reviewer requirements.</div>}
+      {decision && <div className="small"><strong>{decision}</strong></div>}
       {!stale && hints.map(hint => <p key={hint}>{hint}</p>)}
     </div>
   );

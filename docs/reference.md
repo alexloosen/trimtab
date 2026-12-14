@@ -226,15 +226,24 @@ Pass the UUID as `externalRunId` on `POST /api/actions` or `POST /api/cases/:id/
 
 ### Case activity
 
-Home, Cases and Agents refresh `GET /api/cases` every three seconds. The response includes the 100 most recently active cases plus any older case with a queued or running managed job or a running or waiting external attempt. `lastActivityAt` considers case creation, action updates, managed run transitions, PR updates and accepted external confirmations. Skips and duplicate reports never move a case.
+Home, Cases and Agents refresh `GET /api/cases` every three seconds. The response includes the 100 most recently active cases plus older cases with an open attempt, a paused pipeline or a held step. `lastActivityAt` considers case creation, action updates, managed run transitions, PR updates and accepted external confirmations. Skips and duplicate reports never move a case.
 
-- `latestRun` contains the managed run ID, agent ID, status, timestamps and stage of its own pipeline trigger, or null when no managed run exists.
+- `latestRun` contains the managed run ID, agent ID, status, timestamps, `startedBy`, `trigger` and stage of its own pipeline trigger, or null when no managed run exists. Running managed jobs include `runnerState` in the summary and case run list. Values are `tracking`, `stopping` and `unconfirmed`. Controller presence does not verify model progress.
+- `heldSteps` lists steps with a current [hold](#hold-new-starts). `pipelinePaused` refers only to the built-in pipeline.
 - `externalRuns` contains every open attempt and the last non-skipped outcome. Each entry identifies the reporter, execution, attempt, reported agent, stage, status and receipt times. Only the workflow ID is included from `details`. `executionUrl` uses the configured n8n origin when available.
 - `delivery` has the same shape as `GET /api/cases/:id/delivery`. It includes `separate`, an optional `merged` object with `repo` and `number`, and ordered `events`. A confirmed merge can appear before any release event. Only the pinned CI feed advances [release evidence](#release-evidence).
 
 `GET /api/cockpit` adds up to eight `recentExternalRuns` with a terminal outcome, excluding skips. Home combines these with `recentRuns` from the managed runner and shows the most recent eight across both sources. The case header uses its detail feeds with the [same display rules](decisions/0046-case-activity.md).
 
 **Contact lost** appears after four missed 15-second confirmations for a running external attempt. The elapsed time stops at the last report. Declared waits can last longer. Managed jobs show the time of the last recorded transition. **Console offline** indicates the browser or service connection was interrupted. Resources refresh on reconnect. Losing access clears previous results. Check the original execution before restarting or steering another run.
+
+### Work history
+
+`GET /api/cases/:id/history` requires auditor access to the project. It returns `events` in ascending audit sequence order and `steps` for which Trimtab has granted at least one start on this case. Each event identifies its sequence, time of recording, kind, authenticated actor and subject. External stages include the reported agent, workflow, execution and attempt where known. Human decisions include the recorded reason or matching stored feedback when available. The console filters personal decisions by authenticated human ID.
+
+The [projection](decisions/0059-case-oversight.md) omits repeated confirmations and skipped polls. Use **Audit Timeline** for all events, including policy evaluations, and **Runs & Pipeline** for operational evidence. The time shown is when Trimtab recorded the event. An upstream change that was never reported has no timestamp here.
+
+On cases without external reports, the console also places direct agent proposals in the history by their recorded creation time. An action with a managed run or a human requester is excluded from this fallback. The executor identifies the connector that carried out a write. It gives no evidence about the scheduler or start time of the proposing agent.
 
 ### Workflow recovery
 
@@ -298,13 +307,25 @@ Returns `200` with one of four outcomes. See the [request example](pipeline.md#c
 | `{ "outcome": "start", "externalRunId": "<uuid>" }` | This attempt won the claim. Trimtab recorded sequence 1 as running with no confirmed agent. Continue at sequence 2. Use the UUID to link checks and proposals. |
 | `{ "outcome": "already_running" }` | This revision already has a running or waiting attempt. A missing update never releases it. |
 | `{ "outcome": "already_completed" }` | The PR opened by this revision's attempt has a confirmed merge. Delivery can still be pending or failed. |
-| `{ "outcome": "needs_reconciliation" }` | The earlier outcome lacks proof, work is outstanding on a prior revision or the requested revision is stale and unknown. Inspect the source and case before proceeding. |
+| `{ "outcome": "needs_reconciliation" }` | A hold prevents a new start, the earlier outcome lacks proof, work is outstanding on a prior revision or the requested revision is stale and unknown. Inspect the source and case before proceeding. |
 
 Only `start` allows a worker call. The other outcomes record a standalone `skipped` snapshot with the outcome as `skipReason`. The case returns `claim` with `step`, `requestRevision` and the initial `outcome` on the attempt. Its first `external_run.reported` audit entry contains the same fields. Replaying a skip returns its original outcome. Replaying a grant returns the current non-start outcome. Neither replay refreshes the attempt.
 
 **Completion evidence.** The tracked PR must belong to a real executed publication attached to the winning attempt. Trimtab accepts the watcher's merged state or an executed real merge for the same case, repository and PR number with a 40- or 64-digit hexadecimal commit (`pr.merge` result `sha` or `github.pr.merge` result `mergeCommit`). A later review execution may merge that same PR. A summary, reported success, another PR, queued decision or simulated result cannot establish completion.
 
 Only the original reporter can advance the revision. A higher revision can start after a confirmed merge or after a failed or cancelled attempt with no actions beyond rejected or compensated ones. A later execution of the same revision cannot take over. A new request still goes through action policy. See [ADR 0045](decisions/0045-external-step-claims.md).
+
+### Hold new starts
+
+Read the step and version from [work history](#work-history). A project approver can send `POST /api/cases/:id/step-control` with the following fields.
+
+```json
+{ "step": "implementation", "version": 0, "held": true, "reason": "Investigating a failed build" }
+```
+
+The reason must be nonblank and at most 500 characters. The first version is zero. A successful response contains the step, new state, reason and incremented version. Resume with `held: false`, the current version and a new reason. A stale version, duplicate command or step without a prior grant returns `409`. Reload before deciding again. A timeout leaves the outcome unknown until verified.
+
+Migration 048 stores holds by case and step. They persist across restarts and request revisions. The hold and its `external_step.held` or `external_step.resumed` audit entry commit together. An otherwise eligible poll while held records stage `Held by operator` and returns `needs_reconciliation`. A fresh execution after resumption must still pass all claim checks. Current grants, pending decisions, other steps, the managed pipeline and the source ticket keep their own state. A reporting-only client cannot be held this way.
 
 Malformed input, identity overrides and sensitive identifiers return `400`. Missing or human credentials return `401`. A managed run token, paused agent or attempted ownership change returns `403`. A case outside the tenant returns `404`. A conflicting or superseded attempt, reused execution on another case or new start during a global halt returns `409`.
 
@@ -440,6 +461,8 @@ All routes are under `/api`. Agents authenticate with `Authorization: Bearer <to
 | `POST` · `DELETE` | `/context-packs` · `/context-packs/:name` | admin | Publish a new immutable context pack version (tenant-wide or repo-scoped) or archive an active pack, audited with SHA-256 digest |
 | `GET` | `/cockpit` | auditor | Decisions, managed runs, recent external outcomes, 24h spend and budget, paused agents and 30-day delivery metrics |
 | `GET` | `/cases` | auditor | [Case activity](#case-activity), action counts and release status |
+| `GET` | `/cases/:id/history` | auditor | [Work history](#work-history) and current step controls |
+| `POST` | `/cases/:id/step-control` | approver | [Hold or resume new starts](#hold-new-starts) on one case and step |
 | `GET` | `/cases/:id` · `/cases/:id/actions` · `/cases/:id/artifacts` · `/cases/:id/verifications` | auditor | Case details, actions, structured Git/ticket artifacts, and verification evidence (checks, diff stats, preview URLs, screenshots) |
 | `POST` | `/cases/:id/verifications` | agent or approver | Record a structured verification artifact on a case (run-scoped for agents; also exposed via MCP `report_verification`), audited as `verification.recorded` |
 | `PATCH` | `/cases/:id` | approver | Attach or update a case's external ticket `url` and `externalRef` (e.g. ClickUp or GitHub issue), audited as `case.updated` |

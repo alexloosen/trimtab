@@ -20,7 +20,9 @@ The handover test invokes the packaged launcher in a fresh temporary folder with
 
 How to run Trimtab for a team, on a server of its own or next to the pipeline it governs. The [README](../README.md) covers development; this guide covers an installation people rely on. Attaching an n8n pipeline is described in [pipeline.md](pipeline.md).
 
-Review [controlled trials and recovery](pilot-runbook.md) before upgrading. The [automated rehearsal](roadmap.md#approval-identity) covers migrations 039–047 from a populated build at 038. Older plan reviews, approval links and unpinned merges need fresh review. Stop the previous server before starting this version. The installation requires a direct Postgres session for the ownership lock.
+Review [controlled trials and recovery](pilot-runbook.md) before upgrading. The [automated rehearsal](roadmap.md#case-oversight) covers migrations 039–048 from a populated build at 038. Older plan reviews, approval links and unpinned merges need fresh review. Stop the previous server before starting this version. The installation requires a direct Postgres session for the ownership lock.
+
+Upgrade the server and console together. Migration 048 adds an empty table for [external step holds](reference.md#hold-new-starts). Existing claims, decisions and pending actions keep their state. The upgrade never pauses work automatically. An older server cannot enforce a hold.
 
 ## What runs where
 
@@ -34,7 +36,7 @@ Elsewhere
  └─ the anchor file's disk/share  what exposes a rewritten audit log (ADR 0008)
 ```
 
-Trimtab is one service. It serves the console itself once built, so there is no separate web server, and its background jobs (executor, watchers, breakers, callbacks, anchoring) run in the same process. A small supervisor around it restarts it when an admin presses **Restart now** on the Setup page, and the server brings the database up to date on every start ([ADR 0033](decisions/0033-one-process-that-restarts-itself.md)): once installed, nothing needs a command line.
+Trimtab serves the built console. Its executor, watchers, breakers, callbacks and anchoring run in the same process. With the supervisor running, an administrator of the default tenant can use **Settings → System → Restart server**. Every start brings the database up to date ([ADR 0033](decisions/0033-one-process-that-restarts-itself.md)). A restart affects all tenants.
 
 ## 1. Prerequisites
 
@@ -203,7 +205,7 @@ The final check is read-only and refuses pending migrations. Compare the reporte
 
 ## 8. Updates
 
-For upgrades through migration 047, stop the old service first. Retain the previous build and a restorable backup. Prepare the new build in a separate checkout and follow [Backups and checks](#7-backups-and-checks) before changing the source database. Keep different server versions from running against the same installation.
+For upgrades through migration 048, stop the old service first. Retain the previous build and a restorable backup. Prepare the new build in a separate checkout and follow [Backups and checks](#7-backups-and-checks) before changing the source database. Keep different server versions from running against the same installation. A console built in a running server's checkout can become visible before its API has restarted.
 
 Migration 047 retires chat IDs entered through contact preferences. Set up [signed ownership verification](reference.md#chat-ownership) and use the console until each approver verifies their own account. The optional [Docker staging connector](pilot-runbook.md#docker-staging) requires explicit installation settings and separate operator-provisioned resources.
 

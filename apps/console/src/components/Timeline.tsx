@@ -1,7 +1,8 @@
 import type { Action, AuditEntry, JsonObject } from '@trimtab/core';
 import { commitsIn, isAgentRuntime, RUNTIME_NAMES } from '@trimtab/core/domain';
 import { Commits } from './Commits.tsx';
-import { ActorName, Hash, Json, Time } from './values.tsx';
+import { Fields } from './ActionFields.tsx';
+import { ActorName, Hash, Time } from './values.tsx';
 
 /** The commits an executed step made, from the result it recorded (ADR 0027). */
 function commitsOf(entry: AuditEntry, actions: Map<string, Action>) {
@@ -75,6 +76,8 @@ export function describeEntry(entry: AuditEntry, actions: Map<string, Action>): 
       const trigger = entry.payload.trigger as { rule?: unknown } | null | undefined;
       return `asked agent ${String(entry.payload.agentId)} to work on the case${worksWith(entry)}${trigger ? ` (rule ${String(trigger.rule)})` : ''}`;
     }
+    case 'case.note':
+      return 'left a steering note';
     case 'pipeline.paused':
       return 'paused the case’s pipeline';
     case 'pipeline.resumed':
@@ -83,6 +86,9 @@ export function describeEntry(entry: AuditEntry, actions: Map<string, Action>): 
       return `did not start rule ${String(entry.payload.rule)}: ${String(entry.payload.reason)}`;
     case 'agent.run_started':
       return `started agent ${String(entry.payload.agentId)} with a token for this case`;
+    case 'external_step.held':
+    case 'external_step.resumed':
+      return `${entry.eventType === 'external_step.held' ? 'paused' : 'resumed'} new starts for ${String(entry.payload.step)}. ${String(entry.payload.reason)}`;
     case 'external_run.reported': {
       const { reportedAgent, stage, status, skipReason, attempt } = entry.payload;
       const who = typeof reportedAgent === 'string' ? reportedAgent : 'workflow';
@@ -134,7 +140,7 @@ export function Timeline({ entries, actions }: { entries: AuditEntry[]; actions:
             <details>
               <summary>Event details</summary>
               <Commits commits={commitsOf(entry, actions)} />
-              <Json value={entry.payload} />
+              <Fields value={entry.payload} />
             </details>
             <p className="muted small">
               <Time iso={entry.occurredAt} /> · #{entry.seq}

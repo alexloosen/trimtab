@@ -13,6 +13,9 @@ import type {
   Case,
   CaseArtifact,
   CaseDelivery,
+  CaseHistory,
+  ChangeStepControl,
+  StepControl,
   CasePipeline,
   CaseSummary,
   ChainStatus,
@@ -210,6 +213,7 @@ export interface SetupArea {
 }
 
 export interface CatalogEntry {
+  connectorId: string;
   mode: ExecutionMode;
   type: string;
   description: string;
@@ -334,6 +338,8 @@ export const api = {
   addCaseNote: (caseId: string, note: { text: string; startRole?: string; repo?: string }) =>
     request<{ message: Message; run: AgentRun | null }>('POST', `/cases/${caseId}/notes`, note),
   caseRuns: (id: string) => request<AgentRun[]>('GET', `/cases/${id}/runs`),
+  caseHistory: (id: string) => request<CaseHistory>('GET', `/cases/${id}/history`),
+  changeStepControl: (id: string, command: ChangeStepControl) => request<StepControl>('POST', `/cases/${id}/step-control`, command),
   externalRuns: (id: string) => request<ExternalRun[]>('GET', `/cases/${id}/external-runs`),
   confirmStopped: (run: ExternalRun, evidence: string) => request('POST',
     `/cases/${run.caseId}/external-runs/${run.id}/confirm-stopped`, { sequence: run.sequence, evidence }),

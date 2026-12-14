@@ -1,3 +1,192 @@
+.case-summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  margin-bottom: 12px;
+  overflow-wrap: anywhere;
+}
+
+.case-summary > section {
+  justify-content: flex-start;
+  align-self: stretch;
+}
+
+.case-overview {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 20px;
+  align-items: start;
+}
+
+.case-overview > *,
+.case-overview .section,
+.case-overview .action-card,
+.case-overview .stack,
+.case-summary > * {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+#case-decisions {
+  scroll-margin-top: 100px;
+}
+
+#case-decisions > .section {
+  margin-top: 0;
+}
+
+.case-overview.history-only {
+  max-width: 1000px;
+}
+
+@media (min-width: 1250px) {
+  .case-summary:has([aria-label="Release progress"]) {
+    grid-template-columns: minmax(0, 2fr) minmax(270px, 1fr);
+  }
+
+  .case-overview:not(.history-only) {
+    grid-template-columns: minmax(342px, 32%) minmax(0, 1fr);
+  }
+}
+
+.work-history h2 {
+  margin-bottom: 12px;
+}
+
+.history-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 8px;
+  background: var(--surface-2);
+  margin-bottom: 14px;
+}
+
+.history-filters button {
+  flex: 1 0 auto;
+  border: 0;
+  cursor: pointer;
+  border-radius: var(--radius-sm);
+  padding: 6px 5px;
+  font: inherit;
+  font-weight: 600;
+  font-size: 12px;
+  color: var(--text-secondary);
+  background: transparent;
+}
+
+.history-filters button:hover {
+  color: var(--accent);
+}
+
+.history-filters button[aria-pressed='true'] {
+  background: var(--surface);
+  color: var(--accent);
+  box-shadow: var(--shadow);
+}
+
+.history-day {
+  font-weight: 600;
+  font-size: 12px;
+  color: var(--muted);
+  margin: 16px 0 12px;
+}
+
+.work-history > div > ol {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.work-history > div > ol > li {
+  position: relative;
+  display: grid;
+  grid-template-columns: 26px minmax(0, 1fr);
+  gap: 10px;
+}
+
+.work-history > div > ol > li:not(:last-child) {
+  padding-bottom: 18px;
+}
+
+.work-history > div > ol > li:not(:last-child)::before {
+  content: '';
+  position: absolute;
+  top: 26px;
+  bottom: 0;
+  left: 12px;
+  border-left: 1px solid var(--border-strong);
+}
+
+.history-mark {
+  display: grid;
+  place-items: center;
+  height: 26px;
+  border-radius: 50%;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.history-person .history-mark {
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+
+.history-failed .history-mark {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.history-entry time {
+  float: right;
+  margin: 3px 0 0 8px;
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.history-entry details,
+.history-note {
+  margin-top: 6px;
+}
+
+.history-note {
+  padding: 7px 10px;
+  border-left: 2px solid var(--border-strong);
+  white-space: pre-wrap;
+  background: var(--surface-2);
+}
+
+.step-controls {
+  display: grid;
+  gap: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.step-held {
+  color: var(--warn);
+  font-weight: 600;
+}
+
+@media (max-width: 600px) {
+  .content-case .card-pad,
+  .content-case .action-card {
+    padding: 14px;
+  }
+
+  .content-case .tab-btn {
+    padding: 8px;
+    font-size: 13px;
+  }
+
+  .history-filters button {
+    font-size: 11.5px;
+    padding-inline: 3px;
+  }
+}
+
 .activity-panels {
   margin-bottom: 16px;
 }
@@ -197,12 +386,13 @@
 
 .data-field {
   display: grid;
-  grid-template-columns: minmax(90px, max-content) 1fr;
+  grid-template-columns: minmax(0, 32%) minmax(0, 1fr);
   gap: 12px;
   align-items: baseline;
 }
 
 .data-field dt {
+  overflow-wrap: anywhere;
   color: var(--muted);
   font-size: 13px;
 }
@@ -222,6 +412,12 @@
   border-radius: var(--radius-sm);
   background: var(--surface-2);
   white-space: pre-wrap;
+}
+
+.data-fields ol {
+  list-style: decimal;
+  padding-left: 18px;
+  margin: 0;
 }
 
 .json {

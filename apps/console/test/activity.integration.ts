@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
-import { test } from 'node:test';
+import { beforeEach, test } from 'node:test';
 import { claimNextQueuedRun, createRun, interruptRunningRuns } from '@trimtab/db';
 import { chromium } from 'playwright-core';
 import { SESSION_COOKIE } from '../../server/src/routes/auth.ts';
@@ -10,9 +10,12 @@ import { apiClient, TEST_SETUP, useTestApp } from '../../server/test/helpers.ts'
 // Run separately from the API suite. Both reset the same disposable Postgres database.
 const context = useTestApp({ consoleDir: resolve('apps/console/dist') });
 const api = apiClient(context);
+let url: string;
+beforeEach(async () => {
+  url ??= await context.app.listen({ host: '127.0.0.1', port: 0 });
+});
 
 test('open auditor views pick up both workers and the decision within ten seconds of the first report', async t => {
-  const url = await context.app.listen({ host: '127.0.0.1', port: 0 });
   const token = await api.registerAgent('ticket-worker');
   const { id } = await api.openCase('Add a date filter');
   await api.registerAgent('planner');
@@ -65,6 +68,57 @@ test('open auditor views pick up both workers and the decision within ten second
   const elapsed = Date.now() - started;
   t.diagnostic(`All ${pages.length} views updated in ${elapsed} ms`);
   assert.ok(elapsed < 10_000);
+  for (const [index, page] of pages.entries()) {
+    if (views[index]?.path !== 'cases/' + id) continue;
+    const history = page.getByRole('region', { name: 'Work history' });
+    await history.getByText(/reviewer · waiting/).waitFor();
+    assert.match(await history.innerText(), /planner · Started.*planner · interrupted.*implementer · Editing.*reviewer · Reviewing.*reviewer · waiting/s);
+  }
   assert.deepEqual((await context.services.runs.ofCase(id)).map(run => run.status), ['interrupted']);
+  assert.equal((await api.verify()).ok, true);
+});
+
+test('a hold from the case survives reload, blocks the next poll and remains in my decisions', async t => {
+  const browser = await chromium.launch(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' });
+  t.after(() => browser.close());
+  const token = await api.registerAgent('ticket-worker');
+  const { id: ticket } = await api.openCase('Check a ticket that remains eligible');
+  const base = url + '/api/cases/' + ticket;
+  const headers = { authorization: 'Bearer ' + token, 'content-type': 'application/json' };
+  async function poll(executionId: string, requestRevision: number) {
+    const response = await fetch(base + '/external-claims', {
+      method: 'POST', headers,
+      body: JSON.stringify({ step: 'implementation', executionId, attempt: 1, requestRevision }),
+    });
+    assert.equal(response.status, 200);
+    return (await response.json() as { outcome: string }).outcome;
+  }
+  assert.equal(await poll('n8n:900', 1), 'start');
+  const operator = await browser.newPage({ viewport: { width: 1920, height: 1080 }, colorScheme: 'light' });
+  operator.setDefaultTimeout(10_000);
+  await operator.context().addCookies([{ name: SESSION_COOKIE, value: context.sessions.approver, url }]);
+  await operator.route('**/*', route => new URL(route.request().url()).origin === url ? route.continue() : route.abort());
+  await operator.goto(url + '/#/cases/' + ticket);
+  const dialog = operator.getByRole('dialog');
+  const history = operator.getByRole('region', { name: 'Work history' });
+  const setHold = async (label: string, reason: string) => {
+    await operator.getByRole('button', { name: label }).click();
+    await dialog.getByLabel('Reason for this change').fill(reason);
+    await dialog.getByRole('button', { name: label }).click();
+    await history.getByText(reason).waitFor();
+  };
+  await setHold('Pause new starts', 'Inspect before another poll');
+  await operator.reload();
+  await history.getByRole('button', { name: /My decisions/ }).click();
+  await history.getByText('Inspect before another poll').waitFor();
+  const stopped = await fetch(base + '/external-runs', {
+    method: 'POST', headers,
+    body: JSON.stringify({ executionId: 'n8n:900', attempt: 1, sequence: 2, status: 'failed' }),
+  });
+  assert.equal(stopped.status, 200);
+  assert.equal(await poll('n8n:901', 2), 'needs_reconciliation');
+  await setHold('Resume new starts', 'The source execution is stopped');
+  assert.equal(await poll('n8n:902', 2), 'start');
+  assert.equal(await poll('n8n:903', 2), 'already_running');
   assert.equal((await api.verify()).ok, true);
 });

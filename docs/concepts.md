@@ -42,6 +42,10 @@ The deployment owner can require two people to approve particular operations, ev
 
 ## Case content and audit evidence
 
+The overview answers two questions. **Current activity** shows the latest evidence for each open attempt. **Work history** shows the order of agent stages, decisions and outcomes. An authenticated reporter may name an agent and a runtime. That name is reported context. A signed-in person's votes, notes and reviews appear under **My decisions**. Use **Audit Timeline** to inspect individual reports and policy evaluations.
+
+A managed run has a Trimtab controller. An external workflow owns its own process. A worker that asks Trimtab for a [step claim](reference.md#external-step-claims) can be held before a future start. A hold stays with that case and step across request revisions. It leaves the source ticket and decisions on pending actions alone.
+
 The case is where reviewers read messages, proposed changes and outcomes. The audit history records who acted, when, under which policy and which content they reviewed. A content hash lets someone check a known copy against that history. It cannot reconstruct an intermediate edit. Existing historical events retain their original format.
 
 A project restriction also limits what can be stored or streamed. Recognized sensitive values are filtered from narrative text. Unsafe executable input is blocked. See [what is shared with each recipient](data-handling.md) before connecting a model or service.
