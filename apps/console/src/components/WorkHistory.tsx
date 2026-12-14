@@ -1,6 +1,7 @@
 import type { Action, AgentRun, CaseHistoryEvent, ExternalRun, PipelineTrigger, PullRequest } from '@trimtab/core';
 import { useState } from 'react';
 import { ProposedContent } from './ActionFields.tsx';
+import { StepSource } from './StepSource.tsx';
 import { AgentsIcon, CheckIcon, WorkflowIcon, XIcon } from './ui/Icons.tsx';
 
 const date = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
@@ -10,6 +11,7 @@ interface Sources {
   actions: Map<string, Action>;
   runs: Map<string, AgentRun>;
   external: Map<string, ExternalRun>;
+  starts: Map<string, CaseHistoryEvent>;
   triggers: Map<string | null, PipelineTrigger>;
   pulls: Map<string, PullRequest>;
 }
@@ -39,7 +41,7 @@ type HistoryItem = CaseHistoryEvent | { kind: 'proposal'; at: string; action: Ac
 /** Some clients only submit proposals. A proposal timestamp proves neither launch time nor scheduler.
  * Preserve audit sequence and never infer missing links from a truncated list of external attempts. */
 function withDirectProposals(events: CaseHistoryEvent[], actions: Map<string, Action>): HistoryItem[] {
-  if (events.some(event => event.kind === 'external_run.reported')) return events;
+  if (events.some(event => event.kind === 'external_run.reported' || event.kind === 'action.proposed')) return events;
   const direct = [...actions.values()]
     .filter(action => action.runId === null && !action.requestedBy)
     .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
@@ -88,16 +90,33 @@ const labels = {
 
 function describe(event: CaseHistoryEvent, sources: Sources) {
   const { kind, subjectId, actor, agent, stage, status } = event;
+  if (kind === 'action.proposed') {
+    const action = sources.actions.get(subjectId);
+    const start = event.externalRunId ? sources.starts.get(event.externalRunId) : undefined;
+    return {
+      title: [action?.agentId ?? actor.id, 'Proposed', action && actionName(action)].filter(Boolean).join(' · '),
+      detail: start?.executionId
+        ? <>From {start.executionUrl
+          ? <a href={start.executionUrl} target="_blank" rel="noreferrer">{start.executionId}</a>
+          : start.executionId}{start.requestRevision && <> · Request {start.requestRevision}</>}</>
+        : event.externalRunId ? 'Linked execution unavailable.' : 'No run reported. Start time and trigger unknown.',
+    };
+  }
   if (kind === 'external_run.reported') {
     const run = sources.external.get(subjectId);
     const attempt = event.attempt ?? run?.attempt;
     const origin = [event.connection ?? event.workflowId ?? run?.details?.workflowId, event.executionId ?? run?.executionId,
       attempt && attempt > 1 && 'attempt ' + attempt].filter(Boolean).join(' · ');
+    const link = event.executionUrl ?? run?.executionUrl;
     const outcome = status === 'running' ? (stage ?? 'Started') : [status, stage].filter(Boolean).join(' · ');
+    const source = event.source;
+    const trigger = source?.trigger === 'schedule' ? 'Scheduled' : source?.trigger === 'manual' ? 'Manual' : 'Trigger unknown';
+    const runtime = agent && [event.runtime, event.model].filter(Boolean).join(' · ');
     return {
-      title: (agent ?? 'Workflow') + ' · ' + outcome,
-      detail: <>Reported by {actor.id}{origin && <> · {run?.executionUrl
-        ? <a href={run.executionUrl} target="_blank" rel="noreferrer">{origin}</a> : origin}</>}</>,
+      title: source ? `${trigger} · ${source.scheduler} → ${source.worker} · Request ${event.requestRevision}`
+        : (agent ?? 'Workflow') + ' · ' + outcome,
+      detail: <>{runtime && <>{runtime} · </>}Reported by {actor.id}{origin && <> · {link
+        ? <a href={link} target="_blank" rel="noreferrer">{origin}</a> : origin}</>}</>,
     };
   }
   if (kind === 'agent.run_started' || kind === 'agent.run_finished') {
@@ -121,7 +140,8 @@ function describe(event: CaseHistoryEvent, sources: Sources) {
   return {
     title: [decision, what].filter(Boolean).join(' · '),
     detail: [actor.type === 'human' ? actor.id : actor.type + ' · ' + actor.id, revision,
-      action && 'Proposed by ' + action.agentId, event.mode && action?.execution?.connectorId, event.mode].filter(Boolean).join(' · '),
+      action && 'Proposed by ' + action.agentId,
+      event.mode && action?.execution?.connectorId && 'Executor ' + action.execution.connectorId, event.mode].filter(Boolean).join(' · '),
   };
 }
 
@@ -140,6 +160,11 @@ function Milestone({ event, sources }: { event: CaseHistoryEvent; sources: Sourc
         <time dateTime={event.at} title={instant.toLocaleString()}>{clock.format(instant)}</time>
         <strong>{title}</strong>
         <div className="small muted">{detail}</div>
+        {event.source && <details className="small">
+          <summary>Why this ticket?</summary>
+          <StepSource grant={event} />
+          <p>Trimtab granted the {event.step} step. The workflow did not identify a requester.</p>
+        </details>}
         {event.comment && <p className="history-note">{event.comment}</p>}
         {action && <details className="small">
           <summary>View proposal</summary>
@@ -177,6 +202,7 @@ export function WorkHistory({ events, unavailable, userId, actions, runs, extern
   }
   const sources = {
     actions, runs: new Map(runs.map(run => [run.id, run])), external: new Map(external.map(run => [run.id, run])),
+    starts: new Map(events?.filter(event => event.kind === 'external_run.reported').reverse().map(event => [event.subjectId, event])),
     triggers: new Map(triggers.map(trigger => [trigger.runId, trigger])), pulls: new Map(pulls.map(pull => [pull.id, pull])),
   };
   return (

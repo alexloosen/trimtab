@@ -1,7 +1,8 @@
 import {
   PermissionError, scanPayloadForGuardrails, ValidationError,
   type Action, type Actor, type Case, type CaseArtifact, type CaseSummary, type CockpitOverview,
-  type CaseHistory, type ChangeStepControl, type ExternalRun, type ExternalRunReport, type ExternalRunSummary, type JsonObject, type StepClaimRequest,
+  type CaseHistory, type ChangeStepControl, type ExternalRun, type ExternalRunReport, type ExternalRunSummary, type JsonObject,
+  type StepClaimRequest, type StepSelection,
 } from '@trimtab/core';
 import {
   changeStepControl,
@@ -19,6 +20,7 @@ import {
   readCockpitOverview,
   recordExternalRun,
   restartCase,
+  selectExternalStep,
   updateCaseLink,
   type DeleteCaseResult,
   type OpenedCase,
@@ -102,6 +104,11 @@ export class CaseService {
   async history(id: string): Promise<CaseHistory> {
     await getCase(this.#pool, id);
     const [events, steps] = await Promise.all([listCaseHistory(this.#pool, id), listStepControls(this.#pool, id)]);
+    for (const event of events) {
+      if (event.kind !== 'external_run.reported') continue;
+      const link = this.#executionUrl(event.executionId, event.workflowId);
+      if (link) event.executionUrl = link;
+    }
     return { events, steps };
   }
 
@@ -119,12 +126,18 @@ export class CaseService {
     return runs;
   }
 
+  #executionUrl(id: string | null, workflow?: string | null) {
+    const execution = id && /^n8n:(\d+)$/.exec(id);
+    if (this.#n8nOrigin && execution && workflow && /^[A-Za-z0-9_-]+$/.test(workflow)) {
+      return new URL(`/workflow/${workflow}/executions/${execution[1]}`, this.#n8nOrigin).href;
+    }
+    return undefined;
+  }
+
   #linkExecutions(runs: ExternalRunSummary[]) {
     for (const run of runs) {
-      const execution = /^n8n:(\d+)$/.exec(run.executionId);
-      if (this.#n8nOrigin && execution && run.details?.workflowId) {
-        run.executionUrl = new URL(`/workflow/${run.details.workflowId}/executions/${execution[1]}`, this.#n8nOrigin).href;
-      }
+      const link = this.#executionUrl(run.executionId, run.details?.workflowId);
+      if (link) run.executionUrl = link;
     }
   }
 
@@ -137,6 +150,19 @@ export class CaseService {
     const note = externalSummary(evidence);
     if (note.length < 12 || note === '[redacted]') throw new ValidationError('Describe the source checks without sensitive data');
     return confirmStopped(this.#pool, caseId, id, sequence, note, by);
+  }
+
+  async selectStep(request: StepSelection, caller: AuthenticatedAgent) {
+    const { reporterId } = this.externalCapabilities(caller);
+    if (request.step.startsWith('workflow.')) throw new PermissionError('Use the guided workflow to claim this step.');
+    checkExternalLabels(request);
+    const refs = request.candidates.map(item => item.externalRef);
+    if (new Set(refs).size !== refs.length || refs.some(ref => !ref.trim() || ref.trim() !== ref)) {
+      throw new ValidationError('Supply distinct ticket references without surrounding spaces.');
+    }
+    const repository = await this.#projects?.forNewCase({ type: 'agent', id: reporterId });
+    const selected = await selectExternalStep(this.#pool, reporterId, request, repository);
+    return { selected, reporterId };
   }
 
   claimExternalStep(id: string, request: StepClaimRequest, caller: AuthenticatedAgent) {

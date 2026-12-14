@@ -138,7 +138,7 @@
   color: var(--danger);
 }
 
-.history-entry time {
+.history-entry > time {
   float: right;
   margin: 3px 0 0 8px;
   font-size: 12px;
@@ -168,6 +168,39 @@
 .step-held {
   color: var(--warn);
   font-weight: 600;
+}
+
+.step-controls > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.step-controls details {
+  margin-top: 6px;
+}
+
+.step-source dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
+  gap: 8px 18px;
+  padding: 10px 12px;
+  background: var(--surface-2);
+  border-radius: 6px;
+  margin: 8px 0;
+  overflow-wrap: anywhere;
+}
+
+.step-source dt {
+  color: var(--muted);
+}
+
+.step-source dd {
+  margin: 2px 0 0;
+  font-weight: 500;
+}
+
+.step-source p {
+  margin: 6px 0;
 }
 
 @media (max-width: 600px) {

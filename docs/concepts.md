@@ -31,6 +31,7 @@ The name comes from the trim tab, the small flap on a rudder that keeps a large 
 | **Workflow connection** | A verified reporting agent, a business key and a selection of public input fields. Observe groups runs into cases. [Adding approval](shared-setup.md#add-a-governed-test-step) puts only the selected write under policy. |
 | **Test ledger** | One authenticated entry per executing guided action. A receipt proves this test effect. No payment or external finance operation takes place. |
 | **Step claim** | A [reservation](reference.md#external-step-claims) for one external attempt to start a step on a case. Polls share a request revision until the source deliberately advances it. The claim grants no action approval. A merged implementation can still have a failed deployment. |
+| **Ticket selection** | A scheduler can [ask which ticket to try first](reference.md#select-a-ticket-before-claiming) so a held ticket leaves other work available. Only a subsequent step claim can authorize the start. Reported queue rules describe the last selection. Current labels live at the source. |
 | **Audit log** | Append-only and hash-chained (each entry contains the previous entry's hash), so it is tamper-evident. It records who did what, why, under which policy. |
 | **Incident** | A failure detected by a rule or a human. It goes through contain, fix, postmortem and policy adjustment. |
 

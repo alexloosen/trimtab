@@ -1,12 +1,14 @@
-import type { StepControl } from '@trimtab/core';
+import type { CaseHistoryEvent, StepControl } from '@trimtab/core';
 import { useState, type FormEvent } from 'react';
 import { api } from '../api.ts';
 import { Modal } from './ui/Modal.tsx';
 import { useToast } from './ui/Toast.tsx';
+import { StepSource } from './StepSource.tsx';
 
-export function StepControls({ caseId, steps, canChange, onSaved }: {
+export function StepControls({ caseId, steps, events, canChange, onSaved }: {
   caseId: string;
   steps: StepControl[];
+  events: CaseHistoryEvent[];
   canChange: boolean;
   onSaved: () => void;
 }) {
@@ -39,20 +41,32 @@ export function StepControls({ caseId, steps, canChange, onSaved }: {
 
   return (
     <div className="step-controls">
-      {steps.map(step => (
-        <div key={step.step} className="row-between">
-          <div className="small">
-            <strong>{step.name ?? step.step}</strong> · {step.held
-              ? <span className="step-held">New starts paused · {step.reason}</span>
-              : 'Checks with Trimtab before starting'}
+      {steps.map(step => {
+        const grant = events.findLast(event => event.kind === 'external_run.reported' && event.step === step.step);
+        return (
+          <div key={step.step}>
+            <div className="row-between">
+              <div className="small">
+                <strong>{step.name ?? step.step}</strong> · {step.held
+                  ? <span className="step-held">New starts paused · {step.reason}</span>
+                  : 'Checks with Trimtab before starting'}
+              </div>
+              {canChange && <button className="button small" onClick={() => {
+                setReason('');
+                setError('');
+                setSelected(step);
+              }}>{step.held ? 'Resume' : 'Pause'} new starts</button>}
+            </div>
+            {grant?.source && <details className="small">
+              <summary>What happens on the next poll?</summary>
+              <p>{step.held
+                ? 'Trimtab will block new starts. Current runs and pending actions can continue.'
+                : 'Only a new request can start, once Trimtab has checked the previous outcome.'}</p>
+              <StepSource grant={grant} />
+            </details>}
           </div>
-          {canChange && <button className="button small" onClick={() => {
-            setReason('');
-            setError('');
-            setSelected(step);
-          }}>{step.held ? 'Resume' : 'Pause'} new starts</button>}
-        </div>
-      ))}
+        );
+      })}
       {selected && <Modal open onClose={() => !busy && setSelected(undefined)}
         title={(selected.held ? 'Resume' : 'Pause') + ' new starts for ' + (selected.name ?? selected.step) + '?'}>
         <form className="stack" onSubmit={submit}>

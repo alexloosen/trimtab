@@ -243,7 +243,9 @@ Home, Cases and Agents refresh `GET /api/cases` every three seconds. The respons
 
 The [projection](decisions/0059-case-oversight.md) omits repeated confirmations and skipped polls. Use **Audit Timeline** for all events, including policy evaluations, and **Runs & Pipeline** for operational evidence. The time shown is when Trimtab recorded the event. An upstream change that was never reported has no timestamp here.
 
-On cases without external reports, the console also places direct agent proposals in the history by their recorded creation time. An action with a managed run or a human requester is excluded from this fallback. The executor identifies the connector that carried out a write. It gives no evidence about the scheduler or start time of the proposing agent.
+The history includes `action.proposed` for direct agent proposals and proposals tied to an external attempt. An `externalRunId` links the proposal to the execution even after it leaves the recent runs list. Managed runs and human requests have their own activity. A proposal alone cannot establish the launch time or trigger. The executor identifies the connector that carried out a write.
+
+On a reported grant, **Why this ticket?** explains the observed queue and label requirements. **What happens on the next poll?** under **Current activity** uses the most recent grant for the step and the current Trimtab hold. Labels may have changed since that observation. The reporter is authenticated. The scheduler, worker, trigger, runtime and model are reported observations.
 
 ### Workflow recovery
 
@@ -289,6 +291,24 @@ The reserved `workflow.` claim prefix is available only through guided setup. Ea
 policy. A confirmed real test ledger receipt counts as completion of that write only. Approval, a summary or an HTTP
 success code cannot substitute for a receipt. A denied or timed-out decision cannot be resumed as an approval.
 
+### Select a ticket before claiming
+
+When several tickets qualify at the source, send the ordered references to `POST /api/external-claims/select` with the registered reporter credential. Use the same tenant, agent and step for the subsequent claim.
+
+```json
+{
+  "step": "implementation",
+  "candidates": [
+    { "externalRef": "ticket:41", "requestRevision": 2 },
+    { "externalRef": "ticket:42", "requestRevision": 1 }
+  ]
+}
+```
+
+Provide 1–300 distinct references, each 1–300 characters without surrounding spaces. A result of `{ "reporterId": "ticket-worker", "selected": 1 }` selects the second item. A null index ends this poll. Validate the reporter, status and index before proceeding. Send no ticket content or credentials in the body.
+
+The [selector](decisions/0060-poll-selection.md) checks the reporter's project, holds, previous grants and evidence for a new revision. Unknown tickets can be selected. No case is opened, no attempt is recorded and no work is reserved. The result can become stale immediately. Open the selected case, claim the step and proceed only on a fresh `start`. If selection fails, stop and check the installation before polling again.
+
 ### External step claims
 
 `POST /api/cases/:id/external-claims` starts a participating workflow attempt or records a skip. Use a registered agent token. The credential selects the tenant and reporter. A claim starts no managed job and confers no approval. Ordinary [external run reports](#external-run-reports) never claim a step.
@@ -299,6 +319,23 @@ success code cannot substitute for a receipt. A denied or timed-out decision can
 | `requestRevision` | Required positive integer up to 2147483647. Use the same value across polls and execution attempts. Increase it only for an intentional reopen or new request. |
 | `executionId`, `attempt` | Required. Same limits and ownership as an external run report. Use a new execution ID for a fresh poll. |
 | `workflowId` | Optional. Same format as the report's `details.workflowId`. Repeat it in subsequent reports. |
+| `source` | Optional observation at selection time. Send this on the claim only. It never changes ownership, authorization or policy. |
+
+Example observation for a polling workflow
+
+```json
+{
+  "scheduler": "n8n",
+  "trigger": "schedule",
+  "intervalMinutes": 5,
+  "worker": "Ticket bridge",
+  "queue": "Candidates",
+  "requiredLabel": "ready",
+  "excludedLabels": ["in-progress", "review", "error"]
+}
+```
+
+Use `schedule`, `manual` or `unknown` for the observed trigger. Use the configured polling interval in minutes from 1 to 10080. Omit `requiredLabel` if the queue does not require a label. Provide up to ten distinct excluded labels. Names and labels start with a letter or digit and permit letters, digits, spaces, dots, underscores and hyphens up to 64 characters. Keep identities, ticket text, private links and secrets out of observations.
 
 Returns `200` with one of four outcomes. See the [request example](pipeline.md#claim-a-step-before-starting-work).
 
@@ -475,6 +512,7 @@ All routes are under `/api`. Agents authenticate with `Authorization: Bearer <to
 | `GET` | `/external-runs/capabilities` | registered agent | Check the reporting version and authenticated reporter before opening a case. |
 | `GET` · `POST` | `/cases/:id/external-runs` | auditor · registered agent | Read observed attempts or [report a snapshot](#external-run-reports). Reports start no jobs and supply no decision or verification evidence. |
 | `POST` | `/cases/:id/external-claims` | registered agent | [Claim a step](#external-step-claims) before invoking an external worker. Only `start` grants a new attempt. |
+| `POST` | `/external-claims/select` | registered agent | [Select a ticket](#select-a-ticket-before-claiming) in the reporter's project without opening a case or making a claim. |
 | `GET` | `/runs/:id` · `/runs/:id/output` · `/runs/:id/stream` · `/runner` · `/runner/models` | auditor | One run, its buffered live output or SSE stream, runner runtime/role status, and live discovered models per provider (`?refresh=true` bypasses cache) |
 | `GET` | `/setup` | auditor | Each connector with what it reaches and its action types, and each area of the configuration with its state ([ADR 0029](decisions/0029-setup-page-and-models-to-choose-from.md)) |
 | `POST` | `/connectors/:id/check` | admin | Test a connector's connection without carrying anything out |

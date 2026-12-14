@@ -1,4 +1,4 @@
-import type { Action, CaseArtifact, ExternalRun, ExternalRunStatus, ExternalRunSummary, PullRequest, VerificationArtifact } from '@trimtab/core';
+import type { Action, CaseArtifact, CaseHistoryEvent, ExternalRun, ExternalRunStatus, ExternalRunSummary, PullRequest, VerificationArtifact } from '@trimtab/core';
 import { isExternalRunActive } from '@trimtab/core/domain';
 import { useState } from 'react';
 import { api } from '../api.ts';
@@ -6,6 +6,7 @@ import { useOnline } from '../lib/resource.ts';
 import { contactLost, elapsed } from '../lib/case-progress.ts';
 import { Time } from './values.tsx';
 import { VerificationEvidence } from './VerificationEvidence.tsx';
+import { StepSource } from './StepSource.tsx';
 
 const badges: Record<ExternalRunStatus, string> = {
   running: 'status-executing', waiting: 'status-queued', succeeded: 'status-executed',
@@ -13,6 +14,7 @@ const badges: Record<ExternalRunStatus, string> = {
 };
 
 interface Evidence {
+  history?: CaseHistoryEvent[];
   mayReconcile: boolean;
   stale: boolean;
   actions: Action[];
@@ -116,7 +118,7 @@ function Report({ run, evidence }: { run: ExternalRun; evidence: Evidence }) {
         {run.claim.outcome === 'start' && ' · Start granted by Trimtab'}</p>}
       <details className="small">
         <summary>What can start or stop this work?</summary>
-        <p>The external workflow controls the trigger. Its schedule and current ticket conditions are unknown to Trimtab.</p>
+        <StepSource grant={evidence.history?.find(event => event.kind === 'external_run.reported' && event.subjectId === run.id)} />
         <p>{run.claim
           ? 'This workflow asks Trimtab before starting the step. Pausing new starts leaves existing work and authorized actions in place.'
           : 'No start check was recorded for this attempt. Reporting activity alone gives Trimtab no control over the next start.'}</p>

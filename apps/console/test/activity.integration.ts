@@ -88,7 +88,10 @@ test('a hold from the case survives reload, blocks the next poll and remains in 
   async function poll(executionId: string, requestRevision: number) {
     const response = await fetch(base + '/external-claims', {
       method: 'POST', headers,
-      body: JSON.stringify({ step: 'implementation', executionId, attempt: 1, requestRevision }),
+      body: JSON.stringify({ step: 'implementation', executionId, attempt: 1, requestRevision,
+        source: { scheduler: 'n8n', trigger: requestRevision === 1 ? 'schedule' : 'manual', intervalMinutes: 5,
+          worker: 'Ticket bridge', queue: requestRevision === 1 ? 'Candidates' : 'Immediate', excludedLabels: ['in-progress'],
+          ...(requestRevision === 1 && { requiredLabel: 'ready' }) } }),
     });
     assert.equal(response.status, 200);
     return (await response.json() as { outcome: string }).outcome;
@@ -101,6 +104,10 @@ test('a hold from the case survives reload, blocks the next poll and remains in 
   await operator.goto(url + '/#/cases/' + ticket);
   const dialog = operator.getByRole('dialog');
   const history = operator.getByRole('region', { name: 'Work history' });
+  const activity = operator.getByRole('region', { name: 'Current activity' });
+  await history.getByText('Scheduled · n8n → Ticket bridge · Request 1').waitFor();
+  await activity.getByText('What happens on the next poll?').click();
+  assert.match(await activity.innerText(), /Candidates.*required the label ready/s);
   const setHold = async (label: string, reason: string) => {
     await operator.getByRole('button', { name: label }).click();
     await dialog.getByLabel('Reason for this change').fill(reason);
@@ -120,5 +127,10 @@ test('a hold from the case survives reload, blocks the next poll and remains in 
   await setHold('Resume new starts', 'The source execution is stopped');
   assert.equal(await poll('n8n:902', 2), 'start');
   assert.equal(await poll('n8n:903', 2), 'already_running');
+  await operator.reload();
+  await history.getByText('Manual · n8n → Ticket bridge · Request 2').waitFor();
+  await activity.getByText('What happens on the next poll?').click();
+  assert.match(await activity.innerText(), /Immediate without a required label/);
+  assert.doesNotMatch(await activity.innerText(), /Candidates/);
   assert.equal((await api.verify()).ok, true);
 });

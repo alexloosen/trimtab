@@ -67,7 +67,11 @@ The full check passed 544 tests. The final console passed lint, type checks, 135
 
 Both packaged rehearsals passed on Windows. The administrator held a step, an auditor saw the hold and two competing polls received no grant after restart. A separate disposable installation kept two HTTPS sessions and the case through a supervised restart and a database outage. Its audit verified through entry 22.
 
-**Still open.** Complete the [operator walkthrough](development-plan.md#phase-b). Verify the actual source trigger and eligibility for one participating ticket workflow. Source-side stop acknowledgement, safe repair of stale labels, coverage across schedulers and complete cost attribution remain open. Keep the earlier Phase 17 checks separate.
+**Ticket selection and origin · 2026-12-14.** One isolated ticket workflow uses [ordered selection](reference.md#select-a-ticket-before-claiming) before opening the selected case. Its first grant records the reported trigger, worker, queue and label conditions. The case shows these facts alongside the authenticated reporter, request revision and current hold. Earlier direct proposals stay visible when the first reported run arrives. [ADR 0060](decisions/0060-poll-selection.md) explains the separate selection and start checks. This change uses the existing audit format and migration 048. The Windows artifacts above predate this package.
+
+The two-ticket rehearsal exercised a stale selection, an interrupted worker, a hold with the approval label retained, a second ticket that proceeds and one grant after two schedulers race on resume. The disconnected n8n run used synthetic responses. Browser tests cover the explanation and proposal link in both themes at 390 and 1920 pixels.
+
+**Still open.** Complete the [operator walkthrough](development-plan.md#phase-b). Before enabling the new scheduler, check the installed API and both reporting credentials, reconcile earlier executions and ticket effects without claims, and verify the corresponding closure workflow. Observe a published execution before calling the rollout complete. Source-side stop acknowledgement, safe repair of stale labels, coverage across schedulers and complete cost attribution remain open. Keep the earlier Phase 17 checks separate.
 
 ## After the roadmap
 

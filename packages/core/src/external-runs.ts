@@ -4,12 +4,29 @@ import { ConflictError } from './errors.ts';
 export const EXTERNAL_RUN_STATUSES = ['running', 'waiting', 'succeeded', 'failed', 'cancelled', 'skipped'] as const;
 export type ExternalRunStatus = (typeof EXTERNAL_RUN_STATUSES)[number];
 
+/** A worker's observation at selection time. It confers no authority over the ticket. */
+export type StepSource = {
+  scheduler: string;
+  trigger: 'schedule' | 'manual' | 'unknown';
+  intervalMinutes: number;
+  worker: string;
+  queue: string;
+  requiredLabel?: string;
+  excludedLabels: string[];
+};
+
+export type StepSelection = {
+  step: string;
+  candidates: { externalRef: string; requestRevision: number }[];
+};
+
 export interface StepClaimRequest {
   step: string;
   requestRevision: number;
   executionId: string;
   attempt: number;
   workflowId?: string;
+  source?: StepSource;
 }
 
 export type StepClaimResult =

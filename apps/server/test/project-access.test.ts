@@ -122,6 +122,21 @@ test('a project admin cannot read, administer or decide another project through 
   assert.deepEqual(await getAuditHead(context.pool), head);
 });
 
+test('poll selection only considers claims for the reporting agent’s repository even on matching ticket keys', async () => {
+  const first = await open(writer, 'Alpha');
+  await open(builder, 'Beta');
+  const step = 'implementation';
+  const granted = await api.inject({ method: 'POST', url: '/api/cases/' + first.id + '/external-claims',
+    headers: bearer(writer), payload: { executionId: 'n8n:103', attempt: 1, step, requestRevision: 1 } });
+  assert.equal(granted.json().outcome, 'start');
+  const head = await getAuditHead(context.pool);
+  const select = (token: string) => api.inject({ method: 'POST', url: '/api/external-claims/select',
+    headers: bearer(token), payload: { step, candidates: [{ externalRef: 'same-reference', requestRevision: 1 }] } });
+  assert.deepEqual((await select(writer)).json(), { reporterId: 'writer', selected: null });
+  assert.deepEqual((await select(builder)).json(), { reporterId: 'builder', selected: 0 });
+  assert.deepEqual(await getAuditHead(context.pool), head);
+});
+
 test('an agent and a human cannot redirect work to a different repository', async () => {
   const first = await open(writer, 'Alpha');
   const second = await open(builder, 'Beta');
@@ -199,6 +214,7 @@ test('one agent and one human never count as two votes, including concurrent cli
   assert.equal(entries.filter(e => e.eventType === 'action.approved').length, 1);
   const { events } = await context.services.cases.history(opened.id);
   assert.deepEqual(events.filter(event => event.subjectId === action.id).map(event => [event.kind, event.actor.id, event.revision]), [
+    ['action.proposed', 'writer', 1],
     ['action.approval_recorded', 'approver', 1], ['action.amended', 'admin', 2],
     ['action.approval_recorded', 'peer', 2], ['action.approved', 'approver', 2],
   ]);

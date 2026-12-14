@@ -8,6 +8,7 @@ import {
   EXTERNAL_RUN_STATUSES,
   type ExternalRunReport,
   type StepClaimRequest,
+  type StepSelection,
   VERIFICATION_KINDS,
   VERIFICATION_STATUSES,
   type PullRequestReviewVerdict,
@@ -228,13 +229,42 @@ export const caseRoutes: FastifyPluginAsync = async (api) => {
     return caller.services.cases.externalCapabilities(caller);
   });
 
+  const step = { type: 'string', pattern: '^[a-z][a-z0-9._-]{0,63}$' };
+  const label = { type: 'string', pattern: '^[\\p{L}\\p{N}][\\p{L}\\p{N} ._-]{0,63}$' };
+  api.post<{ Body: StepSelection }>('/external-claims/select', {
+    onRequest: requireAgent('work'),
+    schema: { body: {
+      type: 'object', additionalProperties: false, required: ['step', 'candidates'],
+      properties: {
+        step,
+        candidates: { type: 'array', minItems: 1, maxItems: 300, items: {
+          type: 'object', additionalProperties: false, required: ['externalRef', 'requestRevision'],
+          properties: { externalRef: { type: 'string', minLength: 1, maxLength: 300 }, requestRevision: counter },
+        } },
+      },
+    } },
+  }, request => {
+    const caller = agentCallerOf(request);
+    return caller.services.cases.selectStep(request.body, caller);
+  });
+
   api.post<{ Params: IdParams; Body: StepClaimRequest }>('/cases/:id/external-claims', {
     onRequest: requireAgent('case'),
     schema: { params: ID_PARAMS, body: {
       type: 'object', additionalProperties: false, required: ['executionId', 'attempt', 'step', 'requestRevision'],
       properties: {
         executionId, attempt: counter, workflowId, requestRevision: counter,
-        step: { type: 'string', pattern: '^[a-z][a-z0-9._-]{0,63}$' },
+        step,
+        source: {
+          type: 'object', additionalProperties: false,
+          required: ['scheduler', 'trigger', 'intervalMinutes', 'worker', 'queue', 'excludedLabels'],
+          properties: {
+            scheduler: label, worker: label, queue: label, requiredLabel: label,
+            trigger: { enum: ['schedule', 'manual', 'unknown'] },
+            intervalMinutes: { type: 'integer', minimum: 1, maximum: 10080 },
+            excludedLabels: { type: 'array', maxItems: 10, uniqueItems: true, items: label },
+          },
+        },
       },
     } },
   }, async request => {

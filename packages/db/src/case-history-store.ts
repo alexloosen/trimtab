@@ -17,7 +17,8 @@ export async function listCaseHistory(pool: Pool, id: string): Promise<CaseHisto
               actor_type AS "actorType", actor_id AS "actorId",
               COALESCE(payload->>'reportedAgent', payload->>'agentId') AS agent,
               payload->>'stage' AS stage, payload->>'status' AS status,
-              CASE WHEN event_type LIKE 'action.%' THEN (payload->>'revision')::integer END AS revision,
+              CASE WHEN event_type = 'action.proposed' THEN 1
+                   WHEN event_type LIKE 'action.%' THEN (payload->>'revision')::integer END AS revision,
               CASE
                 -- Human feedback is stored outside the audit. Match its digest even for historical events.
                 WHEN actor_type = 'human' AND event_type = 'case.note' THEN
@@ -32,22 +33,32 @@ export async function listCaseHistory(pool: Pool, id: string): Promise<CaseHisto
                    LIMIT 1)
                 WHEN actor_type = 'human' THEN COALESCE(payload->>'comment', payload->>'reason', payload->>'evidence')
               END AS comment,
-              payload->>'step' AS step, payload->>'verdict' AS verdict, payload->>'mode' AS mode,
+              COALESCE(payload->>'step', payload->'claim'->>'step') AS step,
+              (payload->'claim'->>'requestRevision')::integer AS "requestRevision",
+              CASE WHEN event_type = 'external_run.reported' THEN payload->'claim'->'source' END AS source,
+              CASE WHEN event_type = 'action.proposed' THEN payload->>'externalRunId' END AS "externalRunId",
+              CASE WHEN event_type = 'external_run.reported' THEN payload->'details'->>'runtime' END AS runtime,
+              CASE WHEN event_type = 'external_run.reported' THEN payload->'details'->>'model' END AS model,
+              payload->>'verdict' AS verdict, payload->>'mode' AS mode,
               payload->>'executionId' AS "executionId", payload->'details'->>'workflowId' AS "workflowId",
               CASE WHEN event_type = 'external_run.reported' THEN (payload->>'attempt')::integer END AS attempt
        FROM audit_entries
        WHERE case_id = $1 AND event_type = ANY($2::text[])
          AND (event_type <> 'external_run.reported' OR payload->>'status' <> 'skipped')
+         AND (event_type <> 'action.proposed' OR EXISTS (
+           SELECT 1 FROM actions a WHERE a.case_id = $1 AND a.id::text = subject_id
+             AND a.run_id IS NULL AND a.requested_by_type IS NULL))
      ), transitions AS (
-       SELECT *, lag(ARRAY[agent, stage, status]) OVER (PARTITION BY "subjectId", kind ORDER BY seq) AS prior
+       SELECT *, lag(ARRAY[agent, stage, status, runtime, model]) OVER (PARTITION BY "subjectId", kind ORDER BY seq) AS prior
        FROM milestones
      )
      SELECT seq, at, kind, "subjectId", "actorId", "actorType", agent, stage, status,
-            revision, comment, step, verdict, mode, "executionId", "workflowId", attempt, c.mapping->>'name' AS connection
+            revision, comment, step, "requestRevision", source, verdict, mode, "executionId", "workflowId", attempt,
+            "externalRunId", runtime, model, c.mapping->>'name' AS connection
      FROM transitions
      LEFT JOIN workflow_attempts w ON kind = 'external_run.reported' AND w.run_id::text = "subjectId"
      LEFT JOIN workflow_connections c ON c.id = w.connection_id
-     WHERE kind <> 'external_run.reported' OR prior IS DISTINCT FROM ARRAY[agent, stage, status]
+     WHERE kind <> 'external_run.reported' OR prior IS DISTINCT FROM ARRAY[agent, stage, status, runtime, model]
      ORDER BY seq`,
     [id, CASE_HISTORY_KINDS],
   );

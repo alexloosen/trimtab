@@ -44,9 +44,9 @@ test('case history keeps agent changes and a decision without a comment across m
   const response = await api.inject({ url }, 'auditor');
   assert.equal(response.statusCode, 200, response.body);
   const { events } = response.json<{ events: { kind: string; actor: { id: string }; agent?: string; stage?: string }[] }>();
-  assert.deepEqual(events.map(event => event.kind), ['case.opened', 'external_run.reported', 'action.approved',
+  assert.deepEqual(events.map(event => event.kind), ['case.opened', 'action.proposed', 'external_run.reported', 'action.approved',
     'external_run.reported', 'external_run.reported', 'external_run.reported']);
-  assert.equal(events[2]?.actor.id, result.json().decision.by.id);
+  assert.equal(events[3]?.actor.id, result.json().decision.by.id);
   assert.deepEqual(events.filter(event => event.kind === 'external_run.reported').map(event => [event.agent, event.stage]),
     [['planner', 'Planning'], ['implementer', 'Editing'], ['implementer', 'Checking'], [null, null]]);
   assert.doesNotMatch(response.body, /Internal summary|n8n:992|prevHash/);
@@ -116,6 +116,8 @@ test('a check and proposal can only link to the same reporter’s active attempt
   const evidence = await check(id, token);
   assert.equal(evidence.statusCode, 201, evidence.body);
   const action = await api.propose(token, id, { externalRunId });
+  const history = await context.services.cases.history(id);
+  assert.equal(history.events.find(event => event.subjectId === action.id)?.externalRunId, externalRunId);
   await report(id, token, { ...editing, status: 'succeeded' });
   assert.equal((await check(id, token)).statusCode, 409);
   assert.equal((await propose(id, token)).statusCode, 409);
@@ -307,6 +309,11 @@ test('only the authenticated external reporter can update its execution on the o
     payload: { executionId: start.executionId, attempt: 1, step: 'implementation', requestRevision: 1 },
   });
   assert.equal(claim.statusCode, 403);
+  const selection = await context.app.inject({
+    method: 'POST', url: '/api/external-claims/select', headers: { authorization: `Bearer ${managed}` },
+    payload: { step: 'implementation', candidates: [{ externalRef: 'ticket:42', requestRevision: 1 }] },
+  });
+  assert.equal(selection.statusCode, 403);
   assert.equal((await report(randomUUID(), owner, start)).statusCode, 404);
   for (const extra of [
     { actor: 'admin' }, { reporterId: 'other' }, { tenantId: 'acme' }, { agentId: 'other' }, { caseId: second.id },

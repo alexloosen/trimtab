@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import {
   acceptsExternalReport, ConflictError, isExternalRunActive, NotFoundError, PermissionError, stepClaimOutcome,
   type ActionStatus, type Actor, type ExternalRun, type ExternalRunDetails, type ExternalRunReport, type ExternalRunStatus,
-  type ChangeStepControl, type PreviousStep, type StepClaim, type StepClaimRequest, type StepClaimResult,
+  type ChangeStepControl, type PreviousStep, type StepClaim, type StepClaimRequest, type StepClaimResult, type StepSelection,
 } from '@trimtab/core';
 import { appendAudit } from './audit-store.ts';
 import { reconcileGuidedWrite } from './execution-store.ts';
@@ -118,7 +118,8 @@ export async function recordExternalRun(pool: Pool, caseId: string, reporterId: 
 }
 
 async function saveReport(
-  client: PoolClient, caseId: string, reporterId: string, report: ExternalRunReport, claim?: StepClaim, binding?: WorkflowBinding,
+  client: PoolClient, caseId: string, reporterId: string, report: ExternalRunReport,
+  claim?: StepClaim & Pick<StepClaimRequest, 'source'>, binding?: WorkflowBinding,
 ) {
   const result = await client.query<ExternalRunRow>(
     `INSERT INTO external_runs (id, case_id, reporter_id, execution_id, attempt, sequence, status,
@@ -146,11 +147,18 @@ async function saveReport(
   return row.id;
 }
 
+interface Grant {
+  id: string;
+  reporter_id: string;
+  request_revision: number;
+  status: ExternalRunStatus;
+}
+
 /** Look up the exact revision first, otherwise check the latest owner before advancing the request. */
 async function previousStep(
   client: PoolClient, caseId: string, reporterId: string, request: StepClaimRequest,
 ): Promise<PreviousStep | undefined> {
-  const grants = await client.query<{ id: string; reporter_id: string; request_revision: number; status: ExternalRunStatus }>(
+  const grants = await client.query<Grant>(
     `SELECT id, reporter_id, request_revision, status FROM external_runs
       WHERE case_id = $1 AND claim_step = $2 AND claim_outcome = 'start'
       ORDER BY (request_revision = $3) DESC, request_revision DESC LIMIT 1 FOR SHARE`,
@@ -161,7 +169,10 @@ async function previousStep(
   if (owner.reporter_id !== reporterId && request.requestRevision > owner.request_revision) {
     throw new PermissionError('Only the original reporter can advance this step');
   }
+  return stepEvidence(client, caseId, owner);
+}
 
+async function stepEvidence(client: Pool | PoolClient, caseId: string, owner: Grant): Promise<PreviousStep> {
   // A review can move the merge to a later execution. Follow the PR opened by the original
   // attempt, never a case-wide merge, a workflow summary or an unconfirmed executor response.
   const actions = await client.query<{ status: ActionStatus; merged: boolean; written: boolean; cleared: boolean }>(
@@ -185,6 +196,37 @@ async function previousStep(
     written: actions.rows.some(row => row.written),
     hasUnresolvedAction: actions.rows.some(row => !row.cleared && row.status !== 'rejected' && row.status !== 'compensated'),
   };
+}
+
+/** Advisory only. A scheduled poll can pass over held or already claimed work without creating
+ * a case or consuming its one execution ID. Only claimExternalStep under lock grants a start. */
+export async function selectExternalStep(pool: Pool, reporterId: string, request: StepSelection, repository?: string) {
+  const { step, candidates } = request;
+  const { rows } = await pool.query<{
+    external_ref: string; case_id: string; held: boolean; owner: Grant | null;
+  }>(
+    `SELECT c.external_ref, c.id AS case_id, COALESCE(s.held, false) AS held, row_to_json(g) AS owner
+     FROM cases c
+     LEFT JOIN external_step_controls s ON s.case_id = c.id AND s.step = $3
+     LEFT JOIN LATERAL (
+       SELECT id, reporter_id, request_revision, status FROM external_runs
+       WHERE case_id = c.id AND claim_step = $3 AND claim_outcome = 'start'
+       ORDER BY request_revision DESC LIMIT 1
+     ) g ON true
+     WHERE c.external_ref = ANY($1::text[]) AND c.repository IS NOT DISTINCT FROM $2`,
+    [candidates.map(entry => entry.externalRef), repository ?? null, step],
+  );
+  const cases = new Map(rows.map(row => [row.external_ref, row]));
+  for (const [index, candidate] of candidates.entries()) {
+    const row = cases.get(candidate.externalRef);
+    if (row?.held) continue;
+    if (!row?.owner) return index;
+    const { requestRevision } = candidate;
+    if (requestRevision <= row.owner.request_revision || row.owner.reporter_id !== reporterId) continue;
+    const evidence = await stepEvidence(pool, row.case_id, row.owner);
+    if (stepClaimOutcome(requestRevision, evidence) === 'start') return index;
+  }
+  return null;
 }
 
 async function assertCanStart(client: PoolClient, reporterId: string) {
@@ -238,6 +280,14 @@ export async function claimExternalStep(
           (workflowId && previous.details?.workflowId !== workflowId)) {
         throw new ConflictError('This attempt already exists with different inputs');
       }
+      // Only the original grant or refusal carries the observation. Heartbeats cannot change it.
+      if (request.source) {
+        const same = await client.query(
+          `SELECT 1 FROM audit_entries WHERE case_id = $1 AND subject_id = $2 AND event_type = 'external_run.reported'
+           AND payload->'claim'->'source' = $3::jsonb LIMIT 1`, [caseId, previous.id, request.source],
+        );
+        if (!same.rowCount) throw new ConflictError('This attempt already exists with a different source');
+      }
       if (previous.claim.outcome !== 'start') return { outcome: previous.claim.outcome };
     }
 
@@ -259,7 +309,8 @@ export async function claimExternalStep(
         : { status: 'skipped', skipReason: outcome, ...(held && { stage: 'Held by operator' }) }),
     };
     acceptsExternalReport(previous, report);
-    const externalRunId = await saveReport(client, caseId, reporterId, report, { step, requestRevision, outcome },
+    const claim = { step, requestRevision, outcome, ...(request.source && { source: request.source }) };
+    const externalRunId = await saveReport(client, caseId, reporterId, report, claim,
       outcome === 'start' ? binding : undefined);
     return outcome === 'start' ? { outcome, externalRunId } : { outcome };
   });

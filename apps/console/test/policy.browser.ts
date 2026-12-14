@@ -78,6 +78,40 @@ async function fixture(page: Page, role = 'admin') {
 
 for (const colorScheme of ['light', 'dark'] as const) {
   for (const width of [390, 1920]) {
+    test(`a ticket explains the observed queue, trigger and grant without inventing a requester at ${width}px in ${colorScheme}`, async t => {
+      const page = await browser.newPage({ viewport: { width, height: 900 }, colorScheme });
+      t.after(() => page.close());
+      const { responses, writes } = await fixture(page, 'auditor');
+      const actor = { type: 'agent', id: 'ticket-worker' };
+      const request = { kind: 'external_run.reported', subjectId: 'earlier', actor, status: 'running',
+        executionId: 'n8n:608', workflowId: 'queue', executionUrl: 'https://work.example.test/workflow/queue/executions/608' };
+      Object.assign(responses, externalCase(), {
+        '/cases/ticket/actions': [{ ...decision('publish', 'github.pr.publish'), runId: null, agentId: actor.id }],
+        '/cases/ticket/history': {
+          steps: [{ step: 'implementation', held: true, reason: 'Check the source', version: 1 }],
+          events: [
+            { ...request, stage: 'Preparing worker', step: 'implementation', requestRevision: 3,
+              source: { scheduler: 'n8n', trigger: 'schedule', intervalMinutes: 5, queue: 'Candidates', worker: 'Ticket bridge',
+                requiredLabel: 'ready', excludedLabels: ['in-progress', 'review', 'error'] } },
+            { ...request, agent: 'planner', stage: 'Planning', runtime: 'codex', model: 'test-model' },
+            { actor, kind: 'action.proposed', subjectId: 'publish', externalRunId: 'earlier' },
+          ].map((event, seq) => ({ ...event, seq, at: new Date(+now - (10 - seq) * 60000).toISOString() })),
+        },
+      });
+      await page.goto(url + '/#/cases/ticket');
+      const activity = page.getByRole('region', { name: 'Current activity' });
+      const feed = page.getByRole('region', { name: 'Work history' });
+      await activity.getByText('What happens on the next poll?').click({ timeout: 5000 });
+      assert.match(await activity.innerText(), /New starts paused.*n8n.*every 5 minutes.*Candidates.*ready.*in-progress.*review.*error/s);
+      assert.match(await activity.innerText(), /Current ticket labels are unknown/);
+      assert.match(await feed.innerText(), /Scheduled.*n8n.*Ticket bridge.*Request 3.*Reported by ticket-worker.*Planning.*codex.*test-model.*Proposed.*n8n:608/s);
+      assert.doesNotMatch(await feed.innerText(), /Started by ticket-worker|Start time and trigger unknown/);
+      assert.equal(await feed.getByRole('link').first().getAttribute('href'), request.executionUrl);
+      assert.equal(await activity.getByRole('button', { name: 'Resume new starts' }).count(), 0);
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+      assert.deepEqual(writes, []);
+    });
+
     test(`case overview puts my decisions between agent stages at ${width}px in ${colorScheme}`, async t => {
       const page = await browser.newPage({ viewport: { width, height: 900 }, colorScheme });
       t.after(() => page.close());

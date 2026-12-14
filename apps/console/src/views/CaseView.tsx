@@ -446,7 +446,8 @@ export function CaseView({ id }: { id: string }) {
             : <>
                 {!stale && !activeCount(activity) && <span className="muted small">No active runs reported</span>}
                 <CaseActivity item={activity} stale={stale} onRecovery={mayRecover ? () => setRecoveryOpen(true) : undefined} />
-                <StepControls caseId={id} steps={progress.data?.steps ?? []} canChange={mayDecide && !stale && !progress.error}
+                <StepControls caseId={id} steps={progress.data?.steps ?? []} events={progress.data?.events ?? []}
+                  canChange={mayDecide && !stale && !progress.error}
                   onSaved={progress.reload} />
               </>}
         </section>
@@ -634,7 +635,8 @@ export function CaseView({ id }: { id: string }) {
 
       {tab === 'runs' && (
         <div className="stack">
-          {externalRuns.length > 0 && <ExternalRunHistory runs={externalRuns} actions={allActions} mayReconcile={isAdmin} stale={!!external.error}
+          {externalRuns.length > 0 && <ExternalRunHistory runs={externalRuns} actions={allActions} history={progress.data?.events}
+            mayReconcile={isAdmin} stale={!!external.error}
             pulls={prList} artifacts={artifacts.data ?? []} checks={verificationList} />}
           {showPipeline && casePipeline.data && (
             <section className="section" style={{ marginTop: 0 }}>

@@ -33,6 +33,80 @@ async function setup() {
   return { token, id, poll, report };
 }
 
+const source = {
+  scheduler: 'n8n', trigger: 'schedule', intervalMinutes: 5, queue: 'Candidates', worker: 'Ticket bridge',
+  requiredLabel: 'ready', excludedLabels: ['in-progress', 'review', 'error'],
+};
+
+test('a scheduler can look past blocked tickets without opening cases, taking grants or hiding a later hold', async () => {
+  const token = await api.registerAgent('worker');
+  const other = await api.registerAgent('other');
+  const ref = 'ticket:41';
+  const opened = await post('/api/cases', token, { title: 'Oldest ticket', externalRef: ref });
+  const id = opened.json().id;
+  const next = { externalRef: 'ticket:42', requestRevision: 1 };
+  const url = '/api/external-claims/select';
+  const selection = (revision: number, fallback = true) => ({
+    step: first.step, candidates: [{ externalRef: ref, requestRevision: revision }, ...(fallback ? [next] : [])],
+  });
+  const select = async (revision: number, fallback = true, credential = token) => {
+    const response = await post(url, credential, selection(revision, fallback));
+    assert.equal(response.statusCode, 200, response.body);
+    return response.json().selected;
+  };
+  assert.equal((await api.inject({ method: 'POST', url, payload: selection(1) }, 'admin')).statusCode, 401);
+  assert.equal((await post(url, token, { ...selection(1), step: 'workflow.hidden' })).statusCode, 403);
+  for (const candidates of [[], [next, next], [next, { ...next, requestRevision: 2 }],
+    [{ externalRef: ' ', requestRevision: 1 }], Array(301).fill(next)]) {
+    assert.equal((await post(url, token, { step: first.step, candidates })).statusCode, 400);
+  }
+  const before = await api.auditEntries();
+  assert.equal(await select(1), 0);
+  assert.deepEqual(await api.auditEntries(), before);
+  assert.equal((await claim(id, token)).json().outcome, 'start');
+  assert.equal(await select(1), 1);
+  assert.equal(await select(2, false), null);
+  await post('/api/cases/' + id + '/external-runs', token, { executionId: first.executionId, attempt: 1,
+    sequence: 2, status: 'failed', details: { workflowId: first.workflowId } });
+  assert.equal(await select(1), 1);
+  assert.equal(await select(2), 0);
+  assert.equal(await select(2, true, other), 1);
+  const control = (held: boolean, version: number) => api.inject({ method: 'POST', url: '/api/cases/' + id + '/step-control',
+    payload: { step: first.step, reason: 'Check the worker', held, version } }, 'approver');
+  assert.equal((await control(true, 0)).statusCode, 200);
+  assert.equal((await claim(id, token, { executionId: 'n8n:42', requestRevision: 2 })).json().outcome, 'needs_reconciliation');
+  const count = (await api.auditEntries()).length;
+  assert.equal(await select(2), 1);
+  assert.equal(await select(2, false), null);
+  assert.equal((await api.auditEntries()).length, count);
+  assert.equal((await context.services.cases.list()).length, 1);
+  assert.equal((await control(false, 1)).statusCode, 200);
+  assert.equal(await select(2), 0);
+  const polls = await Promise.all(['43', '44'].map(n => claim(id, token, { executionId: 'n8n:' + n, requestRevision: 2 })));
+  assert.deepEqual(polls.map(r => r.json().outcome).sort(), ['already_running', 'start']);
+});
+
+test('a grant keeps the source observation separate from reporter identity and later worker snapshots', async () => {
+  const { id, token, report } = await setup();
+  const history = () => api.inject({ url: '/api/cases/' + id + '/history' }, 'auditor');
+  for (const invalid of [{ trigger: 'approved' }, { intervalMinutes: 0 }, { requiredLabel: 'user@example.org' },
+    { worker: 'https://worker.test' }, { excludedLabels: ['same', 'same'] }]) {
+    assert.equal((await claim(id, token, { source: { ...source, ...invalid } })).statusCode, 400);
+  }
+  const grant = await claim(id, token, { source });
+  assert.equal(grant.json().outcome, 'start');
+  assert.equal((await claim(id, token, { source: { ...source, trigger: 'manual' } })).statusCode, 409);
+  await report(41, 'running');
+  await report(41, 'failed', 3);
+  const events = (await history()).json().events.filter((e: { kind: string }) => e.kind === 'external_run.reported');
+  assert.deepEqual(events[0].source, source);
+  assert.equal(events[0].requestRevision, 1);
+  assert.equal(events[0].step, first.step);
+  assert.equal(events[0].actor.id, 'worker');
+  assert.ok(!events.at(-1).source);
+  assert.equal((await api.verify()).ok, true);
+});
+
 test('a case hold survives new polls, leaves current work alone and resumes without replaying a claim', async () => {
   const { id, poll, report, token } = await setup();
   const url = '/api/cases/' + id + '/step-control';

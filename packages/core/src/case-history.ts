@@ -1,9 +1,10 @@
 import type { Actor } from './domain.ts';
+import type { StepSource } from './external-runs.ts';
 
 export const CASE_HISTORY_KINDS = [
   'case.opened', 'case.restarted', 'case.note', 'pipeline.paused', 'pipeline.resumed',
   'agent.run_started', 'agent.run_finished', 'external_run.reported', 'external_run.reconciled',
-  'external_step.held', 'external_step.resumed',
+  'external_step.held', 'external_step.resumed', 'action.proposed',
   'action.approved', 'action.rejected', 'action.approval_recorded', 'action.amended',
   'action.executed', 'action.failed', 'pull_request.review', 'pull_request.comment', 'pull_request.merged',
 ] as const;
@@ -21,6 +22,12 @@ export interface CaseHistoryEvent {
   revision: number | null;
   comment: string | null;
   step: string | null;
+  requestRevision?: number | null;
+  source?: StepSource | null;
+  externalRunId?: string | null;
+  runtime?: string | null;
+  model?: string | null;
+  executionUrl?: string;
   verdict: string | null;
   mode: string | null;
   executionId: string | null;
