@@ -71,7 +71,9 @@ Both packaged rehearsals passed on Windows. The administrator held a step, an au
 
 The two-ticket rehearsal exercised a stale selection, an interrupted worker, a hold with the approval label retained, a second ticket that proceeds and one grant after two schedulers race on resume. The disconnected n8n run used synthetic responses. Browser tests cover the explanation and proposal link in both themes at 390 and 1920 pixels.
 
-**Still open.** Complete the [operator walkthrough](development-plan.md#phase-b). Before enabling the new scheduler, check the installed API and both reporting credentials, reconcile earlier executions and ticket effects without claims, and verify the corresponding closure workflow. Observe a published execution before calling the rollout complete. Source-side stop acknowledgement, safe repair of stale labels, coverage across schedulers and complete cost attribution remain open. Keep the earlier Phase 17 checks separate.
+**Published schedules · 2026-12-14.** The implementation and merged-PR closure workflows are live on one installation. The operator reconciled the earlier decisions before the switch. We verified the bridge's authenticated readiness, matched its outcome read to an earlier proposal from the unchanged scheduler credential and checked the ticket queues. Both published definitions matched the reviewed exports. The first scheduled polls succeeded with no eligible work. We also restored the previous definitions from a protected backup in an isolated instance. Keep an independent backup because the scheduler can prune its version history on restart.
+
+**Still open.** Observe the first eligible ticket through selection, grant, worker reporting, decision and closure. An empty poll exercises neither the scheduler's authenticated selection request nor a provider write. Complete the [operator walkthrough](development-plan.md#phase-b). Source-side stop acknowledgement, safe repair of stale labels, coverage across schedulers and complete cost attribution remain open. Keep the earlier Phase 17 checks separate.
 
 ## After the roadmap
 
