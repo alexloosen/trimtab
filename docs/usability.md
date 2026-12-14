@@ -75,6 +75,14 @@ The extracted Windows package served an administrator and auditor in separate br
 
 The tests used synthetic data on one machine. Phase 17 is complete. The [handover exercise](shared-setup.md#handover-check) preserves workstation setup, certificate trust from the n8n host, operator timing and identification of the approval boundary for the [maintainer's later test](roadmap.md#after-the-roadmap).
 
+## Connecting a second PC · 2026-12-14
+
+The first setup attempt on another machine stopped at Docker startup just after a DNS prompt. The launcher had already accepted the hostname. The user had no clear way to join the existing server or identify the missing engine.
+
+The [Windows guide](shared-setup.md#connect-a-windows-desktop) now starts with the existing-server path. Settings shows the shared HTTPS address when available and pairing steps for a local session. The Chrome checks exercised both the read-only view and the configured address, including narrow and wide layouts in light and dark mode.
+
+The maintainer confirmed successful pairing and sign-in with an existing account on a separate desktop. Comparing the same case across roles and reconnecting after a server restart remain part of the round trip.
+
 [Desktop light](images/workflows-light.png) · [Desktop dark](images/workflows-dark.png) · [Phone light](images/workflows-phone-light.png) · [Phone dark](images/workflows-phone-dark.png)
 
 ## Project access · 2026-12-14

@@ -1,6 +1,6 @@
 # 0049. Distribute the shared server as a Windows ZIP
 
-Accepted, 2026-12-13
+Accepted, 2026-12-13. [0058](0058-lan-pairing.md) replaces the mandatory hostname prompt and adds an optional LAN listener.
 
 ## Context
 

@@ -53,6 +53,7 @@ One short record per decision a newcomer would otherwise question. Records are n
 | [0047](0047-workflow-recovery.md) | Reconcile attempts independently of notifications | Accepted |
 | [0048](0048-guided-workflows.md) | Bind a guided workflow to one reporter and one test write | Accepted |
 | [0049](0049-shared-distribution.md) | Distribute the shared server as a Windows ZIP | Accepted |
+| [0050](0050-unattended-startup.md) | Separate Windows setup from unattended startup | Accepted |
 | [0051](0051-offline-recovery.md) | Rehearse offline recovery against independent evidence | Accepted |
 | [0052](0052-project-access.md) | Bind project access and approval votes to the work | Accepted |
 | [0053](0053-data-boundary.md) | Keep sensitive content out of permanent evidence | Accepted |
@@ -60,6 +61,7 @@ One short record per decision a newcomer would otherwise question. Records are n
 | [0055](0055-isolated-runs.md) | Pin isolated reviews and import the proposed commit | Accepted |
 | [0056](0056-chat-ownership.md) | Verify the owner of each approval account | Accepted |
 | [0057](0057-docker-staging.md) | Deploy one tested image to Docker staging | Accepted |
+| [0058](0058-lan-pairing.md) | Start locally and pair Windows desktops on a trusted LAN | Accepted |
 
 ## Template
 

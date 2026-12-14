@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
+import { buildPairingTool } from './pair-build.ts';
 
 if (process.platform !== 'win32') throw new Error('Build the Windows distribution on Windows.');
 const destination = resolve('dist');
@@ -33,13 +34,20 @@ try {
     copy(path);
   }
   copy('distribution/start.ts', 'start.ts');
+  copy('distribution/launcher.ts', 'launcher.ts');
   copy('distribution/Trimtab.cmd', 'Trimtab.cmd');
+  for (const name of ['lan.ts', 'share.ts', 'Share Trimtab.cmd', 'Configure address.cmd']) copy('distribution/' + name, name);
+  const pairing = buildPairingTool(staging);
+  const pairingDigest = createHash('sha256').update(readFileSync(pairing)).digest('hex');
   copy('docs/shared-setup.md', 'Read me.md');
   writeFileSync(join(staging, 'package.json'), JSON.stringify({ private: true, type: 'module' }));
   execFileSync('powershell.exe', ['-NonInteractive', '-Command',
     "Add-Type -AssemblyName System.IO.Compression.FileSystem; [IO.Compression.ZipFile]::CreateFromDirectory('server', 'server.zip')"],
   { cwd: build });
   renameSync(join(build, 'server.zip'), archive);
+  const desktop = join(destination, basename(pairing));
+  renameSync(pairing, desktop);
+  writeFileSync(desktop + '.sha256', pairingDigest + '  ' + basename(desktop) + '\n');
   const digest = createHash('sha256').update(readFileSync(archive)).digest('hex');
   writeFileSync(archive + '.sha256', digest + '  ' + basename(archive) + '\n');
   console.log(archive, digest);

@@ -1,6 +1,6 @@
 # 0051. Rehearse offline recovery against independent evidence
 
-Accepted, 2026-12-13. Extends [0008](0008-audit-anchoring.md) and [0031](0031-configuration-in-the-console.md).
+Accepted, 2026-12-13. Extends [0008](0008-audit-anchoring.md), [0031](0031-configuration-in-the-console.md) and [0050](0050-unattended-startup.md).
 
 ## Context
 

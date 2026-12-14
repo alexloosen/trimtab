@@ -1,15 +1,66 @@
 # Shared Trimtab setup
 
+**Already have a server?** Keep it running. Use the company HTTPS link in your browser or follow [Connect a Windows desktop](#connect-a-windows-desktop) once. The desktop needs no Docker, Node.js, Caddy, public DNS name or third-party account. **Trimtab.cmd** sets up a separate server with its own database.
+
 ## Server owner
 
-Use a dedicated Windows host and a dedicated account. Install the Node.js 24 or newer runtime, Docker with Linux containers and Compose, and an HTTPS proxy. No compiler, npm install or checkout is needed. Use a short local NTFS path. Set DNS to the proxy before installation. If using Caddy with public certificate issuance, allow incoming TCP 80 and 443 and certificate issuance traffic. On a private network use your organization's trusted TLS endpoint.
+Skip this section if Trimtab already opens on the server.
 
-1. Check the ZIP against its separately supplied SHA-256 digest. Extract once at its permanent location. Open **Trimtab.cmd** as the service account. Enter the DNS name without a path. Setup creates a restricted data folder, generates a random database credential and starts a private Postgres 17 container. The initial start may pull the image. Keep the supervisor running under the service account. For unattended operation use Task Scheduler at startup under that account with Docker running and restart on failure.
-2. Run the existing HTTPS proxy on the same host with upstream 127.0.0.1 port 4100. Alternatively, with Caddy installed, open a second terminal in the package folder and run `caddy run --config data/Caddyfile --adapter caddyfile`. Setup generates the file. Supervise the proxy as well. Never expose the loopback HTTP or database ports to client machines.
-3. Open the HTTPS address. Read `data/setup-code.txt` locally to create the first administrator. The file is removed after setup. In Users give each colleague their own sign-in. An auditor reads history, an approver can decide, and an administrator also manages credentials and connections.
-4. Back up the Compose database volume and the restricted data directory together. Preserve the installation file, encryption key and audit anchors. To upgrade, stop Trimtab, extract a fresh package into another folder and restore the data folder with its permissions for the same account. Start there with the same Docker volume. Migrations run at startup. Keep the original backup until verified. A new empty data directory creates a different installation.
+1. Choose one Windows server and a dedicated account. Install Node.js 24 or newer and start Docker Desktop with Linux containers and Compose. Wait for the engine to finish starting. You can check with `docker info` and `docker compose version`. No compiler, npm install or checkout is needed.
+2. Check the ZIP against its separately supplied SHA-256 digest. Extract once at a short, permanent local NTFS path. Open **Trimtab.cmd** as the server account. The launcher checks Docker and the local port before creating a project. It restricts the data directory to that account and SYSTEM, generates a database password and starts a private Postgres 17 container. The first run may download the image. Keep the window open.
+3. On the server, open `http://127.0.0.1:4100` in Chrome. Read `data/setup-code.txt` locally to create the first administrator. The file is removed after setup. In **Users** give each colleague their own sign-in. An auditor reads history, an approver can decide, and an administrator also manages credentials and connections.
+4. Back up the database and restricted data directory. Keep protected copies of the settings key and audit anchors separately. Preserve the installation file and original Docker volume name. The installation file contains the database password. Never send it to a desktop or paste it into a ticket.
 
-The browser needs only HTTPS access to Trimtab. In **Settings → Overview → Open Trimtab on another workstation**, follow the address, project and bookmark or install instructions. Sign in separately on each computer. No database or agent credentials belong on either workstation. Browser installation does not provide offline operation. Closing both clients leaves the server and n8n running.
+## Connect a Windows desktop
+
+Use this option for a small, trusted private network with both PCs on the same IPv4 subnet. All devices on that subnet can reach the sign-in page while sharing runs. Pairing lets the desktop check the server's identity. Each user still needs a Trimtab account. Use [Company HTTPS](#company-https) for a managed network, a sign-in gateway or separate services such as n8n.
+
+1. **On the server** check that Trimtab opens locally and the first administrator exists. Open **Share Trimtab.cmd**. Select the Ethernet or Wi-Fi network shared with the desktop if prompted. If Windows reports Public, stop. Only for a trusted network, open **Settings → Network & internet → Ethernet or Wi-Fi → network properties**, select **Private** and retry. Leave guest and public networks alone.
+2. Type `SHARE`. Type `ALLOW` and approve the Windows administrator prompt for the firewall rule, or `SKIP` if IT already provides access. The rule allows this Node executable on the selected address, TCP port 8443, from the local subnet on Private and Domain networks. Leave the sharing window open. Never forward a router port or expose HTTP port 4100 or the database.
+3. **On the desktop** use only **Pair Trimtab.exe** from the verified ZIP or check the standalone file with `Get-FileHash '.\Pair Trimtab.exe'` against its separately supplied SHA-256 digest. This build is unsigned. Follow your organization's software policy. Run it and paste the single line containing the IP address and 32 characters from the trusted server screen. This verifies the server certificate. Never type a password or first-admin setup code into this tool.
+4. Check the address, type `PAIR` and approve the Windows administrator prompt. This adds just that server certificate to **Trusted People** for all users on this PC. Record its thumbprint for removal. Open the printed HTTPS address in Chrome, for example `https://192.168.1.20:8443`. Stop on any certificate warning. Select the same project, sign in with your own account and bookmark Home.
+5. For the first check, open a synthetic case on both computers. Compare the case ID and history. Use a separate auditor account to check read-only access. Closing the browser leaves the server running. Ctrl+C in the sharing window stops LAN access. After a server reboot, start Trimtab and then repeat **Share Trimtab.cmd** under the same Windows account. The desktop pairing lasts while the address and certificate stay the same.
+
+**Troubleshooting.** On the server, `node share.ts --check` checks the running app and Windows network profile without opening a port. If the desktop cannot connect, check both PCs use the same subnet, the sharing window is open and the firewall rule matches the current Node path. Guest Wi-Fi may isolate devices. For a verification failure, compare the pairing line directly with the server and check both clocks. If access remains blocked, ask the administrator. Never bypass a browser warning.
+
+## Renew desktop pairing
+
+The certificate lasts one year. Windows protects its private key for the server account at `%LOCALAPPDATA%\Trimtab\LAN\<address>.bin`. Keep it on the server. An address or Windows account change can require new pairing. A stable LAN address avoids repeating this after DHCP changes.
+
+To retire access, stop sharing and remove the matching **Trimtab-LAN-<address>** inbound rule in Windows Defender Firewall with Advanced Security. On each desktop, open `certlm.msc` as administrator and remove only the matching **Trimtab LAN <address>** certificate under **Trusted People → Certificates** after checking its thumbprint. To renew, stop sharing, retire the old trust, move the expired key file aside, restart sharing and pair each desktop again. Removing trust alone does not revoke a user's account. Disable the account in **Users** when appropriate.
+
+## Company HTTPS
+
+Give everyone one trusted browser address. IT manages DNS and TLS, routes the HTTPS endpoint to `127.0.0.1:4100` on the same server and supervises the proxy. Use the organization's identity gateway if required. Leave interactive LAN sharing off. No pairing utility is needed.
+
+After initial setup, stop the supervisor and open **Configure address.cmd**. Enter the existing HTTPS address with a DNS name and no port or path. Restart **Trimtab.cmd**. This changes generated links and prepares `data/Caddyfile` for an optional Caddy proxy. It does not configure DNS, certificates or a proxy service. For an existing Caddy installation with certificate issuance configured, run `caddy run --config data/Caddyfile --adapter caddyfile` in the package folder. Keep the server and proxy supervised separately.
+
+Older installations keep their saved hostname. To return to local links, use **Configure address.cmd** and enter `local`. Stop any previous proxy separately. Desktop pairing leaves generated links and workflow endpoints unchanged. Configure a reachable, trusted HTTPS address before connecting external services.
+
+## Unattended startup
+
+Finish first sign-in and verify the HTTPS address before enabling unattended startup. Stop the interactive supervisor with Ctrl+C. Configure one Task Scheduler task under the same service account with access to the same Docker engine. Use the actual installation paths for these example fields.
+
+| Task field | Example |
+| --- | --- |
+| Program | `C:\Program Files\nodejs\node.exe` |
+| Arguments | `"C:\Trimtab\start.ts" --service` |
+| Start in | `C:\Trimtab` |
+| Trigger | At system startup once the Docker engine is available to this account |
+| Settings | Restart on failure, allow continuous operation and prevent overlapping instances |
+
+Use the Node program directly so the scheduler sees the exit status. **Trimtab.cmd** waits for input on errors. Supervise the HTTPS proxy separately. A Docker engine that starts only at interactive login cannot support an unattended reboot.
+
+**Test the task.** Start it once from Task Scheduler. Sign in over HTTPS. In Settings request a restart as the default project administrator. Confirm that the console returns to the same history and Audit shows one restart by that account. The supervisor handles this restart. A loss of the database connection ends the service with an error so the scheduler can retry. In an isolated rehearsal, reboot the host and verify access before anyone signs in to Windows.
+
+| What failed | What to check |
+| --- | --- |
+| Docker engine unreachable or `dockerDesktopLinuxEngine` missing | On a desktop, stop server setup and use the shared link or pairing tool. On the server, start Docker Desktop, wait for the Linux engine and check the active Docker context for that account. The hostname does not control this connection. |
+| Port 4100 already in use | Check whether Trimtab already opens on this server. Share that instance if so. |
+| First setup was interrupted | If `data/setup-pending.json` exists, fix Docker access or the image pull and reopen **Trimtab.cmd** in the same folder. It resumes the same project. |
+| The task cannot find `installation.json` or `secret.key` | Check the account, permissions, package path and backup. Restore the matching protected files. Never create a new key for an existing database. |
+| Compose reports a missing external volume | Check that the account uses the original Docker engine. Recover the matching database from backup before starting. An empty volume with the same name cannot restore history. |
+| The browser cannot connect | On the host, check `http://127.0.0.1:4100/api/health`. If that responds, check the proxy, DNS and TLS trust from the workstation. Health only confirms that the server answers. Check readiness and the audit chain after signing in. |
 
 ## Offline backup and upgrade
 
@@ -20,7 +71,7 @@ Use the service account's protected environment to supply `DATABASE_URL` for the
 1. Run `node apps/server/src/cli.ts db backup <new-directory> <container-id>` on a restricted, encrypted backup drive. The dump contains sensitive data. Retain the report. Preserve the settings key and each tenant's complete anchor file separately from the dump.
 2. Supply the recovered key through `TRIMTAB_SECRET_KEY_FILE` and the independent anchor copy through `TRIMTAB_ANCHOR_FILE`. If `TRIMTAB_SECRET_KEY` is set it takes precedence over the file. Run `node apps/server/src/cli.ts db rehearse <directory>`. This uses a temporary local Postgres 17 container and removes it. Check the reported sequences against the newest independent evidence.
 3. Only after a successful rehearsal, confirm the original database and volume, then run `node apps/server/src/cli.ts db migrate` followed by `node apps/server/src/cli.ts db verify-recovery <directory>`. Stop on any error or unexplained difference. Preserve all originals and never replace missing anchors or keys.
-4. Restore the normal service environment and writable anchor locations. Reconcile interrupted external work. Update the scheduler and proxy paths. Start the server and check readiness, history, settings and audit verification before resuming workflows. Keep the original backup until verified. A fresh interactive setup in an empty folder creates a different installation.
+4. Restore the normal service environment and writable anchor locations. Reconcile interrupted external work. Update the scheduler and proxy paths. Start with `--service` and check readiness, history, settings and audit verification before resuming workflows. Keep the original backup until verified. A fresh interactive setup in an empty folder creates a different installation.
 
 **Chat links after upgrade.** Migration 047 retires any Slack or Teams ID that someone entered in a contact form. Use the console for decisions until each approver verifies their account. With a configured signing secret, open **Account → Chat approvals**, send the one-time command privately to the configured app, check for a reply and confirm the displayed sender in the same browser session within five minutes. Remove unexpected links immediately. Disabling an account also revokes links. Installations using the identity gateway or repository restrictions keep decisions in the console.
 

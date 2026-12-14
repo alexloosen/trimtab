@@ -4,6 +4,14 @@ import { GettingStarted } from './GettingStarted.tsx';
 import { StatusPill } from '../../components/ui/Primitives.tsx';
 import { useSession } from '../../lib/session.ts';
 
+function workstationLink(value?: string) {
+  if (!value || !URL.canParse(value)) return null;
+  const url = new URL(value);
+  if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash || url.pathname !== '/' ||
+      /^(127\.|localhost$|\[::1\]$|0\.0\.0\.0$|\[::\]$)/.test(url.hostname)) return null;
+  return url.origin;
+}
+
 export function OverviewTab({
   config,
   connectors,
@@ -14,7 +22,8 @@ export function OverviewTab({
   isAdmin: boolean;
 }) {
   const realConnectors = connectors.filter((c) => c.real && c.id !== 'policy');
-  const { tenant } = useSession();
+  const { tenant, gateway } = useSession();
+  const link = workstationLink(location.origin) ?? workstationLink(config?.system.publicUrl);
   const simulatedCount = connectors.filter((c) => !c.real).reduce((sum, c) => sum + c.types.length, 0);
   const realActionCount = realConnectors.reduce((sum, c) => sum + c.types.length, 0);
   const readyRuntimes = config?.runtimes.providers.filter((p) => p.enabled && p.available) ?? [];
@@ -23,14 +32,24 @@ export function OverviewTab({
       {isAdmin && config && <GettingStarted config={config} />}
       <details className="card card-pad">
         <summary>Open Trimtab on another workstation</summary>
-        <ol>
-          <li>Open <a href={location.origin}>{location.origin}</a> on the company network. Select project <strong>{tenant.id}</strong>.</li>
-          <li>Sign in with your own account. Ask an administrator for the auditor role to follow cases without deciding actions.</li>
-          <li>Bookmark Home or choose Install app in your browser menu when available. On a phone, use Add to Home Screen.</li>
-        </ol>
-        <p>Keep agent tokens on the workflow server. Reports continue when you close the console.</p>
-        {['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname) &&
-          <p className="error-note">This address works only on this computer. Ask for the shared HTTPS address.</p>}
+        {link ? (
+          <p>Open <a href={link} style={{ overflowWrap: 'anywhere' }}>{link}</a> on the other computer.
+            For a private LAN link, pair each Windows desktop once before opening it.</p>
+        ) : gateway ? (
+          <p>Ask your administrator for the company HTTPS sign-in address.</p>
+        ) : (
+          <>
+            <p>This address works only on this computer. Keep one server running and connect from the other PC.</p>
+            <ol>
+              <li>On the Windows server, open <strong>Share Trimtab.cmd</strong> on a trusted private network.</li>
+              <li>On the desktop, open <strong>Pair Trimtab.exe</strong> once and enter the line shown on the server.
+                Windows administrator approval is required.</li>
+              <li>Use the HTTPS link printed by the server. If your company already provides a link, use it directly.</li>
+            </ol>
+          </>
+        )}
+        <p>Select project <strong>{tenant.id}</strong>, sign in with your own account and bookmark Home.
+          Keep Docker, the database and agent credentials on the server.</p>
       </details>
       <div className="stat-grid">
         <div className="card stat-card">

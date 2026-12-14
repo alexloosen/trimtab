@@ -1,34 +1,23 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
-import { createServer } from 'node:net';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { testDatabaseUrl } from '@trimtab/db/testing';
 import { chromium } from 'playwright-core';
 import { SESSION_COOKIE } from '../apps/server/src/routes/auth.ts';
 import { apiClient, useTestApp } from '../apps/server/test/helpers.ts';
+import { availablePort, unpack } from './package-fixture.ts';
 
 const context = useTestApp();
 const api = apiClient(context);
 
-async function availablePort() {
-  const socket = createServer().listen(0, '127.0.0.1');
-  await once(socket, 'listening');
-  const address = socket.address();
-  assert.ok(address && typeof address !== 'string');
-  socket.close();
-  await once(socket, 'close');
-  return address.port;
-}
-
 test('two roles share the unpacked server across a restart and closing both clients never stops reporting',
   { skip: process.platform !== 'win32', timeout: 240_000 }, async t => {
     const folder = mkdtempSync(join(tmpdir(), 'trimtab-package-'));
-    const archive = resolve('dist/Trimtab-Windows.zip');
     const port = await availablePort();
     const url = 'http://127.0.0.1:' + port;
     const browser = await chromium.launch(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' });
@@ -45,12 +34,7 @@ test('two roles share the unpacked server across a restart and closing both clie
       await stop();
       rmSync(folder, { recursive: true, force: true });
     });
-    execFileSync('powershell.exe', ['-NonInteractive', '-Command',
-      'Add-Type -AssemblyName System.IO.Compression.FileSystem; [IO.Compression.ZipFile]::ExtractToDirectory($env:ARCHIVE, $env:TARGET)'],
-    { env: { ...process.env, ARCHIVE: archive, TARGET: folder }, windowsHide: true });
-    for (const name of ['.env', '.git', 'data', 'apps/console/src', 'node_modules/typescript']) {
-      assert.equal(existsSync(join(folder, name)), false, name);
-    }
+    unpack(folder);
     execFileSync(process.execPath, ['start.ts', '--verify'], { cwd: folder, windowsHide: true });
     async function boot() {
       // Only a disposable database and the extracted files. No local tenant or worker environment.

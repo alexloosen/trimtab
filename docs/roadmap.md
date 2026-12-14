@@ -4,7 +4,7 @@ Concepts are in [concepts.md](concepts.md), the target architecture in [architec
 
 ## Next up
 
-**In progress · [Maintainer round trip](#after-the-roadmap).** The planned feature work is complete through [15.2](#approval-identity) and [16.2](#staging-recovery). The maintainer will use a separate machine for the first pass. Keep Phase 17 closed. Record reproducible issues as follow-up work against the tested build.
+**In progress · [Maintainer round trip](#after-the-roadmap).** The planned feature work is complete through [15.2](#approval-identity) and [16.2](#staging-recovery). The maintainer paired a Windows desktop with the existing server and signed in successfully. Next, compare one synthetic case in both browsers. Keep Phase 17 closed. Record reproducible issues as follow-up work against the tested build.
 
 Use this sequence for handover. The numbers in the [development plan](development-plan.md) identify original requirements. The checks still open there need a participant, an operator or an authorized provider.
 
@@ -16,13 +16,33 @@ Use this sequence for handover. The numbers in the [development plan](developmen
 
 **Engineering checkpoint · 2026-12-14.** [15.1](#isolated-execution), [15.2](#approval-identity), [15.3](#project-access), [15.4](#data-boundary), [15.5](#effect-recovery), [15.6](#backup-and-recovery), [16.1](reference.md#release-evidence), [16.2](#staging-recovery), [16.3](capacity.md) and [Phase 17](#phase-17--live-workflow-cockpit-and-no-code-n8n-setup) have engineering evidence. The open walkthroughs in 11–14 are grouped below. The earlier phase descriptions and dated results remain as project history.
 
+### Windows build for the round trip
+
+**First finding · 2026-12-14.** The server launcher accepted a hostname, then failed to reach the Docker Desktop Linux engine. This made a second server installation look like the way to join a shared workspace. The updated launcher checks Docker first and starts locally without DNS. Existing server credentials and pending installations survive a retry. The [pairing tool](decisions/0058-lan-pairing.md) connects a Windows browser to one running installation. Company-managed HTTPS remains available.
+
+| Local build on 2026-12-14 | SHA-256 |
+| --- | --- |
+| `dist/Trimtab-Windows.zip` | `fa908e3277a2e93e6a58526e12b3df8afa7bdd8a74dec8a7b3b6086c7ea97258` |
+| `dist/Pair Trimtab.exe` | `db9c07e3b4a92d9d6de29072b98429079230f6c9389ab20fe19b0ec32c582477` |
+
+Both checksums verified and 253 packaged files matched the workspace, including the desktop tool, launchers, console, guide and migrations through 047. The build includes no live provider setup. Rebuilds have their own checksums. Keep generated output outside Git. Read the [upgrade notes](installation.md) before using existing data.
+
+| Automated check | Result on 2026-12-14 |
+| --- | --- |
+| `npm run check` | Lint, type checks and 539 tests passed, including unavailable Docker, preserved setup state, certificate verification and subnet checks. |
+| `npm run test:browser` | 124 Chrome tests passed, including workstation instructions at phone and desktop widths in both themes. |
+| `npm run test:package` | The extracted server kept both roles on the same case through a restart. Reporting continued after both clients closed. |
+| `npm run test:handover` | The packaged launcher recovered after an unavailable Docker engine. First sign-in worked locally. The packaged desktop tool verified the temporary certificate in check-only mode. Both HTTPS clients recovered the case after restarts and the audit chain verified through entry 22. |
+| `npm run test:staging` | Earlier feature checkpoint. Both Docker Engine drills passed. Healthy delivery and failed deployment with incident recovery are [recorded below](#staging-recovery). |
+| `npm run test:recovery` | Earlier feature checkpoint. Two tenants upgraded through 047. Legacy identity claims lost authority and backup verification passed after key rotation. |
+
 ## After the roadmap
 
 The maintainer is testing a second PC against one server. One person can use separate browser profiles for different test accounts. Keep Phase 17 closed. Use synthetic data, omit credentials and keep private observations outside this repository.
 
 | In one pass | What to check | Original items |
 | --- | --- | --- |
-| Install and reconnect | Follow the [Windows setup guide](shared-setup.md#server-owner). Check matching case activity in two browsers and verify access after restarting the service. | 17.3, 17.5 |
+| Connect and reconnect | [Windows pairing](shared-setup.md#connect-a-windows-desktop) and sign-in on a separate PC succeeded on 2026-12-14. Compare case activity with a second role, reopen sharing after a server restart and check the saved link. | 17.3, 17.5 |
 | Check access | Disable a test approver and verify the open session loses access. Re-enable the account and sign in again. Chat stays off unless configured. | 15.2 |
 | Configure the team | Create a managed role, check its grants, review an improvement, register an external agent and rotate its token. Preview a policy change and compare the decision before and after independent approval. | 14.2, 11.6 |
 | Start and follow one case | Connect a test n8n workflow. Reuse its ticket, follow the current attempt, explain who acts next and decide a governed step in the [test ledger](shared-setup.md#add-a-governed-test-step). | 17.6, 17.7, 12.2 |
@@ -31,7 +51,7 @@ The maintainer is testing a second PC against one server. One person can use sep
 
 **Separate validation.** Repeat the [handover check](shared-setup.md#handover-check) and [usability tasks](development-plan.md#how-to-judge-the-redesign) with participants and the [recovery rehearsal](pilot-runbook.md#recovery-rehearsal) with a second operator. Record recovery time, the last verified entry in each tenant, any gap and any steps that needed assistance. These observations remain outstanding.
 
-**Before a company rollout.** Check that staff can sign in from a browser without local administrator permissions. Verify the identity provider, model proxy, repository protections and staging integration in the authorized environment. The [15.7 pilot](development-plan.md#phase-15--company-pilot) starts with the Phase 7 internal exercise on 3–5 tasks. A comparison on 10–20 tasks requires separate authorization. Keep final merges in GitHub and production deployments in existing CI/CD.
+**Before a company rollout.** Verify [one IT-managed HTTPS address](shared-setup.md#company-https), certificate renewal, supervised startup after reboot and signed distribution. Check that staff can sign in from a browser without local administrator permissions. Verify the identity provider, model proxy, repository protections and staging integration in the authorized environment. The [15.7 pilot](development-plan.md#phase-15--company-pilot) starts with the Phase 7 internal exercise on 3–5 tasks. A comparison on 10–20 tasks requires separate authorization. Keep final merges in GitHub and production deployments in existing CI/CD.
 
 ## Phase 17 · Live workflow cockpit and no-code n8n setup
 
@@ -54,6 +74,7 @@ The maintainer is testing a second PC against one server. One person can use sep
 - [ADR 0046](decisions/0046-case-activity.md) explains the provisional one-minute warning, the shared merge check and the independent release evidence. A skipped implementation leaves a confirmed merge and remaining deployment visible. The failed deployment fixture offered a linked incident to an approver. No rollback runs from that control.
 - **17.4** · [Recovery tests](../apps/server/test/external-claims.test.ts) verified that a delayed failure after a confirmed merge remains in history. Two worker failure branches replayed on a reopened ticket left a single current alert. The governed bridge no longer posts its own revision diagnostic. Its 27 offline checks and two synthetic ticket rehearsals passed. Dropping callback results after execution and reading by action ID twice left one decision and one effect. An administrator can close a stopped claim with evidence and the current sequence. An uncertain effect blocks a replacement.
 - **17.5** · The [distribution test](../distribution/package.integration.ts) unpacked the ZIP away from the checkout. Two Chrome sessions used one case with administrator and auditor controls. Stopping the service mid-run showed the offline warning. After restart both clients recovered the next confirmation. A successful outcome arrived with both clients closed. A delayed start could not undo it.
+- The original [Windows handover rehearsal](../distribution/handover.integration.ts) interrupted first setup and resumed the same Docker project with a disposable Postgres database. The [updated launcher](#windows-build-for-the-round-trip) now detects an unavailable engine before creating a project. Two Chrome sessions used local HTTPS. An auditor could follow the invoice and could not restart the server. An administrator restarted it through the API. When Postgres stopped, both clients showed the outage and recovered on [service startup](shared-setup.md#unattended-startup). A missing settings key stopped a console restart. Restoring it recovered the encrypted setting. The chain verified through entry 22 against the local anchor file. Removing the test volume stopped startup without creating a replacement. See [ADR 0050](decisions/0050-unattended-startup.md).
 - **Test environment.** These sessions shared one Windows host. The HTTPS proxy and certificate were temporary. DNS, certificate trust, a supervised host reboot and remote n8n access belong to the [later maintainer test](#after-the-roadmap).
 - **17.6** · [Observe checks](../apps/server/test/workflows.test.ts) verified a harmless authenticated probe, two invoices across three executions, partial coverage, missing references, private fields, an incorrect reporter and token rotation. A network failure before delivery is visible in n8n. The [Settings checks](usability.md#workflow-setup-and-recovery--2026-12-13) cover the preview and access loss.
 - **17.7** · An in-place upgrade kept the observed case. The guided test ledger accepted one entry at the threshold and one after a person approved a corrected revision. Rejection, timeout, policy denial, a repeated revision and an absent receipt produced no extra effect. A failed return check blocked new starts. A lost acknowledgement after a committed receipt recovered without another write. The [stock n8n rehearsal](../apps/console/test/workflow-n8n.integration.ts) imported four exports, ran the guided path and verified the published test webhook inside a disposable container with external networking disabled. It used a local HTTP fixture. The Postgres tests used the real action service and intercepted outbound HTTP. No second operator or remote installation was simulated as a participant.

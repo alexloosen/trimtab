@@ -1,14 +1,20 @@
 # Installing Trimtab on a server
 
 For a shared Windows host, follow the [packaged setup and handover guide](shared-setup.md).
-The administrator needs the ZIP, a Node runtime, Docker Compose and an HTTPS proxy. Colleagues sign in through their browsers.
+The server needs the ZIP, Node.js 24 or newer and Docker with Linux containers and Compose. A fresh server starts locally. For another PC use [Windows LAN pairing](shared-setup.md#connect-a-windows-desktop) or a [company HTTPS endpoint](shared-setup.md#company-https). Colleagues sign in through their browsers.
 Keep workflow credentials on n8n and database access on the service host.
 
+## Windows package checks
+
 Maintainers build the distribution on Windows after `npm ci` using `npm run package:windows`.
-The output is `dist/Trimtab-Windows.zip` and its SHA-256 file. Distribute the checksum over a trusted channel.
+The build uses the 64-bit .NET Framework C# compiler included with Windows for the desktop tool. It produces `dist/Trimtab-Windows.zip` and `dist/Pair Trimtab.exe`, each with a SHA-256 file. Distribute the checksums over a trusted channel. The standalone executable is also included in the ZIP. See [ADR 0058](decisions/0058-lan-pairing.md).
 Run `npm run test:package` against the disposable test database after packaging. This opens two browser sessions
 on the extracted server, restarts that server and verifies continued reporting after the clients close.
 Run it separately from other tests that reset Postgres. [ADR 0049](decisions/0049-shared-distribution.md) covers the packaging trade-offs.
+
+For the [unattended startup](shared-setup.md#unattended-startup) rehearsal, use Windows with Chrome, Windows PowerShell, Docker Desktop running Linux containers and the local `postgres:17-alpine` image. Run `npm run test:handover` after packaging. Both tests compare the archive with its checksum before extraction.
+
+The handover test invokes the packaged launcher in a fresh temporary folder with private loopback ports and a new Compose project for `trimtab_test`. It never uses the checkout's database URL. The test simulates an inaccessible Docker engine, checks that no project was created and retries without a DNS prompt. The administrator signs in on loopback. The LAN listener serves two roles over HTTPS with a temporary certificate trusted only by the test clients. The exercise includes a synthetic Observe workflow, an encrypted setting, administrator restart, database interruption, service recovery and audit verification. The test removes its own container and volume. No scheduled task, firewall rule or machine certificate is installed. Repeat the [operator checks](shared-setup.md#handover-check) on the target network.
 
 ## Installation from source
 
@@ -66,7 +72,7 @@ Copy [.env.example](../.env.example) to `.env` (it is ignored by git) and set at
 | `TRIMTAB_PUBLIC_URL` | How people reach the console, for links in notification mails. |
 | `TRIMTAB_SECURE_COOKIES` | `true` as soon as anyone reaches the console from another machine (always over HTTPS). |
 | `TRIMTAB_SECRET_KEY` | Optional. Encrypts the passwords, tokens and API keys set on the console's **Setup** page ([ADR 0031](decisions/0031-configuration-in-the-console.md)); without it, the server creates `data/secret.key` on first start. Either way, keep a copy apart from the database backups: without it, the secrets set in the console can't be read. |
-| `TRIMTAB_REQUIRE_SETTINGS_KEY` | Set to `on` after provisioning to stop on a missing settings key, including supervisor restarts. Defaults to `off` for source installations. |
+| `TRIMTAB_REQUIRE_SETTINGS_KEY` | Set to `on` after provisioning to stop on a missing settings key, including supervisor restarts. Defaults to `off` for source installations. The Windows ZIP enables this automatically. See [ADR 0050](decisions/0050-unattended-startup.md). |
 | `TRIMTAB_PROJECT_ACCESS` | Optional JSON mapping tenants to named administrators and repository grants. Review existing work and the [pilot limits](pilot-runbook.md#configure-two-projects) before enabling. Restart to apply changes. Preserve this configuration separately for recovery. Once a repository has case history, losing its entry prevents startup. |
 
 What the installation does can be set here or later in the console, on the **Setup** page, which goes over this file and applies when you press **Restart now** there:
@@ -128,7 +134,9 @@ On shutdown the server anchors the audit log once more, so stop it as a service,
 
 ## 6. Reaching the console
 
-Trimtab listens on `127.0.0.1` only. People on the server use `http://127.0.0.1:4100`. Everyone else needs HTTPS, for example [Caddy](https://caddyserver.com) on the same host:
+Trimtab listens on `127.0.0.1` only. People on the server use `http://127.0.0.1:4100`. For a Windows source installation serving the built console there, open **distribution/Share Trimtab.cmd** and follow [Connect a Windows desktop](shared-setup.md#connect-a-windows-desktop). Use `node distribution/share.ts --check` for a read-only check.
+
+For managed HTTPS, configure the existing proxy on the same host. A [Caddy](https://caddyserver.com) configuration can look like this.
 
 ```
 trimtab.example.internal {

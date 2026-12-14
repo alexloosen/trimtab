@@ -17,7 +17,7 @@ Trimtab sits between your agents and systems such as GitHub, email and ticket bo
 
 ## Try it
 
-For a team, follow the [shared Windows setup guide](docs/shared-setup.md). One server runs Trimtab. Colleagues sign in from a browser and n8n can keep reporting after everyone closes the console.
+**Already running Trimtab?** Keep one server and one case history. On a second PC, use the company HTTPS link or [pair a Windows desktop on the same LAN](docs/shared-setup.md#connect-a-windows-desktop). Only the [server owner](docs/shared-setup.md#server-owner) runs **Trimtab.cmd** and Docker. Colleagues sign in from a browser and n8n can keep reporting after everyone closes the console.
 
 For a local demo, use Node.js 24 or later and Docker with Compose. Start in a fresh checkout with the default local database and no live integrations. The seed command writes three sample cases to the configured database.
 
@@ -322,8 +322,9 @@ If a connector loses a reply, open the case’s **Actions & Undo** tab and [chec
 | `npm run test:n8n` | Exercise the workflow templates in a [network-isolated n8n container](docs/pipeline.md). |
 | `npm run test:isolation` | Rehearse a governed push and draft PR on an internal Docker network. Requires a [local image by digest](docs/pilot-runbook.md#isolated-jobs) and resets the test database. |
 | `npm run test:staging` | [Rehearse promotion, failed health and incident recovery](docs/pilot-runbook.md#docker-staging) with disposable Docker containers. Requires a local Node image by digest and resets the test database. |
-| `npm run package:windows` | Build the [shared server ZIP](docs/shared-setup.md#server-owner) on Windows. |
+| `npm run package:windows` | Build the [shared server ZIP](docs/shared-setup.md#server-owner), the Windows desktop pairing tool and both checksums. |
 | `npm run test:package` | Check the extracted server against the disposable test database after packaging. |
+| `npm run test:handover` | Rehearse [Windows setup and recovery](docs/installation.md#windows-package-checks) with local Docker, HTTPS and two Chrome sessions. |
 | `npm run test:recovery` | [Back up, restore and upgrade](docs/installation.md#7-backups-and-checks) two synthetic tenants from an earlier Git revision. Needs Git history, tar and the local Docker image `postgres:17-alpine`. |
 | `npm run screenshots` | Build the console and regenerate the light and dark README screenshots using local fixtures. Both browser commands support `CHROME_PATH` for a custom Chromium executable. |
 | `npm run trimtab -- --help` | List [CLI commands](docs/reference.md#command-line) for agents, people, policy, audit and tenants. |

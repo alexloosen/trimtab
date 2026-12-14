@@ -507,12 +507,35 @@ test('a read-only workstation can find the shared address but cannot configure a
   await page.goto(url + '/#/settings/workflows');
   await page.getByText('Open Trimtab on another workstation').press('Enter');
   await page.getByText(/This address works only/).waitFor();
+  assert.equal(await page.locator('details').filter({ hasText: 'Open Trimtab on another workstation' }).getByRole('link').count(), 0);
+  await page.getByText(/Pair Trimtab.exe/).waitFor();
   assert.equal(await page.getByRole('button', { name: 'New connection' }).count(), 0);
   assert.deepEqual(writes, []);
 });
 
 for (const colorScheme of ['light', 'dark'] as const) {
   for (const width of [390, 1280]) {
+    test(`workstation instructions offer a configured HTTPS link and never share loopback at ${width}px in ${colorScheme}`, async t => {
+      const page = await browser.newPage({ viewport: { width, height: 900 }, colorScheme });
+      t.after(() => page.close());
+      const { responses } = await fixture(page);
+      responses['/setup'] = { connectors: [], areas: [] };
+      responses['/config'] = {
+        connectors: [], roles: [], runtimes: { providers: [] }, system: { publicUrl: 'https://trimtab.company.example' },
+        pipeline: { rules: [] }, github: { enabled: false, repos: [] }, mail: { smtp: {}, imap: {} },
+        n8n: { enabled: false, types: [] },
+      };
+      responses['/cases'] = [];
+      await page.goto(url + '/#/settings/overview');
+      const panel = page.locator('details').filter({ hasText: 'Open Trimtab on another workstation' });
+      await panel.getByText('Open Trimtab on another workstation').press('Enter');
+      const link = panel.getByRole('link', { name: 'https://trimtab.company.example' });
+      await link.waitFor();
+      assert.equal(await link.getAttribute('href'), 'https://trimtab.company.example');
+      assert.doesNotMatch(await panel.innerText(), /127\.0\.0\.1|localhost/);
+      assert.ok(await panel.evaluate(el => el.scrollWidth <= el.clientWidth));
+    });
+
     test(`the right external attempt owns its proposal, evidence and PR at ${width}px in ${colorScheme}`, async t => {
       const page = await browser.newPage({ viewport: { width, height: 850 }, colorScheme });
       t.after(() => page.close());
