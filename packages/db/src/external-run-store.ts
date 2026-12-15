@@ -13,6 +13,9 @@ import { withTransaction, type Pool, type PoolClient } from './pool.ts';
 import { getSwitches } from './switch-store.ts';
 import { confirmedMerge } from './release-status.ts';
 import { bindWorkflow, type WorkflowBinding } from './workflow-store.ts';
+import { bindWorkflowStep, type WorkflowStepBinding } from './workflow-step-store.ts';
+
+type RunBinding = WorkflowBinding | WorkflowStepBinding;
 
 interface ExternalRunRow {
   id: string;
@@ -109,7 +112,7 @@ async function lockExecution(
 }
 
 export async function recordExternalRun(pool: Pool, caseId: string, reporterId: string, report: ExternalRunReport,
-  binding?: WorkflowBinding, coverage?: string) {
+  binding?: RunBinding, coverage?: string) {
   return withTransaction(pool, async client => {
     const previous = await lockExecution(client, caseId, reporterId, report.executionId, 'report');
     const command = previous?.attempt === report.attempt && previous.claim?.outcome === 'start' && isExternalRunActive(previous.status)
@@ -135,7 +138,7 @@ export async function recordExternalRun(pool: Pool, caseId: string, reporterId: 
 
 async function saveReport(
   client: PoolClient, caseId: string, reporterId: string, report: ExternalRunReport,
-  claim?: StepClaim & Pick<StepClaimRequest, 'source' | 'controls'>, binding?: WorkflowBinding,
+  claim?: StepClaim & Pick<StepClaimRequest, 'source' | 'controls'>, binding?: RunBinding,
 ) {
   const result = await client.query<ExternalRunRow>(
     `INSERT INTO external_runs (id, case_id, reporter_id, execution_id, attempt, sequence, status,
@@ -153,7 +156,8 @@ async function saveReport(
   );
   const row = result.rows[0];
   if (!row) throw new Error('External run was not saved');
-  if (binding) await bindWorkflow(client, row.id, reporterId, binding);
+  if (binding && 'linkId' in binding) await bindWorkflowStep(client, row.id, reporterId, binding);
+  else if (binding) await bindWorkflow(client, row.id, reporterId, binding);
   if (claim?.outcome === 'start' && claim.controls) {
     await client.query('INSERT INTO external_worker_controls (run_id, can_stop, lock_label) VALUES ($1, $2, $3)',
       [row.id, claim.controls.stop ?? false, claim.controls.lockLabel ?? null]);
@@ -161,7 +165,9 @@ async function saveReport(
   await appendAudit(client, {
     actor: { type: 'agent', id: reporterId }, eventType: 'external_run.reported',
     subject: { type: 'external_run', id: row.id }, caseId: row.case_id,
-    payload: { ...report, ...(claim && { claim }), ...(binding && { connectionId: binding.connectionId, input: { ...binding.input } }),
+    payload: { ...report, ...(claim && { claim }),
+      ...(binding && ('linkId' in binding ? { workflowStepId: binding.linkId, linkVersion: binding.version }
+        : { connectionId: binding.connectionId, input: { ...binding.input } })),
       lastConfirmedAt: row.last_confirmed_at.toISOString() },
   });
   return row.id;
@@ -311,7 +317,7 @@ export async function changeStepControl(pool: Pool, caseId: string, command: Cha
 }
 
 export async function claimExternalStep(
-  pool: Pool, caseId: string, reporterId: string, request: StepClaimRequest, binding?: WorkflowBinding,
+  pool: Pool, caseId: string, reporterId: string, request: StepClaimRequest, binding?: RunBinding,
 ): Promise<StepClaimResult> {
   return withTransaction(pool, async client => {
     const { executionId, attempt, workflowId, step, requestRevision } = request;

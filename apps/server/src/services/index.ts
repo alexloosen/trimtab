@@ -4,6 +4,7 @@ import type { Pool } from '@trimtab/db';
 import { ActionService } from './action-service.ts';
 import { ProjectAccess, type ProjectRules } from './project-access.ts';
 import { WorkflowService } from './workflow-service.ts';
+import { WorkflowStepService } from './workflow-step-service.ts';
 import { AgentRunService, DEFAULT_RUNNER_OPTIONS, type RunnerOptions } from './agent-run-service.ts';
 import { AgentService } from './agent-service.ts';
 import { MemoryAnchorSink, type AnchorSink } from './anchor-sinks.ts';
@@ -100,6 +101,7 @@ export interface Services {
   cases: CaseService;
   workerCommands: WorkerCommandService;
   workflows: WorkflowService;
+  workflowSteps: WorkflowStepService;
   messages: MessageService;
   pullRequests: PullRequestService;
   actions: ActionService;
@@ -372,6 +374,7 @@ export function createServices(pool: Pool, policy: PolicySource, options: Partia
     cases,
     workerCommands: new WorkerCommandService(pool, agents, actions, projects),
     workflows: new WorkflowService(pool, cases, actions, options.callbacks?.sender ?? null),
+    workflowSteps: new WorkflowStepService(pool, cases, setup, actions, options.config?.config?.n8nDiscovery ?? null),
     messages: new MessageService(pool),
     pullRequests,
     actions,

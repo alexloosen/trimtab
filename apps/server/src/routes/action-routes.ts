@@ -13,6 +13,7 @@ interface ProposeActionBody {
   compensation?: JsonObject | null;
   callbackUrl?: string;
   externalRunId?: string;
+  proposalKey?: string;
 }
 
 const PROPOSE_ACTION_BODY = {
@@ -22,6 +23,7 @@ const PROPOSE_ACTION_BODY = {
   properties: {
     caseId: UUID,
     externalRunId: UUID,
+    proposalKey: { type: 'string', pattern: '^[a-z0-9][a-z0-9._-]{0,63}$' },
     type: { type: 'string', maxLength: 100, pattern: ACTION_TYPE_PATTERN_SOURCE },
     target: { type: 'object' },
     payload: { type: 'object' },
@@ -94,6 +96,8 @@ export const actionRoutes: FastifyPluginAsync = async (api) => {
     async (request, reply) => {
       const { agent, run } = agentCallerOf(request);
       const action = await servicesOf(request).actions.propose({ ...request.body, agentId: agent.id, runId: run?.id ?? null });
+      // A retry can arrive after a human amendment. Return only the submitting worker's receipt.
+      if (request.body.proposalKey) return { id: action.id, status: action.status };
       return reply.code(201).send(action);
     },
   );

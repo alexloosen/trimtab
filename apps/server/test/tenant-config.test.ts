@@ -48,6 +48,20 @@ test('a tenant takes the installation settings from the environment and nothing 
   assert.equal(config.runsDir, join('data', 'tenants', 'acme', 'runs'));
 });
 
+test('n8n discovery requires a separate key and URL for each tenant', async () => {
+  const url = 'https://workflows.example.org';
+  const env = { TRIMTAB_N8N_DISCOVERY_URL: url, TRIMTAB_N8N_DISCOVERY_API_KEY: 'default-fixture' };
+  assert.equal(loadConfig({ TRIMTAB_N8N_DISCOVERY_URL: url, TRIMTAB_N8N_TOKEN: 'webhook-fixture' }).n8nDiscovery, null);
+  assert.deepEqual(loadConfig(env).n8nDiscovery, { url, apiKey: 'default-fixture' });
+  await write('reader', 'TRIMTAB_N8N_DISCOVERY_URL: ' + url);
+  assert.equal((await loadTenantConfig('reader', env, dir))?.n8nDiscovery, null);
+  await write('reader', 'TRIMTAB_N8N_DISCOVERY_URL: ' + url + '\nTRIMTAB_N8N_DISCOVERY_API_KEY: plain');
+  await assert.rejects(loadTenantConfig('reader', env, dir), /is a secret/);
+  await write('reader', 'TRIMTAB_N8N_DISCOVERY_URL: ' + url + '\nTRIMTAB_N8N_DISCOVERY_API_KEY: ${READER_KEY}');
+  assert.deepEqual((await loadTenantConfig('reader', { ...env, READER_KEY: 'other-fixture' }, dir))?.n8nDiscovery,
+    { url, apiKey: 'other-fixture' });
+});
+
 test('secrets in a tenant file are references to environment variables, never values', async () => {
   await write('leaky', 'TRIMTAB_GITHUB_TOKEN: github_pat_written_down\nTRIMTAB_GITHUB_REPOS: acme/app\n');
   await assert.rejects(loadTenantConfig('leaky', {}, dir), /TRIMTAB_GITHUB_TOKEN is a secret; write it as \$\{VARIABLE\}/);

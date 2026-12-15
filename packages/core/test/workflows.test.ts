@@ -1,6 +1,23 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { selectedFields, ValidationError, workflowInput } from '../src/index.ts';
+import { selectedFields, stepCoverage, suggestStepRole, ValidationError, workflowInput } from '../src/index.ts';
+
+test('step suggestions use explicit node operations and leave ambiguous reads unclassified', () => {
+  assert.equal(suggestStepRole('n8n-nodes-base.scheduleTrigger'), 'trigger');
+  assert.equal(suggestStepRole('n8n-nodes-base.executeWorkflow'), 'worker');
+  assert.equal(suggestStepRole('n8n-nodes-base.clickUp', 'update'), 'write');
+  assert.equal(suggestStepRole('n8n-nodes-base.httpRequest', undefined, 'patch'), 'write');
+  assert.equal(suggestStepRole('n8n-nodes-base.httpRequest', undefined, '={{ $json.method }}'), 'other');
+  assert.equal(suggestStepRole('n8n-nodes-base.github', 'getAll'), 'other');
+});
+
+test('coverage never skips an evidence requirement or survives deactivation', () => {
+  assert.equal(stepCoverage(false, true, true, true), 'unverified');
+  assert.equal(stepCoverage(true, false, true, true), 'unverified');
+  assert.equal(stepCoverage(true, true, false, true), 'observed');
+  assert.equal(stepCoverage(true, true, true, false), 'controllable');
+  assert.equal(stepCoverage(true, true, true, true), 'policy-enforced');
+});
 
 const mapping = { name: 'Invoice intake', reporterId: 'invoices', reference: 'number', title: 'label',
   source: 'link', fields: ['region'], write: { step: 'Post invoice', amount: 'total', revision: 'revision', threshold: 100, timeoutMinutes: 5 } };

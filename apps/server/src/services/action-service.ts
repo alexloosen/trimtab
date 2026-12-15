@@ -1,5 +1,6 @@
 import {
   canonicalize,
+  evidenceHash,
   hasRole,
   isWorkerAction,
   TRIMTAB_AGENT_ID,
@@ -47,6 +48,7 @@ import { requireSafeCallback, requireSafeFields } from './data-boundary.ts';
 export interface ProposeActionCommand extends ProposeActionInput {
   reason: string;
   compensation?: JsonObject | null;
+  proposalKey?: string;
 }
 
 export interface AmendActionCommand {
@@ -129,7 +131,7 @@ export class ActionService {
     return undoneTypeOf(type) === null ? this.#catalog.restores(type) : undefined;
   }
 
-  #shadows(type: string): boolean {
+  shadows(type: string): boolean {
     if (isWorkerAction(type)) return false;
     const mode = this.#events.shadowMode;
     if (!mode?.enabled || type === 'policy.change' || type === 'policy.change.undo' || type === WORKFLOW_WRITE) return false;
@@ -169,7 +171,7 @@ export class ActionService {
       simulated: this.#catalog.simulated(type),
       connectorId: this.#catalog.connectorFor(type).id,
       payloadScan: this.#shouldScanGuardrails(policy, type),
-      shadow: this.#shadows(type) && !switches.halt,
+      shadow: this.shadows(type) && !switches.halt,
     };
   }
 
@@ -205,6 +207,9 @@ export class ActionService {
 
   async #propose(command: ProposeActionCommand, workflow?: { connectionId: string; threshold: number }): Promise<Action> {
     this.#catalog.validate(command);
+    if (command.proposalKey && (!command.externalRunId || command.runId || command.requestedBy)) {
+      throw new ValidationError('A proposal key requires a registered worker and its external run ID.');
+    }
     if (command.callbackUrl) requireSafeCallback(command.callbackUrl);
     const requiresTwo = await this.#events.projects?.checkProposal(command);
     await this.#events.checkDelivery?.(command);
@@ -221,9 +226,14 @@ export class ActionService {
       ? `Amount exceeds the workflow approval threshold of ${workflow.threshold}.`
       : deployment ? 'Staging changes require human authorization'
       : command.type === 'pr.merge' ? await this.#events.mergeBlocker?.(command) : null;
-    const shadow = !blocker && this.#shadows(command.type);
+    const shadow = !blocker && this.shadows(command.type);
 
-    const { action, tripped } = await proposeAction(this.#pool, command, async (client) => {
+    const retry = command.proposalKey ? {
+      keyHash: evidenceHash({ key: command.proposalKey }),
+      inputHash: evidenceHash({ type: command.type, target: command.target, payload: command.payload,
+        reason: command.reason, compensation: command.compensation ?? null, callbackUrl: command.callbackUrl ?? null }),
+    } : undefined;
+    const { action, tripped, replayed } = await proposeAction(this.#pool, { ...command, retry }, async (client) => {
       if (workflow && command.externalRunId) await assertWorkflowProposal(client, workflow.connectionId, command.externalRunId);
       if (isWorkerAction(command.type)) await checkWorkerTarget(client, command.caseId, command.type, command.target, true);
       const policy = await this.#policy.forDecision(client);
@@ -247,6 +257,7 @@ export class ActionService {
         shadow,
       };
     });
+    if (replayed) return action;
     if (action.status === 'approved') this.#events.approved?.(action);
     if (action.status === 'queued') {
       const notify = this.#events.shouldNotifyQueued ? await this.#events.shouldNotifyQueued(action) : true;

@@ -96,6 +96,8 @@ export interface Config extends InstallationConfig {
   n8nFile: string | null;
   /** Direct encrypted secrets for n8n set in the console, avoiding `${VAR}` indirection. */
   n8nSecrets: { secret: string | null; token: string | null };
+  /** Dedicated read-only public API credential, independent of the webhook connector. */
+  n8nDiscovery: { url: string; apiKey: string } | null;
   /** Opt-in allowing an admin to activate policies directly even when multiple active admins exist. */
   policyDirectActivate: boolean;
   /** Optional Slack & Microsoft Teams interactive approval configuration (Phase 9.2). */
@@ -330,6 +332,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     runsDir: env.TRIMTAB_RUNS_DIR ?? `${REPO_ROOT}data/runs`,
     n8nEnabled: onOff('TRIMTAB_N8N_ENABLED', env.TRIMTAB_N8N_ENABLED),
     n8nFile: env.TRIMTAB_N8N_FILE || null,
+    n8nDiscovery: env.TRIMTAB_N8N_DISCOVERY_URL?.trim() && env.TRIMTAB_N8N_DISCOVERY_API_KEY?.trim()
+      ? { url: env.TRIMTAB_N8N_DISCOVERY_URL.trim(), apiKey: env.TRIMTAB_N8N_DISCOVERY_API_KEY.trim() } : null,
     n8nSecrets: {
       secret: env.TRIMTAB_N8N_SECRET?.trim() || null,
       token: env.TRIMTAB_N8N_TOKEN?.trim() || null,

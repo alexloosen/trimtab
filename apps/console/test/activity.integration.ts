@@ -1,14 +1,37 @@
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
 import { resolve } from 'node:path';
-import { beforeEach, test } from 'node:test';
+import { after, before, beforeEach, test } from 'node:test';
 import { claimNextQueuedRun, createRun, interruptRunningRuns } from '@trimtab/db';
 import { chromium } from 'playwright-core';
+import { loadConfig } from '../../server/src/config.ts';
 import { SESSION_COOKIE } from '../../server/src/routes/auth.ts';
 import { hashToken, newToken } from '../../server/src/services/secrets.ts';
 import { apiClient, TEST_SETUP, useTestApp } from '../../server/test/helpers.ts';
 
 // Run separately from the API suite. Both reset the same disposable Postgres database.
-const context = useTestApp({ consoleDir: resolve('apps/console/dist') });
+const config = loadConfig({});
+const reads: string[] = [];
+const workflows = createServer((request, response) => {
+  const url = new URL(request.url ?? '/', 'http://localhost');
+  reads.push(request.method + ' ' + url.pathname);
+  const parent = { id: 'checklist', name: 'Release checklist', active: false, nodes: [
+    { id: 'start', name: 'Review requested', type: 'n8n-nodes-base.webhook', parameters: { path: 'private-route' } },
+  ] };
+  if (request.headers['x-n8n-api-key'] !== 'fixture-read-key') return response.writeHead(403).end();
+  response.setHeader('content-type', 'application/json');
+  response.end(JSON.stringify(url.pathname === '/api/v1/workflows' ? { data: [parent] } : parent));
+});
+before(async () => {
+  workflows.listen(0, '127.0.0.1');
+  await once(workflows, 'listening');
+  const address = workflows.address();
+  assert.ok(address && typeof address !== 'string');
+  config.n8nDiscovery = { url: 'http://127.0.0.1:' + address.port, apiKey: 'fixture-read-key' };
+});
+after(() => workflows.close());
+const context = useTestApp({ config, consoleDir: resolve('apps/console/dist') });
 const api = apiClient(context);
 let url: string;
 beforeEach(async () => {
@@ -75,6 +98,81 @@ test('open auditor views pick up both workers and the decision within ten second
     assert.match(await history.innerText(), /planner · Started.*planner · interrupted.*implementer · Editing.*reviewer · Reviewing.*reviewer · waiting/s);
   }
   assert.deepEqual((await context.services.runs.ofCase(id)).map(run => run.status), ['interrupted']);
+  assert.equal((await api.verify()).ok, true);
+});
+
+test('a registered worker passes the credential check without opening a ticket or revealing its token again', async t => {
+  const browser = await chromium.launch(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 390, height: 850 }, colorScheme: 'dark' });
+  await page.context().addCookies([{ name: SESSION_COOKIE, value: context.sessions.admin, url }]);
+  await page.route('**/*', route => new URL(route.request().url()).origin === url ? route.continue() : route.abort());
+  page.setDefaultTimeout(6000);
+  await page.goto(url + '/#/settings/workflows');
+  const open = page.getByRole('button', { name: 'Connect a worker' });
+  await open.click();
+  const setup = page.getByRole('region', { name: 'Connect a worker' });
+  await setup.getByLabel('New worker ID').fill('ticket-reviewer');
+  await setup.getByRole('button', { name: 'Register worker' }).click();
+  const token = await setup.locator('.secret-value').innerText();
+  await setup.getByRole('button', { name: 'Done' }).click();
+  await setup.getByRole('tab', { name: 'Direct worker' }).click();
+  await setup.getByRole('region', { name: 'Worker instructions' }).getByText('default/ticket-reviewer', { exact: true }).waitFor();
+  const check = (worker: string) => fetch(url + '/api/external-runs/capabilities', {
+    headers: { authorization: 'Bearer ' + token, 'x-trimtab-worker': worker },
+  });
+  assert.equal((await check('default/other')).status, 403);
+  const result = await check('default/ticket-reviewer');
+  assert.equal(result.status, 200);
+  const identity = await result.json() as { reporterId: string };
+  assert.equal(identity.reporterId, 'ticket-reviewer');
+  await page.reload();
+  await open.click();
+  await setup.getByLabel('Worker credential').selectOption('ticket-reviewer');
+  await setup.getByText('Download credential check').waitFor();
+  assert.equal(await page.locator('.secret-value').count(), 0);
+  assert.ok(!(await page.locator('main').innerText()).includes(token));
+  assert.ok(!JSON.stringify(await api.auditEntries()).includes(token));
+  assert.deepEqual(await context.services.cases.list(), []);
+  assert.equal((await api.verify()).ok, true);
+});
+
+test('a discovered trigger reaches the case only after a worker check and explicit activation', async t => {
+  const token = await api.registerAgent('checklist-worker');
+  const browser = await chromium.launch(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, colorScheme: 'light' });
+  await page.context().addCookies([{ name: SESSION_COOKIE, value: context.sessions.admin, url }]);
+  await page.route('**/*', route => new URL(route.request().url()).origin === url ? route.continue() : route.abort());
+  page.setDefaultTimeout(10_000);
+  await page.goto(url + '/#/settings/workflows');
+  const panel = page.getByRole('region', { name: 'Existing n8n steps' });
+  await panel.getByRole('button', { name: 'Discover workflows' }).press('Enter');
+  await panel.getByRole('combobox', { name: 'Workflow', exact: true }).selectOption('checklist');
+  await panel.getByRole('combobox', { name: 'Workflow step', exact: true }).selectOption('start');
+  assert.equal(await panel.getByLabel('What should Trimtab do?').locator('option').count(), 1);
+  await panel.getByLabel('Reporting worker').selectOption('checklist-worker');
+  await panel.getByLabel('Ticket step key').fill('intake');
+  await panel.getByText('Save draft').press('Enter');
+  await panel.getByText('Draft', { exact: true }).waitFor();
+  const [link] = (await context.services.workflowSteps.overview()).links;
+  assert.ok(link);
+  const endpoint = url + '/api/workflow-steps/' + link.id;
+  const headers = { authorization: 'Bearer ' + token, 'x-trimtab-worker': 'default/checklist-worker' };
+  const check = await fetch(endpoint + '/probe', { method: 'POST', headers });
+  assert.equal(check.status, 200);
+  await panel.getByText('Test passed', { exact: true }).waitFor();
+  await panel.getByRole('button', { name: 'Activate step' }).press('Enter');
+  await panel.getByText('Active', { exact: true }).waitFor();
+  assert.deepEqual(await context.services.cases.list(), []);
+  const start = await fetch(endpoint + '/start', { method: 'POST', headers: { ...headers, 'content-type': 'application/json' },
+    body: JSON.stringify({ externalRef: 'review:41', title: 'Review release notes', execution: '17', workflow: 'checklist' }) });
+  assert.equal(start.status, 200);
+  await panel.getByText('Observed', { exact: true }).waitFor();
+  await panel.getByRole('link', { name: 'Open latest case' }).click();
+  await page.getByText('Review release notes', { exact: true }).first().waitFor();
+  assert.deepEqual(reads, ['GET /api/v1/workflows', ...Array<string>(4).fill('GET /api/v1/workflows/checklist')]);
+  assert.doesNotMatch(JSON.stringify(await api.auditEntries()), /private-route|fixture-read-key/);
   assert.equal((await api.verify()).ok, true);
 });
 

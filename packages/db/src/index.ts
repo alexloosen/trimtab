@@ -15,6 +15,7 @@ export * from './run-store.ts';
 export * from './external-run-store.ts';
 export * from './worker-command-store.ts';
 export * from './workflow-store.ts';
+export * from './workflow-step-store.ts';
 export * from './assignment-store.ts';
 export * from './pipeline-store.ts';
 export * from './admin.ts';

@@ -104,6 +104,8 @@ export type ExternalRunDetails = {
 
 /** Each report is a complete snapshot. A workflow alone cannot confirm an agent's identity. */
 export interface ExternalRunReport {
+  /** If provided, this report must update the attempt already returned to the parent workflow. */
+  externalRunId?: string;
   executionId: string;
   attempt: number;
   sequence: number;
@@ -151,6 +153,9 @@ export function isExternalRunActive(status: ExternalRunStatus): boolean {
 
 /** Compare under the execution lock. A retry or late observation must never refresh the clock. */
 export function acceptsExternalReport(previous: ExternalRun | undefined, report: ExternalRunReport): boolean {
+  if (report.externalRunId && (report.externalRunId !== previous?.id || report.attempt !== previous.attempt)) {
+    throw new ConflictError('The report does not match the original attempt.');
+  }
   if (!previous || report.attempt > previous.attempt) {
     if (previous && isExternalRunActive(previous.status)) {
       throw new ConflictError('The previous attempt has no reported outcome');

@@ -309,6 +309,7 @@ export const caseRoutes: FastifyPluginAsync = async (api) => {
       type: 'object', additionalProperties: false, required: ['executionId', 'attempt', 'sequence', 'status'],
       properties: {
         executionId,
+        externalRunId: UUID,
         attempt: counter,
         sequence: counter,
         handoff: { const: true },

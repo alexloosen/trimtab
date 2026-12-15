@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import { chromium, type Page } from 'playwright-core';
 import { preview } from 'vite';
-import { concurrentCase, invoiceConnection, now, tourResponses } from './tour-data.ts';
+import { concurrentCase, discoveryExample, invoiceConnection, now, tourResponses } from './tour-data.ts';
 
 const requested = process.argv.slice(2);
 
 async function tour(page: Page, url: string, theme: string) {
   const live = concurrentCase();
-  const fixtures: Record<string, unknown> = { ...live, ...tourResponses() };
+  const fixtures: Record<string, unknown> = { ...live, ...tourResponses(),
+    '/workflow-steps': { configured: false, actionTypes: [], links: [] } };
   const issues: string[] = [];
   page.on('pageerror', error => issues.push(error.message));
   page.setDefaultTimeout(4500);
@@ -36,6 +37,8 @@ async function tour(page: Page, url: string, theme: string) {
       'agent-assignments': 1270, 'live-cases': 920, 'activity-phone': 750, 'external-activity-phone': 860,
       workflows: 1510, 'workflow-status': 850,
       'ticket-attention': 1000, 'worker-controls': 1140, 'worker-stop-phone': 850,
+      'connect-worker': 1060, 'connect-worker-phone': 1490,
+      'workflow-discovery': 900, 'workflow-discovery-phone': 1530,
     };
     await page.setViewportSize({ width: name.endsWith('-phone') ? 390 : name === 'case-overview' ? 1920 : 1360, height: height[name] ?? 900 });
     if (heading) {
@@ -53,6 +56,44 @@ async function tour(page: Page, url: string, theme: string) {
   }
 
   try {
+    if (!requested.length || requested.some(name => name.startsWith('workflow-discovery'))) {
+      const original = { ...fixtures };
+      const { workflow, draft, overview } = discoveryExample();
+      fixtures['/workflows'] = [];
+      fixtures['/workflow-steps'] = overview;
+      fixtures['/workflow-steps/discover'] = [workflow];
+      fixtures['/agents'] = [{ id: draft.reporterId, status: 'active', hasToken: true }];
+      await open('settings/workflows');
+      await page.getByRole('button', { name: 'Discover workflows' }).click();
+      await page.getByRole('combobox', { name: 'Workflow', exact: true }).selectOption(workflow.id);
+      await page.getByRole('combobox', { name: 'Workflow step', exact: true }).selectOption(draft.nodeId);
+      await page.getByLabel('Reporting worker').selectOption(draft.reporterId);
+      await page.getByLabel('Ticket step key').fill(draft.step);
+      await page.getByLabel('What should Trimtab do?').selectOption('govern');
+      await page.getByLabel('Action under policy').selectOption('ticket.comment');
+      await capture('workflow-discovery');
+      await capture('workflow-discovery-phone');
+      if (requested.length && requested.every(name => name.startsWith('workflow-discovery'))) return;
+      Object.assign(fixtures, original);
+      await page.goto('about:blank');
+      await page.setViewportSize({ width: 1360, height: 900 });
+    }
+    if (!requested.length || requested.some(name => name === 'connect-worker' || name === 'connect-worker-phone')) {
+      const original = { ...fixtures };
+      fixtures['/workflows'] = [];
+      fixtures['/agents'] = [{ id: 'ticket-reviewer', status: 'active', hasToken: true }];
+      await open('settings/workflows');
+      await page.getByRole('button', { name: 'Connect a worker' }).click();
+      await page.getByLabel('Worker credential').selectOption('ticket-reviewer');
+      await page.getByText('Put a write under policy').click();
+      await capture('connect-worker');
+      await page.getByText('Put a write under policy').click();
+      await capture('connect-worker-phone');
+      await page.getByText('Close guide').click();
+      Object.assign(fixtures, original);
+      if (requested.length && requested.every(name => name.startsWith('connect-worker'))) return;
+      await page.setViewportSize({ width: 1360, height: 900 });
+    }
     if (!requested.length || requested.some(name => ['ticket-attention', 'worker-controls', 'worker-stop-phone'].includes(name))) {
       const original = { ...fixtures };
       const ticket = live['/cases'][0];

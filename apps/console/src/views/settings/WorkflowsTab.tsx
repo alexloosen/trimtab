@@ -8,6 +8,9 @@ import { useToast } from '../../components/ui/Toast.tsx';
 import { Time } from '../../components/values.tsx';
 import { useResource } from '../../lib/resource.ts';
 import { executorTemplate, workflowTemplate } from '../../lib/workflow-template.ts';
+import { downloadWorkflow } from '../../lib/workflow-download.ts';
+import { WorkerSetup } from './WorkerSetup.tsx';
+import { WorkflowDiscovery } from './WorkflowDiscovery.tsx';
 
 const example = 'number\tlabel\tlink\tregion\ttotal\trevision\nINV-42\tDecember supplies\thttps://example.org/invoices/42\tWest\t125\t1';
 const events = ['start', 'progress', 'waiting', 'succeeded', 'failed'];
@@ -177,11 +180,7 @@ function Connection({ item, base, reload }: { item: WorkflowConnection; base: st
   function download(kind: 'check' | 'workflow' | 'executor') {
     try {
       const flow = kind === 'executor' ? executorTemplate(base) : workflowTemplate(item, base, kind === 'check');
-      const link = document.createElement('a');
-      link.href = URL.createObjectURL(new Blob([JSON.stringify(flow, null, 2)], { type: 'application/json' }));
-      link.download = 'trimtab-' + kind + '.json';
-      link.click();
-      setTimeout(() => URL.revokeObjectURL(link.href), 5000);
+      downloadWorkflow(flow, kind);
     } catch (cause) {
       setError(cause instanceof Error ? cause : new Error('Check the service address.'));
     }
@@ -259,6 +258,8 @@ export function WorkflowsTab({ config }: { config: TenantConfigOverview }) {
   const workflows = useResource('workflows', api.workflows, 5000);
   const agents = useResource('workflow-reporters', api.agents);
   const [creating, setCreating] = useState(false);
+  const [connecting, setConnecting] = useState(false);
+  const workerButton = useRef<HTMLButtonElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const base = config.system.publicUrl || location.origin;
   const error = workflows.error ?? agents.error;
@@ -269,14 +270,24 @@ export function WorkflowsTab({ config }: { config: TenantConfigOverview }) {
   }
   return <div className="stack">
     <div className="row-between">
-      <div><h2>Workflow connections</h2><p className="small muted">n8n sends reports to {base}. Credentials stay on the servers.</p></div>
-      <button type="button" className="button primary" ref={trigger} disabled={!!error || !agents.data || !workflows.data}
-        onClick={() => setCreating(true)}>New connection</button>
+      <div><h2>Workflow connections</h2><p className="small muted">n8n and direct workers send reports to {base}.</p></div>
+      <div className="row">
+        <button type="button" className="button" ref={workerButton} disabled={!!error || !agents.data || !workflows.data || creating}
+          aria-expanded={connecting} onClick={() => {
+            if (connecting) document.getElementById('worker-guide')?.focus();
+            else setConnecting(true);
+          }}>Connect a worker</button>
+        <button type="button" className="button primary" ref={trigger} disabled={!!error || !agents.data || !workflows.data || connecting}
+          onClick={() => setCreating(true)}>New connection</button>
+      </div>
     </div>
     {error && <ErrorNote error={error} />}
     {workflows.loading && <p role="status">Loading workflow connections…</p>}
+    {connecting && agents.data && workflows.data && <WorkerSetup agents={agents.data} base={base} reload={agents.reload}
+      close={() => { setConnecting(false); workerButton.current?.focus(); }} />}
     {creating && agents.data && !error && <Setup agents={agents.data} close={close} />}
-    {!creating && !error && workflows.data?.length === 0 && <p className="card card-pad">No workflows connected. Start with Observe to follow an existing process.</p>}
+    {!creating && !connecting && !error && agents.data && workflows.data &&
+      <WorkflowDiscovery agents={agents.data} base={base} hasMappings={workflows.data.length > 0} />}
     {!error && workflows.data?.map(item => <Connection key={item.id} item={item} base={base} reload={workflows.reload} />)}
   </div>;
 }

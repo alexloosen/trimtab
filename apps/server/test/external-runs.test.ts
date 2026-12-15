@@ -57,7 +57,7 @@ test('a worker can check compatibility and report bounded, redacted details with
   const url = '/api/external-runs/capabilities';
   assert.equal((await context.app.inject({ url })).statusCode, 401);
   const capabilities = await context.app.inject({ url, headers: { authorization: `Bearer ${token}` } });
-  assert.deepEqual(capabilities.json(), { version: 2, reporterId: 'worker', stepClaims: 1, workerCommands: 1 });
+  assert.deepEqual(capabilities.json(), { version: 2, reporterId: 'worker', stepClaims: 1, workerCommands: 1, proposalKeys: 1 });
   const { id } = await api.openCase();
   const secret = 'ghp_' + 's'.repeat(36);
   const details = { runtime: 'codex', model: 'test-1', durationMs: 2050, workflowId: 'abc-12', summary: secret };

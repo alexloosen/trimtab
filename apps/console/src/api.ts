@@ -1,6 +1,10 @@
 import type {
   Action,
   WorkflowConnection,
+  DiscoveredWorkflow,
+  StepSelectionInput,
+  WorkflowStep,
+  WorkflowStepOverview,
   WorkflowMapping,
   Actor,
   ActionStatus,
@@ -278,6 +282,11 @@ export const api = {
 
   agents: () => request<Agent[]>('GET', '/agents'),
   workflows: () => request<WorkflowConnection[]>('GET', '/workflows'),
+  workflowSteps: () => request<WorkflowStepOverview>('GET', '/workflow-steps'),
+  discoverWorkflows: () => request<DiscoveredWorkflow[]>('POST', '/workflow-steps/discover'),
+  selectWorkflowStep: (selection: StepSelectionInput) => request<WorkflowStep>('POST', '/workflow-steps', selection),
+  changeWorkflowStep: (link: WorkflowStep, operation: 'activate' | 'disconnect') =>
+    request<WorkflowStep>('POST', `/workflow-steps/${link.id}/${operation}`, { version: link.version }),
   createWorkflow: (mapping: WorkflowMapping) => request<WorkflowConnection>('POST', '/workflows', mapping),
   addWorkflowApproval: (id: string, write: NonNullable<WorkflowMapping['write']>) =>
     request<WorkflowConnection>('POST', `/workflows/${id}/add-approval`, write),

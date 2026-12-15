@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { defaultCatalog } from '@trimtab/connectors';
-import type { WorkflowConnection } from '@trimtab/core';
+import type { DiscoveredWorkflow, WorkflowConnection, WorkflowStep } from '@trimtab/core';
 import { evaluate, parsePolicy } from '@trimtab/policy';
 import { parsePipeline, PIPELINE_EVENTS } from '@trimtab/pipeline';
 
@@ -12,6 +12,24 @@ const hash = (value: string) => createHash('sha256').update(value).digest('hex')
 const repo = 'example/fitness';
 const headSha = hash('CSV export').slice(0, 40);
 const actor = { type: 'human', id: 'morgan' };
+export function discoveryExample() {
+  const intake = { id: 'intake', identity: hash('intake'), name: 'Ticket received', role: 'trigger', disabled: false } as const;
+  const review = { id: 'review', identity: hash('review'), name: 'Review plan', role: 'worker', disabled: false } as const;
+  const send = { id: 'send', identity: hash('send'), name: 'Post result', role: 'write', disabled: false } as const;
+  const workflow: DiscoveredWorkflow = { id: 'planReview', name: 'Training plan review', active: true,
+    revision: hash('plan review'), unavailableNodes: 0, nodes: [intake, review, send] };
+  const draft: WorkflowStep = {
+    id: '11111111-2222-4333-8444-555555555555', workflowId: workflow.id, workflowName: workflow.name, revision: workflow.revision,
+    reporterId: 'ticket-reviewer', nodeId: 'send', node: send, step: 'notify', status: 'draft', mode: 'govern',
+    actionType: 'ticket.comment', coverage: 'unverified', version: 1, testedAt: null, lastReport: null, caseId: null, actionId: null,
+  };
+  const links: WorkflowStep[] = [intake, review].map((node, i) => ({
+    id: '11111111-2222-4333-8444-55555555555' + i, workflowId: workflow.id, workflowName: workflow.name, revision: workflow.revision,
+    reporterId: draft.reporterId, nodeId: node.id, node, step: node.id, status: 'active', mode: i ? 'control' : 'observe',
+    coverage: i ? 'controllable' : 'observed', version: 3, testedAt: ago(80), lastReport: ago(12 - i), caseId: 'ticket', actionId: null,
+  }));
+  return { workflow, draft, overview: { configured: true, actionTypes: ['ticket.comment'], links } };
+}
 export const invoiceConnection: WorkflowConnection = {
   id: 'invoice-intake', name: 'Invoice intake', reporterId: 'invoices',
   reference: 'number', title: 'label', source: 'link', fields: ['region'],

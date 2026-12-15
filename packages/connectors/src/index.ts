@@ -22,3 +22,4 @@ export function defaultCatalog(real: readonly Connector[] = []): ConnectorCatalo
   return new ConnectorCatalog([...real, new OutboxConnector(covered)]);
 }
 export * from './n8n-connector.ts';
+export * from './n8n-discovery.ts';

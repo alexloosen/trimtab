@@ -81,6 +81,18 @@ The two-ticket rehearsal exercised a stale selection, an interrupted worker, a h
 
 **Still open.** Observe the first eligible ticket through selection, grant, worker reporting, decision and closure. An empty poll exercises neither the scheduler's authenticated selection request nor a provider write. Complete the [timed operator walkthrough](development-plan.md#phase-b). Review and deploy the server, worker and policy together before relying on cooperative stops. The earlier Windows artifacts predate migration 049. Independent schedulers and unreported costs remain outside observed coverage.
 
+### Shared ticket workers
+
+**Phase C1 · 2026-12-15.** [Connect a worker](workers.md) in Settings registers a reporter or selects an existing one. The guide provides a read-only credential check and four reusable n8n sub-workflows for claiming work, reporting activity, proposing an action and reading its outcome. Direct callers can use the same REST endpoints. The existing field mapping wizard keeps its separate case namespace.
+
+The [retry rules](decisions/0062-shared-ticket-workers.md) bind each proposal key to an attempt and the original request. A lost response can be recovered after an amendment without replacing the reviewer's work. The server rejects a mismatched tenant or reporter when the caller provides the expected worker header. This package needs no schema change beyond Phase B.
+
+**Verification · 2026-12-15.** The full check passed lint, type checks and 565 tests. Chrome passed 163 browser tests and four [activity exercises](usability.md#connecting-a-worker--2026-12-15). Both disconnected n8n exercises passed with synthetic credentials. One ran a parent through all four generated helpers. A separate Postgres test put two workflow identities and a direct worker on one case, with one action for eight concurrent submissions. No live installation or provider was used.
+
+**Phase C2 · 2026-12-15.** [Discover existing steps](workers.md#discover-existing-steps) reads accessible n8n workflows on demand. Administrators select a node and choose observation, control over starts or one policy action. Testing checks the assigned credential and the parent definition. For a governed write the selected original node must be disabled. Activation pins the checked version. The [coverage rules](decisions/0063-workflow-step-evidence.md) distinguish a report, a grant and a real action executed under policy. An edited parent requires fresh checks. Migration 050 retains the mapping and its versioned evidence.
+
+**Verification · 2026-12-15.** The full check passed lint, type checks and 573 tests. Chrome passed 167 browser tests and five [activity exercises](usability.md#discovering-existing-steps--2026-12-15). The loopback n8n API received only reads during discovery, selection, checking, activation and the first observation. Both offline n8n exercises passed with the pinned image. The recovery exercise applied migration 050 to both restored schemas. No live n8n workflow, policy or ticket was changed. A human walkthrough and production wiring are separate from this engineering result.
+
 ## After the roadmap
 
 The maintainer is testing a second PC against one server. One person can use separate browser profiles for different test accounts. Keep Phase 17 closed. Use synthetic data, omit credentials and keep private observations outside this repository.

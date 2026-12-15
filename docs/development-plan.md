@@ -277,9 +277,11 @@ This work follows [Phase 17](#phase-17--live-workflow-cockpit-and-no-code-n8n-se
 
 **Simplify connections.** Carry the same activity and control model into existing automations.
 
-- [ ] **C1 Reuse the integration.** Provide reusable n8n subworkflows and a guided worker registration path. Document reporting, claims, commands and action proposals for direct clients using REST or MCP where supported.
+- [x] **C1 Reuse the integration.** Provide reusable n8n subworkflows and a guided worker registration path. Document reporting, claims, commands and action proposals for direct clients using REST or MCP where supported.
+  - **Implemented and rehearsed · 2026-12-15** — [Connect a worker](workers.md) provides registration, a credential check and four reusable helpers for existing parents. The [isolated n8n exercise](../apps/console/test/worker-n8n.integration.ts) verifies the parent ID and grant behavior against a loopback fixture. The [Postgres exercise](../apps/server/test/worker-kit.test.ts) combines two workflow identities and a direct worker on one case. Eight concurrent submissions of a keyed write produced one action. Unkeyed clients keep their existing behavior. No live workflow was changed.
   - **Pass** — Two workflows and a direct worker can contribute to one ticket history. Repeated delivery creates no duplicate work or effects.
-- [ ] **C2 Discover and verify coverage.** Offer read-only discovery of accessible n8n workflows. Suggest mappings for triggers, workers and writes. Let an operator choose the steps to observe or govern and test each connection before activation.
+- [x] **C2 Discover and verify coverage.** Offer read-only discovery of accessible n8n workflows. Suggest mappings for triggers, workers and writes. Let an operator choose the steps to observe or govern and test each connection before activation.
+  - **Implemented and rehearsed · 2026-12-15** — [Discover existing steps](workers.md#discover-existing-steps) reads workflow metadata on demand. A selected reporter tests the wired step and an administrator activates that version. [Postgres tests](../apps/server/test/workflow-steps.test.ts) verified that only an executed policy action on the mapped run established write coverage. An [integrated browser exercise](../apps/console/test/activity.integration.ts) followed an observed trigger to its case. A separate offline n8n exercise ran the generated check and helper. Operators still wire the parent and remove alternate write paths. No live instance was connected.
   - **Pass** — Discovery changes no live workflow. Show unverified, observed, controllable and policy-enforced capabilities per step. A successful heartbeat alone never establishes control over a write.
 
 ### Phase D

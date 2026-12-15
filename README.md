@@ -144,6 +144,19 @@ For the CSV export, the pull request is open and a new commit needs review.
 
 </details>
 
+### Connect workers to a shared ticket
+
+Open **Settings → Workflows → Connect a worker** to register an external agent or select an existing one. The [worker guide](docs/workers.md) covers the credential check, reusable n8n sub-workflows and direct REST and MCP clients. Use one external reference across workers and keep the parent execution on each report. A proposal key lets a worker recover the same action after a lost response.
+
+Already running n8n? [Discover existing steps](docs/workers.md#discover-existing-steps) with a dedicated workflow read key. Choose where to observe, gate a start or replace one direct write with a policy action. A test and administrator activation are required for each mapping. Discovery is optional and never edits n8n.
+
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/connect-worker-phone-dark.png">
+  <source media="(max-width: 600px)" srcset="docs/images/connect-worker-phone-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/connect-worker-dark.png">
+  <img alt="The worker guide shows the selected reporting identity, credential check and n8n helper downloads." src="docs/images/connect-worker-light.png">
+</picture>
+
 ### Connect an n8n workflow
 
 In **Settings → Workflows**, [connect a reporting agent](docs/shared-setup.md#workflow-owner) and choose a field that identifies the work across executions. In **Observe** mode, two runs for invoice `INV-42` share a case. The workflow retains control of each step.

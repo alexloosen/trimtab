@@ -5,7 +5,7 @@ import { evaluate, parsePolicy } from '@trimtab/policy';
 import { caseProgress, contactLost, elapsed, type Activity } from '../src/lib/case-progress.ts';
 import { chromium, type Browser, type Page } from 'playwright-core';
 import { preview, type PreviewServer } from 'vite';
-import { concurrentCase, externalCase, externalRun, now, publishedAttempt } from './tour-data.ts';
+import { concurrentCase, discoveryExample, externalCase, externalRun, now, publishedAttempt } from './tour-data.ts';
 
 const original = readFileSync('policies/default.yaml', 'utf8').replaceAll('\r\n', '\n');
 const filler = Array.from({ length: 100 - parsePolicy(original).rules.length }, (_, i) =>
@@ -39,6 +39,7 @@ async function fixture(page: Page, role = 'admin') {
   page.on('pageerror', error => assert.fail(error.message));
   page.setDefaultTimeout(4000);
   const responses: Record<string, unknown> = {
+    '/workflow-steps': { configured: false, actionTypes: [], links: [] },
     '/auth/session': { user: { displayName: 'Test operator', role }, tenant: { id: 'test', name: 'Test project' } },
     '/auth/chat-links': [],
     '/execution/holds': [], '/auth/tenants': [], '/incidents': [], '/actions': [], '/agents': [{ id: 'implementer', status: 'active', description: 'Implements changes' }],
@@ -824,6 +825,152 @@ test('reconciliation submits the reviewed sequence and a superseded failure stay
 
 for (const width of [390, 1280]) {
   for (const colorScheme of ['light', 'dark'] as const) {
+    test(`worker registration keeps the token out of every helper at ${width} in ${colorScheme} mode`, async t => {
+      const page = await browser.newPage({ viewport: { width, height: 870 }, colorScheme });
+      t.after(() => page.close());
+      const { responses, writes } = await fixture(page);
+      responses['/setup'] = { connectors: [], areas: [] };
+      responses['/config'] = { system: { publicUrl: 'https://trimtab.example.org' } };
+      responses['/workflows'] = [];
+      const agents = [{ id: 'existing', status: 'active', hasToken: true }, { id: 'paused', status: 'paused', hasToken: true }];
+      const token = 'one-time-placeholder';
+      await page.route('**/api/agents', async route => {
+        if (route.request().method() === 'GET') return route.fulfill({ json: agents });
+        const agent = { id: 'trainer', status: 'active', hasToken: true };
+        assert.deepEqual(route.request().postDataJSON(), { id: agent.id, description: 'External ticket worker' });
+        agents.push(agent);
+        return route.fulfill({ json: { agent, token } });
+      });
+      await page.goto(url + '/#/settings/workflows');
+      const trigger = page.getByRole('button', { name: 'Connect a worker' });
+      await trigger.press('Enter');
+      const setup = page.getByRole('region', { name: 'Connect a worker' });
+      assert.equal(await setup.getByRole('option', { name: /paused/ }).count(), 0);
+      await setup.getByText('Register a new worker').click();
+      await setup.getByLabel('New worker ID').fill('existing');
+      assert.equal(await setup.getByRole('button', { name: 'Register worker' }).isDisabled(), true);
+      await setup.getByLabel('New worker ID').fill('trainer');
+      await setup.getByRole('button', { name: 'Register worker' }).press('Enter');
+      await setup.getByText(token).waitFor();
+      await setup.getByRole('button', { name: 'Done' }).press('Enter');
+      await setup.getByText('Trimtab · test/trainer', { exact: true }).waitFor();
+      assert.equal(await page.getByText(token).count(), 0);
+      await setup.getByText('Put a write under policy').press('Enter');
+      for (const name of ['Download credential check', 'Claim ticket step', 'Report activity', 'Propose action', 'Read outcome']) {
+        const downloading = page.waitForEvent('download');
+        await setup.getByRole('button', { name }).click();
+        const download = await downloading;
+        const content = readFileSync(await download.path(), 'utf8');
+        assert.doesNotMatch(content, /one-time-placeholder|credentials"|Bearer /);
+        const flow = JSON.parse(content);
+        assert.equal(flow.active, false);
+        assert.ok(flow.nodes.some((node: { type: string }) => node.type.endsWith(name === 'Download credential check'
+          ? '.manualTrigger' : '.executeWorkflowTrigger')));
+        for (const node of flow.nodes) {
+          if (!node.type.endsWith('.httpRequest')) continue;
+          assert.match(node.parameters.url, /^=?https:\/\/trimtab\.example\.org\/api\//);
+          assert.deepEqual(node.parameters.headerParameters.parameters, [{ name: 'X-Trimtab-Worker', value: 'test/trainer' }]);
+          assert.equal(node.parameters.options.redirect.redirect.followRedirects, false);
+        }
+      }
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      await setup.getByRole('tab', { name: 'Direct worker' }).press('Enter');
+      await setup.getByText('GET https://trimtab.example.org/api/external-runs/capabilities').waitFor();
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      await setup.getByText('Close guide').click();
+      assert.equal(await trigger.evaluate(element => element === document.activeElement), true);
+      await trigger.click();
+      assert.equal(await page.getByText(token).count(), 0);
+      assert.deepEqual(writes, []);
+    });
+
+    test(`discovery checks the selected step before activation at ${width} in ${colorScheme} mode`, async t => {
+      const page = await browser.newPage({ viewport: { width, height: 900 }, colorScheme });
+      t.after(() => page.close());
+      const { responses } = await fixture(page);
+      const { workflow, draft, overview } = discoveryExample();
+      responses['/setup'] = { connectors: [], areas: [] };
+      responses['/config'] = { system: { publicUrl: 'https://trimtab.example.org' } };
+      responses['/agents'] = [{ id: draft.reporterId, status: 'active', hasToken: true }];
+      responses['/workflows'] = [];
+      responses['/workflow-steps'] = overview;
+      let scans = 0;
+      await page.route('**/api/workflow-steps/discover', async route => {
+        scans++;
+        if (scans === 1) return route.fulfill({ status: 409, json: { error: 'Check the discovery key.' } });
+        if (scans === 2) return route.fulfill({ json: [] });
+        return route.fulfill({ json: [scans === 4 ? { ...workflow, revision: 'changed' } : workflow] });
+      });
+      await page.route('**/api/workflow-steps', async route => {
+        if (route.request().method() === 'GET') return route.fulfill({ json: overview });
+        assert.deepEqual(route.request().postDataJSON(), { workflowId: workflow.id, nodeId: 'send', revision: workflow.revision,
+          step: 'notify', reporterId: 'ticket-reviewer', mode: 'govern', actionType: 'ticket.comment' });
+        overview.links.unshift(draft);
+        return route.fulfill({ json: draft });
+      });
+      await page.route('**/api/workflow-steps/*/activate', async route => {
+        assert.deepEqual(route.request().postDataJSON(), { version: 2 });
+        Object.assign(draft, { status: 'active', version: 3 });
+        return route.fulfill({ json: draft });
+      });
+      await page.route('**/api/workflow-steps/*/disconnect', async route => {
+        assert.deepEqual(route.request().postDataJSON(), { version: 3 });
+        overview.links.shift();
+        return route.fulfill({ json: { ...draft, status: 'disconnected' } });
+      });
+      await page.goto(url + '/#/settings/workflows');
+      const panel = page.getByRole('region', { name: 'Existing n8n steps' });
+      const discover = panel.getByRole('button', { name: 'Discover workflows' });
+      await panel.getByText('Observed', { exact: true }).waitFor();
+      await panel.getByText('Controllable', { exact: true }).waitFor();
+      assert.equal(scans, 0);
+      await discover.press('Enter');
+      await panel.getByText(/Check the discovery key/).waitFor();
+      await discover.click();
+      await panel.getByText(/No workflows visible/).waitFor();
+      await panel.getByText('Close discovery').click();
+      await discover.click();
+      await panel.getByRole('combobox', { name: 'Workflow', exact: true }).selectOption(workflow.id);
+      await panel.getByRole('combobox', { name: 'Workflow step', exact: true }).selectOption('send');
+      await panel.getByLabel('Reporting worker').selectOption(draft.reporterId);
+      await panel.getByLabel('Ticket step key').fill('notify');
+      await panel.getByLabel('What should Trimtab do?').selectOption('govern');
+      await panel.getByLabel('Action under policy').selectOption('ticket.comment');
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      await panel.getByText('Save draft').press('Enter');
+      await panel.getByText('Draft', { exact: true }).waitFor();
+      assert.equal(await panel.locator('summary:focus').count(), 1);
+      const activate = panel.getByRole('button', { name: 'Activate step' });
+      assert.equal(await activate.isDisabled(), true);
+      for (const [label, suffix] of [['Download step check', 'probe'], ['Download step helper', 'start']] as const) {
+        const downloading = page.waitForEvent('download');
+        await panel.getByRole('button', { name: label }).click();
+        const content = readFileSync(await (await downloading).path(), 'utf8');
+        assert.ok(content.includes('https://trimtab.example.org/api/workflow-steps/' + draft.id + '/' + suffix));
+        assert.ok(content.includes('test/ticket-reviewer'));
+        assert.doesNotMatch(content, /credentials"|Bearer |DISCOVERY_API_KEY/);
+      }
+      Object.assign(draft, { status: 'tested', version: 2, testedAt: now.toISOString() });
+      await panel.getByText('Test passed', { exact: true }).waitFor({ timeout: 8500 });
+      await activate.press('Enter');
+      await panel.getByText(/Waiting for the first report/).waitFor();
+      assert.equal(await panel.getByText('Policy-enforced', { exact: true }).count(), 0);
+      Object.assign(draft, { coverage: 'policy-enforced', lastReport: now.toISOString(), caseId: 'ticket' });
+      await panel.getByText('Policy-enforced', { exact: true }).waitFor({ timeout: 8500 });
+      assert.equal(await panel.getByRole('link', { name: 'Open latest case' }).getAttribute('href'), '#/cases/ticket');
+      await discover.click();
+      const selected = panel.locator('details').filter({ hasText: /Post result/ });
+      await selected.getByText(/latest scan differs/).waitFor();
+      await panel.getByText('Close discovery').click();
+      await selected.getByText(/latest scan differs/).waitFor();
+      assert.equal(await panel.getByText('Policy-enforced', { exact: true }).count(), 0);
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      await panel.getByRole('button', { name: 'Disconnect step' }).press('Enter');
+      await panel.getByRole('button', { name: 'Confirm disconnect' }).press('Enter');
+      await selected.waitFor({ state: 'hidden' });
+      assert.equal(await discover.evaluate(element => element === document.activeElement), true);
+    });
+
     test(`workflow setup previews only selected fields and checks delivery at ${width} in ${colorScheme} mode`, async t => {
       const page = await browser.newPage({ viewport: { width, height: 860 }, colorScheme });
       t.after(() => page.close());

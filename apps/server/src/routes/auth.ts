@@ -80,6 +80,7 @@ async function servicesOrNull(tenants: TenantServices, tenantId: string): Promis
 export function identifyCaller(tenants: TenantServices) {
   return async (request: FastifyRequest) => {
     const authorization = request.headers.authorization;
+    const expectedWorker = request.headers['x-trimtab-worker'];
     if (authorization !== undefined) {
       const match = BEARER.exec(authorization);
       if (!match) throw new AuthenticationError('Unsupported Authorization header: send "Bearer <agent token>"');
@@ -87,9 +88,15 @@ export function identifyCaller(tenants: TenantServices) {
       const tenantId = tenantOfToken(token);
       const services = tenantId === null ? null : await servicesOrNull(tenants, tenantId);
       if (!services) throw new AuthenticationError('Invalid agent token');
-      callers.set(request, { kind: 'agent', services, ...(await services.agents.authenticate(token)) });
+      const identity = await services.agents.authenticate(token);
+      // An exported helper can refuse a credential selected by mistake. Only the token grants access.
+      if (expectedWorker !== undefined && (identity.run || expectedWorker !== tenantId + '/' + identity.agent.id)) {
+        throw new PermissionError('The selected credential does not match the expected tenant and reporting agent.');
+      }
+      callers.set(request, { kind: 'agent', services, ...identity });
       return;
     }
+    if (expectedWorker !== undefined) throw new AuthenticationError('A worker check requires an agent token.');
     const tenantId = requestedTenant(request);
     const sessionToken = request.cookies[sessionCookieOf(tenantId)];
     if (!sessionToken || tenantOfToken(sessionToken) !== tenantId) return;

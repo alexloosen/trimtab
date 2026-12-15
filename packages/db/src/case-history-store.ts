@@ -52,13 +52,16 @@ export async function listCaseHistory(pool: Pool, id: string): Promise<CaseHisto
        SELECT *, lag(ARRAY[agent, stage, status, runtime, model]) OVER (PARTITION BY "subjectId", kind ORDER BY seq) AS prior
        FROM milestones
      )
-     SELECT seq, at, kind, "subjectId", "actorId", "actorType", agent, stage, status,
+     SELECT seq, at, kind, "subjectId", "actorId", "actorType", agent, stage, transitions.status,
             revision, comment, step, "requestRevision", source, verdict, mode, "executionId", "workflowId", attempt,
-            "externalRunId", runtime, model, c.mapping->>'name' AS connection
+            "externalRunId", runtime, model, COALESCE(c.mapping->>'name',
+              (ws.mapping->>'workflowName') || ' · ' || (ws.mapping#>>'{node,name}')) AS connection
      FROM transitions
      LEFT JOIN workflow_attempts w ON kind = 'external_run.reported' AND w.run_id::text = "subjectId"
      LEFT JOIN workflow_connections c ON c.id = w.connection_id
-     WHERE kind <> 'external_run.reported' OR prior IS DISTINCT FROM ARRAY[agent, stage, status, runtime, model]
+     LEFT JOIN workflow_step_runs wr ON kind = 'external_run.reported' AND wr.run_id::text = "subjectId"
+     LEFT JOIN workflow_steps ws ON ws.id = wr.link_id
+     WHERE kind <> 'external_run.reported' OR prior IS DISTINCT FROM ARRAY[agent, stage, transitions.status, runtime, model]
      ORDER BY seq`,
     [id, CASE_HISTORY_KINDS],
   );

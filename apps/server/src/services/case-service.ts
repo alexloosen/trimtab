@@ -154,7 +154,7 @@ export class CaseService {
 
   externalCapabilities(caller: AuthenticatedAgent) {
     if (caller.run) throw new PermissionError('External reports require a registered agent token');
-    return { version: 2, reporterId: caller.agent.id, stepClaims: 1, workerCommands: 1 };
+    return { version: 2, reporterId: caller.agent.id, stepClaims: 1, workerCommands: 1, proposalKeys: 1 };
   }
 
   confirmStopped(caseId: string, id: string, sequence: number, evidence: string, by: Actor) {

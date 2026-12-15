@@ -28,6 +28,7 @@ import { enqueueNotices, type NoticeTargets } from './followup-store.ts';
 import { assertExternalRunOwner } from './external-run-store.ts';
 import { externalRunOrigin } from './external-run-origin.ts';
 import { workerControl } from './worker-command-store.ts';
+import { assertStepWrite } from './workflow-step-store.ts';
 import { caseDelivery, releaseFields, type ReleaseRow } from './release-status.ts';
 import { getSwitches } from './switch-store.ts';
 import { withTransaction, type Pool, type PoolClient } from './pool.ts';
@@ -475,6 +476,7 @@ export interface ProposeActionInput {
   /** Where to report back once it is decided and carried out (ADR 0024); kept out of the action itself. */
   callbackUrl?: string | null;
   externalRunId?: string;
+  retry?: { keyHash: string; inputHash: string };
 }
 
 /** A `repeat` circuit breaker that applies to the proposal's type (ADR 0015). */
@@ -489,6 +491,7 @@ export interface RepeatBreaker {
 
 export interface ProposalResult {
   action: Action;
+  replayed?: true;
   /** The repeat breaker this proposal tripped; the action is then held for a person. */
   tripped: RepeatBreaker | null;
 }
@@ -585,6 +588,25 @@ async function assertRunMayPropose(client: PoolClient, runId: string, agentId: s
   if (run.case_id !== caseId) throw new PermissionError(`This run works on case ${caseReference(Number(run.number))} only`);
 }
 
+/** Serialize keyed retries on the attempt. Its original proposal stays immutable across amendments. */
+async function earlierProposal(client: PoolClient, input: ProposeActionInput) {
+  if (!input.retry || !input.externalRunId) return;
+  const { agentId, caseId, externalRunId, retry } = input;
+  const owner = await client.query(
+    'SELECT 1 FROM external_runs WHERE id = $1 AND case_id = $2 AND reporter_id = $3 FOR UPDATE',
+    [externalRunId, caseId, agentId]);
+  if (!owner.rowCount || input.runId || input.requestedBy) throw new PermissionError('This attempt belongs to another worker.');
+  const { rows } = await client.query<ActionRow & { original_hash: string }>(
+    `SELECT a.*, e.payload->>'proposalInputHash' AS original_hash
+     FROM actions a JOIN audit_entries e ON e.subject_id = a.id::text AND e.subject_type = 'action'
+     WHERE a.external_run_id = $1 AND a.case_id = $2 AND a.agent_id = $3 AND e.event_type = 'action.proposed'
+       AND e.payload->>'proposalKeyHash' = $4`, [externalRunId, caseId, agentId, retry.keyHash]);
+  const prior = rows[0];
+  if (!prior) return;
+  if (prior.original_hash !== retry.inputHash) throw new ConflictError('This proposal key was already used with different inputs.');
+  return toAction(prior);
+}
+
 /**
  * Records what an agent wants to do together with the policy's decision on it, in one transaction:
  * `action.proposed` by the agent, then `action.evaluated` by the policy engine. Nothing is executed.
@@ -603,6 +625,8 @@ export async function proposeAction(
     const agent = await client.query<{ status: string }>('SELECT status FROM agents WHERE id = $1 FOR SHARE', [input.agentId]);
     if (!agent.rows[0]) throw new NotFoundError('Agent', input.agentId);
     if (agent.rows[0].status !== 'active') throw new PermissionError(`Agent ${input.agentId} is ${agent.rows[0].status}`);
+    const prior = await earlierProposal(client, input);
+    if (prior) return { action: prior, tripped: null, replayed: true };
     if (input.type === 'plan.review') {
       const plan = await client.query(
         `SELECT 1 FROM actions WHERE id = $1 AND case_id = $2 AND type = 'plan.propose'
@@ -619,6 +643,7 @@ export async function proposeAction(
     // One proposal per agent at a time, so budgets and breakers count every earlier one (ADR 0016).
     await client.query("SELECT pg_advisory_xact_lock(hashtext(current_schema() || ':agent:' || $1))", [input.agentId]);
     const { rate, rationale, repeatBreakers, shadow = false, evidence, requiresTwo = false, notices } = await rating(client);
+    if (input.externalRunId) await assertStepWrite(client, input.externalRunId, input.type, !!input.retry, shadow);
     const usage = await countRecentProposals(client, input.agentId);
     const rated = rate(usage);
     const replayFacts: ReplayFacts = { usage, evidence, redacted: Boolean(rated.redactedInput) };
@@ -704,6 +729,7 @@ export async function proposeAction(
       caseId: action.caseId,
       payload: {
         ...(input.externalRunId && { externalRunId: input.externalRunId }),
+        ...(input.retry && { proposalKeyHash: input.retry.keyHash, proposalInputHash: input.retry.inputHash }),
         ...(requiresTwo && { requiredHumanApprovals: 2 }),
         type: action.type,
         contentSha256: evidenceHash({ target: action.target, payload: action.payload }),

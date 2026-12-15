@@ -13,7 +13,7 @@ interface Node {
 
 type Edge = { node: string; type: 'main'; index: number };
 
-function graph(name: string) {
+export function graph(name: string, expectedWorker?: string) {
   const nodes: Node[] = [];
   const connections: Record<string, { main: Edge[][] }> = {};
   function node(label: string, type: string, typeVersion: number, x: number, y: number, parameters: Node['parameters']) {
@@ -36,6 +36,8 @@ function graph(name: string) {
   function http(label: string, x: number, y: number, url: string, body?: string, method = 'POST') {
     return node(label, 'httpRequest', 4.2, x, y, {
       method, url, authentication: 'genericCredentialType', genericAuthType: 'httpHeaderAuth',
+      ...(expectedWorker && { sendHeaders: true,
+        headerParameters: { parameters: [{ name: 'X-Trimtab-Worker', value: expectedWorker }] } }),
       ...(body && { sendBody: true, specifyBody: 'json', jsonBody: '={{ JSON.stringify(' + body + ') }}' }),
       options: { timeout: 15000, redirect: { redirect: { followRedirects: false } } },
     });
@@ -43,8 +45,9 @@ function graph(name: string) {
   return { node, link, branch, http, flow: { name, active: false, nodes, connections, settings: { executionOrder: 'v1' } } };
 }
 
-function apiBase(address: string) {
+export function apiBase(address: string) {
   const url = new URL(address);
+  if (url.username || url.password) throw new Error('Use a service address without credentials.');
   if (url.protocol !== 'https:' && !(url.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(url.hostname))) {
     throw new Error('Use an HTTPS address for the shared service.');
   }

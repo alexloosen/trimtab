@@ -65,6 +65,8 @@ One short record per decision a newcomer would otherwise question. Records are n
 | [0059](0059-case-oversight.md) | Read case milestones from the audit and hold new step claims | Accepted |
 | [0060](0060-poll-selection.md) | Let a scheduler look past blocked tickets | Accepted |
 | [0061](0061-cooperative-worker-commands.md) | Bind operator commands to one claimed attempt | Accepted |
+| [0062](0062-shared-ticket-workers.md) | Share a ticket across workers and bind retries to the original proposal | Accepted |
+| [0063](0063-workflow-step-evidence.md) | Verify coverage on the selected n8n step | Accepted |
 
 ## Template
 

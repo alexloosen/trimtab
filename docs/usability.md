@@ -1,5 +1,21 @@
 # Console usability checks
 
+## Discovering existing steps · 2026-12-15
+
+Open [Existing n8n steps](images/workflow-discovery-light.png) under Settings → Workflows. Use **Discover workflows** to inspect the available parents. Select a step to reveal its mapping options. A saved draft opens with the keyboard focus on its heading. Existing connections keep their instructions collapsed and show the setup state beside coverage. The [phone view](images/workflow-discovery-phone-dark.png) stacks the fields.
+
+The [browser exercise](../apps/console/test/policy.browser.ts) covers failed and empty scans, saving a draft, both downloads, a blocked activation before the test, a changed parent, disconnection and keyboard focus at 390 and 1280 pixels in light and dark themes. In the [integrated exercise](../apps/console/test/activity.integration.ts), Chrome connected to a disposable server, selected a trigger and waited for the assigned reporter's check. Activation opened no case. The first observation produced a case link. The local n8n fixture received only GET requests.
+
+For the human walkthrough, ask an operator to locate the reporting worker, explain why a successful test leaves coverage unverified and identify the original write to disable before a cutover. Use a disposable workflow. The automated exercises do not certify a production workflow.
+
+## Connecting a worker · 2026-12-15
+
+Open [Settings → Workflows → Connect a worker](images/connect-worker-light.png). Select an active agent or register a new one. Check the tenant and agent shown in the suggested credential name. After saving the token, dismiss it and switch between n8n and Direct worker. The [phone view](images/connect-worker-phone-dark.png) keeps the optional write path collapsed.
+
+The [browser tests](../apps/console/test/policy.browser.ts) exercised registration at 390 and 1280 pixels in light and dark themes. They verified all five files were inactive, contained no credentials and bound HTTP requests to the expected worker. The [browser integration](../apps/console/test/activity.integration.ts) registered an agent on a disposable server, checked the wrong identity and the correct one, then reloaded the page. The token stayed out of the audit and the reloaded page. The credential check opened no case.
+
+For a human walkthrough, ask an operator to identify the credential and execution that a second workflow should use on the same ticket. Ask which response permits the worker to start, what to do if the response goes missing, and how to establish that a specific write was actually governed. Keep the parent inactive during setup.
+
 ## Intervening on a ticket · 2026-12-15
 
 From [Home](images/ticket-attention-dark.png), distinguish an implementer working alongside a reviewer from two active implementers. Open the next decision with the keyboard. In [Current activity](images/worker-controls-light.png), expand **Workflow roles** and **What happens on the next poll?**. Find the source rule and last label check, the reporting channel, the execution link and the executor responsible for a proposed write.

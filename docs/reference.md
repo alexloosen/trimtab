@@ -194,13 +194,16 @@ A paused agent's token is refused (`403`) until it is resumed; an unknown or rot
 
 ### External run reports
 
-Use `GET /api/external-runs/capabilities` with the registered agent token before opening a case or locking a ticket. The current response is `{ "version": 2, "reporterId": "ticket-worker", "stepClaims": 1, "workerCommands": 1 }`. Check the expected reporter as well as the version. Reporting v2 requires migrations 039 and 040. [Step claims](#external-step-claims) require migration 041 and `stepClaims: 1`. Older servers can omit a capability or return 404.
+Use `GET /api/external-runs/capabilities` with the registered agent token before opening a case or locking a ticket. The current response is `{ "version": 2, "reporterId": "ticket-worker", "stepClaims": 1, "workerCommands": 1, "proposalKeys": 1 }`. Check the expected reporter as well as the version. Reporting v2 requires migrations 039 and 040. [Step claims](#external-step-claims) require migration 041 and `stepClaims: 1`. Older servers can omit a capability or return 404.
+
+The [worker guide](workers.md) covers registration, n8n helpers and direct clients. A registered agent can add `X-Trimtab-Worker: default/ticket-worker` to require a matching tenant and agent. This assertion cannot grant privileges. The helpers check capabilities before work and send the assertion on every request.
 
 `POST /api/cases/:id/external-runs` takes a complete observation from a registered agent token. The token selects the tenant and reporter. Human sessions and managed run tokens cannot report. The first accepted report binds the execution to that reporter and case. See the [n8n examples](pipeline.md#report-external-activity) and [ADR 0043](decisions/0043-external-run-reports.md).
 
 | Field | Contract |
 |---|---|
 | `executionId` | Required. Unique within the tenant. Up to 128 ASCII letters, digits, dots, underscores, colons or hyphens, beginning with a letter or digit. |
+| `externalRunId` | Optional UUID of an existing attempt. Supply the returned ID on later reports to reject a mismatched execution or attempt. |
 | `attempt` | Required positive integer up to 2147483647. Increase only after the previous attempt ends. |
 | `sequence` | Required positive integer up to 2147483647. Begin each attempt at 1, then increase on each new confirmation. Gaps after the start are allowed. |
 | `status` | Begin with `running` or a standalone `skipped`. Progress can alternate between `running` and `waiting`. Terminal outcomes are `succeeded`, `failed`, `cancelled` and `skipped`. |
@@ -307,6 +310,22 @@ An uncertain or manually checked attempt also includes `reconciliation`. Use the
 The action UUID identifies one effect. The `execution` object includes `connectorId` (nullable for older actions), `attemptId` (action UUID followed by a colon and the dispatch number) and `reconciliation`. The last field is `null` unless a failed action needs a check (`required`) or an administrator recorded the provider result (`observed` or `absent`). Checking for a receipt retains the attempt ID. n8n execution requests carry `Idempotency-Key` equal to the action UUID. Undo uses the undo UUID for that header and keeps the original UUID in `x-trimtab-action-id`. Workflows should deduplicate by the signed `actionId` or `undoActionId`.
 
 For an unresolved attempt, `POST /api/actions/:id/reconcile` accepts `attemptId`, `outcome` (`observed` or `absent`) and a nonempty `note` up to 500 characters. Use a short description of the evidence without sensitive content. The first valid decision records the administrator, policy version and evidence in `action.reconciled`. A stale or already settled attempt returns 409. Guided writes require the [stopped workflow check](shared-setup.md#check-an-uncertain-action). No recovery request re-executes an action or changes a failed action to executed.
+
+### Discovered workflow steps
+
+The [operator guide](workers.md#discover-existing-steps) covers credentials, setup and recovery. Paths below use the `/api` prefix. Admin endpoints require tenant-wide administrator access. The two worker endpoints require the registered reporter's bearer credential. A per-run token cannot substitute for it.
+
+| Method and path | Caller | Contract |
+|---|---|---|
+| `GET /workflow-steps` | Admin | Local `configured`, eligible real `actionTypes` and `links` with status, version, latest coverage, timestamps and case and action IDs. No n8n request. |
+| `POST /workflow-steps/discover` | Admin | No input. Read accessible workflows from the configured endpoint. Return an array with `id`, `name`, `active`, `revision`, projected `nodes` and `unavailableNodes`. Each node carries its ID, identity fingerprint, name, suggested role and disabled flag. |
+| `POST /workflow-steps` | Admin | Save a draft from `workflowId`, `revision` (the scan fingerprint), `nodeId`, `reporterId`, `step`, `mode` and, for `govern`, `actionType`. Other modes are `observe` and `control`. A trigger accepts only `observe`. |
+| `POST /workflow-steps/:id/probe` | Reporter | No input. Check the credential and current parent. Return `verified`, `reporterId`, `step` and `revision`. A changed parent can be tested again after draining. This requires reactivation. |
+| `POST /workflow-steps/:id/activate` | Admin | Pass the integer `version` of the tested connection. Check the same credential and definition before allowing starts. |
+| `POST /workflow-steps/:id/start` | Reporter | Send `externalRef`, `title`, parent `workflow`, numeric string `execution` and a positive integer `requestRevision` for controlled or governed work. A fresh observation returns `observed` with a run. Repeats return `already_reported`. For controlled work only `start` with a run is a grant. |
+| `POST /workflow-steps/:id/disconnect` | Admin | Pass the latest integer `version`. Retire the mapping locally even if n8n is unavailable. Reconnection requires a fresh selection. |
+
+Use the returned `run` fields unchanged for the existing [report](#external-run-reports) and proposal endpoints. The execution key is `n8n:<parent execution>:step:<connection UUID>`. Reports begin at sequence 2 with attempt 1. Only a governed run can propose a write through this link. Supply its selected action type and one stable proposal key. The server applies policy, approval and execution checks as usual.
 
 ### Guided workflow API
 
@@ -572,7 +591,7 @@ All routes are under `/api`. Agents authenticate with `Authorization: Bearer <to
 | `POST` | `/pipeline/preview` | auditor | Test `name`, `attributes` and an optional `repo` against the loaded pipeline. Returns ordered matches, role availability and active guideline versions without starting work |
 | `POST` | `/cases/:id/pipeline/pause` · `/resume` | approver | Stop or restart the pipeline for one case |
 | `POST` | `/cases` | agent or approver | Open a case with `title` and optional `source`, `externalRef`, `url`, `description` and [project repository](#project-access). A description becomes the opening brief. An existing reference in the same scope returns the original case with 200 ([ADR 0026](decisions/0026-cases-for-things-in-other-systems.md)). |
-| `POST` | `/actions` | agent | Propose an action as the agent of the token (`caseId`, `type`, `target`, `payload`, `reason`, optional `compensation`, and `callbackUrl` for an n8n workflow waiting for the outcome); the policy decides at once |
+| `POST` | `/actions` | agent | Propose as the authenticated agent with `caseId`, `type`, `target`, `payload`, `reason` and optional `compensation`, `callbackUrl` or `externalRunId`. With a bound attempt, an optional [proposal key](workers.md#propose-one-write) returns the same action ID and current status on retry. |
 | `GET` | `/actions?status=&caseId=` · `/actions/:id` · `/actions/:id/review-gate` | auditor | Actions, oldest first; `plan.review` targets require `planActionId` and `planRevision` ([ADR 0039](decisions/0039-action-revisions.md)). Automated plan-review status & findings for `plan.propose` ([ADR 0037](decisions/0037-structured-plans-and-plan-review.md)) |
 | `GET` | `/actions/:id/outcome` | original external proposer | [Recover a callback](#workflow-recovery) with the action ID, without requesting another execution |
 | `POST` | `/cases/:id/external-runs/:runId/confirm-stopped` | admin | [Confirm a stop without an effect](#workflow-recovery) using the reviewed report sequence and evidence |
