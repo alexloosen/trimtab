@@ -145,3 +145,17 @@ An external MCP client can use `open_case` with the same `externalRef`, propose 
 - `node --env-file-if-exists=.env --test apps/server/test/worker-kit.test.ts` exercises two workflow identities and a direct worker against a disposable Postgres test database. It checks concurrent delivery, amendments, identity mismatches and the audit chain. Run it separately from other suites that reset the test database.
 - [ADR 0062](decisions/0062-shared-ticket-workers.md) records the identity and retry boundaries.
 - `node --env-file-if-exists=.env --test apps/server/test/workflow-steps.test.ts` exercises the [discovery boundary](decisions/0063-workflow-step-evidence.md) with a loopback n8n fixture, a local delivery fixture and disposable Postgres. Run it separately from other database suites.
+
+## Rehearse the implementation workflow
+
+Run `npm run test:orchestration` from the repository root with local Postgres running. It resets `DATABASE_URL_TEST` before each route. Use only a disposable database ending in `_test` and run this separately from other database suites. Both tests also run under `npm run check`.
+
+The [replay](../apps/server/test/implementation-routes.test.ts) starts with the same eligible ticket, `clickup:43`, and the same `implementer` identity in each clean database. The n8n path reproduces the parent and bridge API requests. The direct path keeps reporting and keyed proposals in one client. Both exercise the server's authenticated routes, policy, executor and audit verification. The [fixture](../apps/server/test/implementation-fixture.ts) supplies synthetic build evidence and intercepts the signed webhook calls. The command needs no workflow export, provider credentials or running n8n instance.
+
+| Source revision | Exercise | Expected result |
+|---|---|---|
+| 1 | Lose contact after the grant. Restart the application and poll again. Record an administrator's check of the worker and destination. | No second start. The next revision is blocked until reconciliation. The original grant stays consumed. |
+| 2 | Hold the step after selection, then submit that stale claim. Restart, resume and race two polls. Request and approve a stop at the next checkpoint. | The hold blocks the stale claim and survives restart. One poll wins after resume. The worker acknowledges and confirms the stop. No publication occurs. |
+| 3 | Submit a passing check and propose publication. Restart while merge approval is pending. Read both outcomes without using callbacks, then poll the still-eligible source again. | The merge waits for the approver. Repeated reads and the last poll add no write. The original attempt has one check, two action IDs and a matching merge receipt. |
+
+Read `holdMs` from submitting the hold through refusal of the stale claim. Read `stopMs` from requesting the stop through the confirmed receipt, including scripted approval and execution. Compare several runs on the same host. These diagnostics have no pass threshold. The [decision record](decisions/0064-implementation-scheduler.md) separates the repeatable API measurements from the independent check of the existing workflow export.

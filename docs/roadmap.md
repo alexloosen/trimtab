@@ -48,7 +48,7 @@ The [handover checks](#after-the-roadmap) and Phase 17 evidence stand. **Phase A
 | --- | --- | --- |
 | [B · Understand and control work](development-plan.md#phase-b) | Start with run origins, workflow responsibilities and intervention on one case. | From the cockpit, explain a run and prevent its next start without editing the ticket. Verify separately what happened to work already running. |
 | [C · Simplify connections](development-plan.md#phase-c) | Reuse reporting and control steps across n8n workflows and independent workers. | An operator can see which steps report activity, accept commands or require approval, and where coverage ends. |
-| [D · Evaluate orchestration](development-plan.md#phase-d) | Compare one existing workflow with a direct integration using the same case and controls. | Record a decision to retain, simplify or replace that workflow based on evidence. No migration is assumed. |
+| [D · Evaluate orchestration](development-plan.md#phase-d) | Compare one existing workflow with a direct integration using the same case and controls. | [Completed for implementation](#implementation-scheduler). Keep n8n as the only scheduler for that step. |
 
 ### Case oversight
 
@@ -92,6 +92,16 @@ The [retry rules](decisions/0062-shared-ticket-workers.md) bind each proposal ke
 **Phase C2 · 2026-12-15.** [Discover existing steps](workers.md#discover-existing-steps) reads accessible n8n workflows on demand. Administrators select a node and choose observation, control over starts or one policy action. Testing checks the assigned credential and the parent definition. For a governed write the selected original node must be disabled. Activation pins the checked version. The [coverage rules](decisions/0063-workflow-step-evidence.md) distinguish a report, a grant and a real action executed under policy. An edited parent requires fresh checks. Migration 050 retains the mapping and its versioned evidence.
 
 **Verification · 2026-12-15.** The full check passed lint, type checks and 573 tests. Chrome passed 167 browser tests and five [activity exercises](usability.md#discovering-existing-steps--2026-12-15). The loopback n8n API received only reads during discovery, selection, checking, activation and the first observation. Both offline n8n exercises passed with the pinned image. The recovery exercise applied migration 050 to both restored schemas. No live n8n workflow, policy or ticket was changed. A human walkthrough and production wiring are separate from this engineering result.
+
+### Implementation scheduler
+
+**Phase D1 · 2026-12-15.** [ADR 0064](decisions/0064-implementation-scheduler.md) retains n8n for the scheduled implementation workflow. The direct client recovered lost proposal responses with stable keys and needed no callbacks. Both routes kept the same governed executor. Retaining the existing parent preserves its execution link and avoids introducing another service to recover pending reviews.
+
+**Evidence.** All five rounds passed. Each included the [paired Postgres replay](workers.md#rehearse-the-implementation-workflow) and a separate run with the existing workflow expressions and bridge. A lost grant required reconciliation. A hold blocked a stale claim after selection. Competing polls on resume produced one grant, and the worker confirmed an approved stop. The last revision kept its pending approval across application restart and produced one publication and one merge at the synthetic destination. All audit chains verified. The recorded intervention times cover scripted API steps with an immediate checkpoint.
+
+**Verification · 2026-12-15.** The full check passed lint, type checks and 575 tests. Both isolated n8n template tests and the four existing bridge rehearsals passed. A network-disabled n8n 2.45.6 container also ran the generated implementation expressions with synthetic replies. The public replay uses the API contract so it needs no installation-specific export. No live schedule, provider, policy or database schema changed.
+
+**Still open.** Continue the [maintainer round trip](#after-the-roadmap), the timed [Phase B walkthrough](development-plan.md#phase-b) and observation of the first authorized eligible ticket. The comparison supplies no live rollout or operator timing evidence.
 
 ## After the roadmap
 

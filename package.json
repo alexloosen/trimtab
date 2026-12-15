@@ -37,6 +37,7 @@
     "test:staging": "node --env-file-if-exists=.env --test apps/server/test/staging.drill.ts",
     "test:isolation": "node --env-file-if-exists=.env --test --test-concurrency=1 apps/server/test/isolation.drill.ts apps/server/test/isolated-workflow.drill.ts",
     "test:n8n": "node --test --test-concurrency=1 apps/console/test/workflow-n8n.integration.ts apps/console/test/worker-n8n.integration.ts",
+    "test:orchestration": "node --env-file-if-exists=.env --test --test-concurrency=1 apps/server/test/implementation-routes.test.ts",
     "screenshots": "npm run build && node apps/console/test/screenshots.ts",
     "check": "npm run lint && npm run typecheck && npm test"
   },

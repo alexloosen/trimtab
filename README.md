@@ -341,6 +341,7 @@ If a connector loses a reply, open the case’s **Actions & Undo** tab and [chec
 | `npm run test:browser` | Build and test the console in Chrome at desktop and phone widths in both themes. See [usability checks](docs/usability.md). |
 | `npm run test:activity` | Measure how fast open console views pick up worker reports using the disposable test database. |
 | `npm run test:n8n` | Exercise the workflow templates in a [network-isolated n8n container](docs/pipeline.md). |
+| `npm run test:orchestration` | [Replay one implementation ticket](docs/workers.md#rehearse-the-implementation-workflow) through the n8n and direct API paths. Resets the disposable Postgres test database. |
 | `npm run test:isolation` | Rehearse a governed push and draft PR on an internal Docker network. Requires a [local image by digest](docs/pilot-runbook.md#isolated-jobs) and resets the test database. |
 | `npm run test:staging` | [Rehearse promotion, failed health and incident recovery](docs/pilot-runbook.md#docker-staging) with disposable Docker containers. Requires a local Node image by digest and resets the test database. |
 | `npm run package:windows` | Build the [shared server ZIP](docs/shared-setup.md#server-owner), the Windows desktop pairing tool and both checksums. |

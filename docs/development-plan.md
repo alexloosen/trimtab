@@ -288,7 +288,8 @@ This work follows [Phase 17](#phase-17--live-workflow-cockpit-and-no-code-n8n-se
 
 **Evaluate where orchestration belongs.** Keep specialized build and test logic in the worker.
 
-- [ ] **D1 Compare one workflow end to end.** Replay the same synthetic ticket through the current n8n route and an isolated direct route. Compare setup and maintenance effort, visibility, time to intervene, recovery after interruption and duplicate prevention.
+- [x] **D1 Compare one workflow end to end.** Replay the same synthetic ticket through the current n8n route and an isolated direct route. Compare setup and maintenance effort, visibility, time to intervene, recovery after interruption and duplicate prevention.
+  - **Evaluated · 2026-12-15** — [ADR 0064](decisions/0064-implementation-scheduler.md) keeps n8n as the only implementation scheduler. The [paired replay](workers.md#rehearse-the-implementation-workflow) and a separate check with the existing export and bridge exercised the same three revisions. Both routes preserved the approval gate and prevented duplicate delivery. The direct client remains a test fixture. No switch or live write was made.
   - **Pass** — Record an ADR for that workflow with the evidence, trade-offs and decision. Any proposed switch preserves case history, claims, approvals and audit evidence, names a single active scheduler and includes a tested rollback. Retaining n8n is a valid outcome.
 
 ## Completion and handover

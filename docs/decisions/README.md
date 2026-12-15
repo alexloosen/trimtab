@@ -67,6 +67,7 @@ One short record per decision a newcomer would otherwise question. Records are n
 | [0061](0061-cooperative-worker-commands.md) | Bind operator commands to one claimed attempt | Accepted |
 | [0062](0062-shared-ticket-workers.md) | Share a ticket across workers and bind retries to the original proposal | Accepted |
 | [0063](0063-workflow-step-evidence.md) | Verify coverage on the selected n8n step | Accepted |
+| [0064](0064-implementation-scheduler.md) | Keep n8n as the implementation scheduler | Accepted |
 
 ## Template
 
