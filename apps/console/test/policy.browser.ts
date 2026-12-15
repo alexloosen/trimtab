@@ -78,6 +78,193 @@ async function fixture(page: Page, role = 'admin') {
 
 for (const colorScheme of ['light', 'dark'] as const) {
   for (const width of [390, 1920]) {
+    test(`a managed proposal keeps its own requester when a pipeline also runs at ${width}px in ${colorScheme}`, async t => {
+      const page = await browser.newPage({ viewport: { width, height: 900 }, colorScheme });
+      t.after(() => page.close());
+      const { responses, writes } = await fixture(page, 'auditor');
+      const data = concurrentCase();
+      const managed = { ...data['/cases/ticket/runs'][0], id: 'planner-1', agentId: 'planner',
+        startedBy: { type: 'human', id: 'sam' }, runtime: 'codex', model: 'test-model', status: 'succeeded' };
+      const proposal = { ...data['/cases/ticket/actions'][0], id: 'proposal', agentId: 'planner', runId: 'planner-1' };
+      Object.assign(responses, data, {
+        '/cases/ticket/runs': [managed], '/cases/ticket/actions': [proposal],
+        '/cases/ticket/pipeline': { paused: false, triggers: [{ rule: 'review-plan', event: 'plan.proposed',
+          agentId: 'reviewer', status: 'pending', runId: null }] },
+        '/cases/ticket/history': { steps: [], events: [
+          { kind: 'action.proposed', actor: { type: 'agent', id: 'planner' }, seq: 1, subjectId: 'proposal', at: now.toISOString() },
+        ] },
+      });
+      await page.goto(url + '/#/cases/ticket');
+      const history = page.getByRole('region', { name: 'Work history' });
+      await history.getByText(/planner.*Proposed/).waitFor();
+      assert.match(await history.innerText(), /Managed by Trimtab.*Started by sam.*codex.*test-model/s);
+      assert.doesNotMatch(await history.innerText(), /No run reported|review-plan/);
+      const current = page.getByRole('region', { name: 'Current activity' });
+      await current.getByText('Workflow roles').press('Enter');
+      assert.match(await current.innerText(), /Trimtab rule.*review-plan.*Requests reviewer.*pending/s);
+      assert.deepEqual(writes, []);
+    });
+
+    test(`ticket attention distinguishes review from duplicate work and links a decision at ${width}px in ${colorScheme}`, async t => {
+      const page = await browser.newPage({ viewport: { width, height: 900 }, colorScheme });
+      t.after(() => page.close());
+      await page.clock.setFixedTime(now);
+      const { responses, writes } = await fixture(page, 'auditor');
+      const data = concurrentCase();
+      const item = { ...data['/cases'][0], repository: 'sample/game',
+        attention: { failedChecks: 1, nextDecisionId: 'approval', cost: { attempts: 3, measured: 2, usd: 1.25, incomplete: true } } };
+      Object.assign(responses, data, { '/cases': [item], '/actions': data['/cases/ticket/actions'] });
+      await page.goto(url + '/#/home');
+      const card = page.locator('.activity-case');
+      await card.getByText('implementer · Editing').waitFor();
+      assert.match(await card.innerText(), /Parallel review/);
+      assert.match(await card.innerText(), /1 failed check/);
+      assert.match(await card.innerText(), /\$1\.25.*2 of 3.*partial/i);
+      assert.doesNotMatch(await card.innerText(), /Possible duplicate/);
+      assert.equal(await page.getByRole('heading', { name: /Waiting for review/ }).count(), 0);
+      await card.getByRole('link', { name: 'Open next decision' }).press('Enter');
+      await page.locator('#decision-approval:focus').waitFor();
+      responses['/cases'] = [{ ...item, externalRuns: [externalRun,
+        { ...externalRun, id: 'again', executionId: 'job:2', reportedAgent: 'implementer' }] }];
+      await page.goto(url + '/#/cases');
+      await page.getByRole('tab', { name: /Needs attention/ }).click();
+      await page.getByText(/Possible duplicate.*implementer/).waitFor();
+      assert.equal(await page.getByText(/Parallel review/).count(), 0);
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+      assert.deepEqual(writes, []);
+    });
+
+    test(`case controls explain a scoped stop and a changed lock at ${width}px in ${colorScheme}`, async t => {
+      const page = await browser.newPage({ viewport: { width, height: 900 }, colorScheme });
+      t.after(() => page.close());
+      await page.clock.setFixedTime(now);
+      const { responses, writes } = await fixture(page, 'approver');
+      const grant = { seq: 1, at: externalRun.startedAt, actor: { type: 'agent', id: externalRun.reporterId },
+        kind: 'external_run.reported', subjectId: 'external', status: 'running', step: 'implementation', requestRevision: 3,
+        executionId: externalRun.executionId, source: { scheduler: 'n8n', trigger: 'schedule', intervalMinutes: 5,
+          worker: 'Ticket bridge', queue: 'Candidates', requiredLabel: 'ready', excludedLabels: ['busy'] } };
+      const control = { canStop: true, lockLabel: 'busy', observation: { version: 5, labels: ['busy'], at: externalRun.lastConfirmedAt } };
+      const outlook = { step: grant.step, runId: 'external', revision: 3, status: 'running', same: 'already_running',
+        next: 'needs_reconciliation', unresolved: false, control };
+      const steps = [{ step: 'implementation', held: true, reason: 'Confirm the build', version: 1 }];
+      const path = '/cases/ticket/external-runs/external/commands';
+      Object.assign(responses, externalCase(), {
+        '/cases/ticket/external-runs': [{ ...externalRun, control, claim: { step: grant.step, requestRevision: 3, outcome: 'start' } }],
+        '/cases/ticket/history': { steps, events: [grant], outlook: [outlook] },
+        '/cases/ticket/actions': [{ ...decision('publish', 'github.pr.publish'), configuredExecutor: { id: 'n8n', mode: 'real' } }],
+        [path]: { id: 'worker-action', status: 'queued' },
+      });
+      await page.goto(url + '/#/cases/ticket');
+      const current = page.getByRole('region', { name: 'Current activity' });
+      await current.getByText('What happens on the next poll?').press('Enter');
+      assert.match(await current.innerText(), /Missing required label.*ready/s);
+      assert.match(await current.innerText(), /Blocking label.*busy/s);
+      await current.getByText('Workflow roles').press('Enter');
+      assert.match(await current.innerText(), /Ticket bridge.*n8n webhook.*authorization/s);
+      await current.getByRole('button', { name: 'Request stop' }).press('Enter');
+      const dialog = page.getByRole('dialog');
+      assert.match(await dialog.innerText(), /checkpoint.*pending actions/s);
+      await dialog.getByLabel('Reason for stopping').fill('Review ticket first');
+      await dialog.getByRole('button', { name: 'Request stop' }).click();
+      await page.getByText(/Command queued for approval/).waitFor();
+      assert.deepEqual(writes, [path]);
+      responses['/cases/ticket/external-runs'] = [{ ...externalRun, status: 'failed' }];
+      const release = { kind: 'release_lock', version: 4, label: 'busy', state: 'confirmed',
+        runId: 'external', actionId: 'earlier-repair', changedAt: externalRun.lastConfirmedAt };
+      responses['/cases/ticket/history'] = { steps, events: [grant], outlook: [{ ...outlook, status: 'failed',
+        next: 'start', control: { ...control, canStop: false, release } }] };
+      await page.reload();
+      await current.getByText('What happens on the next poll?').press('Enter');
+      assert.match(await current.innerText(), /Lock repair confirmed · busy · version 4/);
+      await current.getByRole('button', { name: 'Review lock repair' }).press('Enter');
+      assert.match(await dialog.innerText(), /busy.*version 5/s);
+      await dialog.getByLabel('Worker and destination checks').fill('Stopped and no writes found.');
+      await page.route('**/api' + path, route => route.fulfill({ status: 409, json: { error: 'Lock version changed' } }));
+      await dialog.getByRole('button', { name: 'Request repair' }).click();
+      await dialog.getByText('Lock version changed').waitFor();
+      await page.keyboard.press('Escape');
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+      assert.equal(await current.getByRole('button', { name: 'Request stop' }).count(), 0);
+    });
+
+    test(`the same agent role has distinct managed and reported starts at ${width}px in ${colorScheme}`, async t => {
+      const page = await browser.newPage({ viewport: { width, height: 900 }, colorScheme });
+      t.after(() => page.close());
+      await page.clock.setFixedTime(now);
+      const { responses, writes } = await fixture(page, 'auditor');
+      const data = concurrentCase();
+      const scheduled = { ...data['/cases/ticket/external-runs'][0],
+        details: { runtime: 'codex', model: 'test-model', workflowId: 'queue' },
+        origin: { kind: 'reported', trigger: 'schedule', scheduler: 'n8n', worker: 'Ticket bridge' },
+        claim: { step: 'implementation', requestRevision: 3, outcome: 'start' },
+      };
+      const manual = { ...data['/cases/ticket/runs'][0], id: 'managed', agentId: 'implementer',
+        status: 'running', startedBy: { type: 'human', id: 'sam' }, error: null, finishedAt: null,
+        runtime: 'claude-code', model: 'managed-model' };
+      Object.assign(responses, data, {
+        '/cases': [{ ...data['/cases'][0], latestRun: manual, externalRuns: [scheduled] }],
+        '/cases/ticket/runs': [manual], '/cases/ticket/external-runs': [scheduled],
+      });
+      for (const path of ['home', 'cases/ticket']) {
+        await page.goto(url + '/#/' + path);
+        const activity = page.locator('.case-activity');
+        await activity.getByText('implementer · Editing').waitFor();
+        const external = activity.locator('.activity-run').filter({ hasText: 'Editing' });
+        const internal = activity.locator('.activity-run').filter({ hasText: 'Managed by Trimtab' });
+        assert.match(await external.innerText(), /Scheduled.*n8n.*Ticket bridge.*Request 3.*Reported by ticket-worker/s);
+        assert.doesNotMatch(await external.innerText(), /Started by|sam/);
+        assert.match(await internal.innerText(), /implementer.*Managed by Trimtab.*Started by sam/s);
+        assert.doesNotMatch(await internal.innerText(), /Ticket bridge|ticket-worker/);
+        assert.equal(await external.getByRole('link').getAttribute('href'), scheduled.executionUrl);
+        const [left, right] = await Promise.all([external.boundingBox(), internal.boundingBox()]);
+        assert.ok(left && right);
+        if (width === 1920 && path === 'home') assert.ok(right.x >= left.x + left.width);
+        if (width === 390) assert.ok(right.y >= left.y + left.height);
+        await external.locator('summary').click();
+        await internal.locator('summary').click();
+        assert.match(await external.innerText(), /codex.*test-model/);
+        assert.match(await internal.innerText(), /managed-model/);
+        assert.doesNotMatch(await internal.innerText(), /Ticket bridge|test-model/);
+        assert.equal(await activity.getByRole('button').count(), 0);
+        assert.ok(await activity.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth));
+      }
+      assert.deepEqual(writes, []);
+    });
+
+    test(`a manual external start and a reporting connection show their limits at ${width}px in ${colorScheme}`, async t => {
+      const page = await browser.newPage({ viewport: { width, height: 900 }, colorScheme });
+      t.after(() => page.close());
+      await page.clock.setFixedTime(now);
+      const { responses, writes } = await fixture(page, 'auditor');
+      const source = { trigger: 'manual', scheduler: 'n8n', worker: 'Ticket bridge', intervalMinutes: 5,
+        queue: 'Immediate', excludedLabels: [] };
+      const manual = { ...externalRun, origin: { kind: 'reported', ...source },
+        claim: { step: 'implementation', requestRevision: 2, outcome: 'start' } };
+      const observation = { ...externalRun, id: 'observe', executionId: 'n8n:843', reportedAgent: 'reviewer',
+        origin: { kind: 'connection', name: 'Invoice intake' } };
+      Object.assign(responses, externalCase(), {
+        '/cases/ticket/external-runs': [manual, observation],
+        '/cases/ticket/history': {
+          steps: [{ step: 'implementation', held: true, reason: 'Check the source', version: 1 }],
+          events: [{ kind: 'external_run.reported', subjectId: manual.id, actor: { type: 'agent', id: manual.reporterId },
+            seq: 1, at: manual.startedAt, status: 'running', step: 'implementation', requestRevision: 2, source }],
+        },
+      });
+      await page.goto(url + '/#/cases/ticket');
+      const current = page.getByRole('region', { name: 'Current activity' });
+      await current.getByText('What happens on the next poll?').click({ timeout: 5000 });
+      assert.doesNotMatch(await current.innerText(), /every 5 minutes|Scheduled|Started by ticket-worker/);
+      const worker = current.locator('.activity-run').filter({ hasText: 'implementer' });
+      const connection = current.locator('.activity-run').filter({ hasText: 'reviewer' });
+      await worker.locator('summary').click({ timeout: 3000 });
+      await connection.locator('summary').click({ timeout: 3000 });
+      assert.match(await worker.innerText(), /Manual.*Ticket bridge.*Request 2.*requester.*implementation.*source execution/s);
+      assert.match(await connection.innerText(), /Connection.*Invoice intake.*Trigger unknown.*No start check/s);
+      assert.doesNotMatch(await connection.innerText(), /Ticket bridge|Request 2/);
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+      assert.deepEqual(writes, []);
+    });
+
     test(`a ticket explains the observed queue, trigger and grant without inventing a requester at ${width}px in ${colorScheme}`, async t => {
       const page = await browser.newPage({ viewport: { width, height: 900 }, colorScheme });
       t.after(() => page.close());
@@ -181,7 +368,8 @@ for (const [width, colorScheme] of [[390, 'dark'], [1920, 'light']] as const) {
     await page.goto(url + '/#/cases/ticket');
     const feed = page.getByRole('region', { name: 'Work history' });
     await feed.getByText(/Executed ·/).waitFor();
-    assert.match(await feed.innerText(), /Opened case.*implementer · Proposed.*Start time and trigger unknown.*Approved.*Executed.*n8n/s);
+    assert.match(await feed.innerText(), /Opened case.*implementer · Proposed.*Start time and trigger unknown.*Approved.*Executed.*Trimtab called the n8n webhook/s);
+    assert.doesNotMatch(await feed.innerText(), /Scheduled|Started by n8n/);
     assert.equal(await feed.locator('time').count(), 4);
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
     await feed.getByRole('button', { name: 'Decisions', exact: true }).click();
@@ -321,7 +509,7 @@ test('a workflow start leaves the agent unknown and an unavailable feed never lo
   await activity.getByText('Agent status unknown').waitFor();
   await page.getByRole('button', { name: 'Inspect runs' }).click();
   await page.getByText('What can start or stop this work?').click({ timeout: 3500 });
-  await page.getByText(/No start check was recorded for this attempt/).waitFor();
+  await page.locator('.external-report').getByText(/No start check was recorded for this attempt/).waitFor();
   assert.doesNotMatch(await activity.innerText(), /implementer|planner/);
   status = 503;
   await page.getByRole('alert').filter({ hasText: /Previous reports may be out of date/ }).waitFor({ timeout: 6000 });
@@ -804,6 +992,8 @@ for (const colorScheme of ['light', 'dark'] as const) {
       assert.match(await activity.innerText(), /Editing/);
       assert.match(await activity.innerText(), /Last confirmed 12 seconds ago/);
       assert.match(await activity.innerText(), /Reported by ticket-worker/);
+      assert.match(await activity.innerText(), /External.*Trigger unknown/s);
+      assert.doesNotMatch(await activity.innerText(), /Scheduled|Started by ticket-worker/);
       assert.equal(await page.getByText(/planner stopped/).count(), 0);
       assert.equal(await page.getByText('Planning', { exact: true }).count(), 0);
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
@@ -1528,6 +1718,7 @@ test('case summaries identify the next step for active, waiting and stopped work
   const item: Activity = { status: 'open', queuedCount: 0, failedCount: 0, pipelinePaused: false, latestRun: null,
     stage: 'Planning', externalRuns: [], delivery: { separate: false, events: [] } };
   const planner = { id: 'planner-run', agentId: 'planner', createdAt: externalRun.startedAt,
+    runtime: 'codex', model: null,
     startedBy: { type: 'human', id: 'sam' }, trigger: null,
     stage: 'Planning', startedAt: externalRun.startedAt, finishedAt: null, status: 'running' } as const;
   const paused = caseProgress({ ...item, queuedCount: 1, pipelinePaused: true, latestRun: planner,

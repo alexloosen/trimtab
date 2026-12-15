@@ -57,7 +57,7 @@ test('a worker can check compatibility and report bounded, redacted details with
   const url = '/api/external-runs/capabilities';
   assert.equal((await context.app.inject({ url })).statusCode, 401);
   const capabilities = await context.app.inject({ url, headers: { authorization: `Bearer ${token}` } });
-  assert.deepEqual(capabilities.json(), { version: 2, reporterId: 'worker', stepClaims: 1 });
+  assert.deepEqual(capabilities.json(), { version: 2, reporterId: 'worker', stepClaims: 1, workerCommands: 1 });
   const { id } = await api.openCase();
   const secret = 'ghp_' + 's'.repeat(36);
   const details = { runtime: 'codex', model: 'test-1', durationMs: 2050, workflowId: 'abc-12', summary: secret };
@@ -207,7 +207,7 @@ test('case summaries follow both workers past the page limit and only fresh acti
   const token = await api.registerAgent('worker');
   const { id } = await api.openCase();
   await managedPlanner(id);
-  const details = { workflowId: 'ticket', summary: 'Only in run history' };
+  const details = { workflowId: 'ticket', runtime: 'codex', model: 'test-model', summary: 'Only in run history' };
   await report(id, token, { ...start, details });
   const other = await api.openCase('More recent');
   assert.deepEqual((await listCases(context.pool, 1)).map(c => c.id), [other.id, id]);
@@ -221,6 +221,9 @@ test('case summaries follow both workers past the page limit and only fresh acti
   const current = cases[0];
   assert.equal(current?.id, id);
   assert.equal(current.latestRun?.status, 'running');
+  assert.equal(current.latestRun.runtime, 'codex');
+  assert.equal(current.latestRun.model, null);
+  assert.deepEqual(current.externalRuns[1]?.details, { workflowId: 'ticket', runtime: 'codex', model: 'test-model' });
   assert.ok(current.latestRun.startedAt);
   assert.equal(current.queuedCount, 1);
   assert.deepEqual(current.externalRuns.map(r => [r.reporterId, r.reportedAgent, r.status, r.stage]), [

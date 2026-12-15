@@ -16,6 +16,12 @@ fallback:
   reason: No rule covers this action type, so it is treated as critical until one does.
 
 rules:
+  - match: worker.stop
+    tier: T2
+    reason: A project operator requests a stop at the next safe checkpoint of one claimed attempt.
+  - match: worker.release_lock
+    tier: T2
+    reason: Releasing a source lock changes eligibility and requires a review of the exact source version.
   # Undoing what reached people (ADR 0027) is a counter-action of its own: a
   # retraction mail or a revert commit on the base branch. Rated like the
   # original, before the general undo rule below.
@@ -112,7 +118,7 @@ agents:
   # Trimtab's own agent proposes undo actions and policy changes when a person
   # asks for them (ADRs 0017, 0019).
   trimtab:
-    may: ["**.undo", policy.change]
+    may: ["**.undo", policy.change, worker.stop, worker.release_lock]
   intake:
     may:
       - mail.read

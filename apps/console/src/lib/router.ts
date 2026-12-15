@@ -27,7 +27,7 @@ export type Route =
   | { name: 'cockpit' }
   | { name: 'inbox' }
   | { name: 'cases'; create?: boolean }
-  | { name: 'case'; id: string }
+  | { name: 'case'; id: string; decision?: string }
   | { name: 'outbox' }
   | { name: 'agents' }
   | { name: 'agent'; id: string; access?: boolean }
@@ -53,7 +53,8 @@ export function parseRoute(hash: string): Route {
     case 'inbox':
       return { name: 'inbox' };
     case 'cases':
-      return parts[1] ? { name: 'case', id: parts[1] } : { name: 'cases', create: new URLSearchParams(queryPart).has('new') };
+      return parts[1] ? { name: 'case', id: parts[1], decision: new URLSearchParams(queryPart).get('decision') ?? undefined }
+        : { name: 'cases', create: new URLSearchParams(queryPart).has('new') };
     case 'outbox':
       return { name: 'outbox' };
     case 'agents':

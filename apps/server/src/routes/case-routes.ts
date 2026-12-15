@@ -9,6 +9,7 @@ import {
   type ExternalRunReport,
   type StepClaimRequest,
   type StepSelection,
+  type WorkerRequest, type WorkerReceipt, type SourceObservation,
   VERIFICATION_KINDS,
   VERIFICATION_STATUSES,
   type PullRequestReviewVerdict,
@@ -231,6 +232,34 @@ export const caseRoutes: FastifyPluginAsync = async (api) => {
 
   const step = { type: 'string', pattern: '^[a-z][a-z0-9._-]{0,63}$' };
   const label = { type: 'string', pattern: '^[\\p{L}\\p{N}][\\p{L}\\p{N} ._-]{0,63}$' };
+  type Attempt = { id: string; runId: string };
+  const attemptParams = { type: 'object', required: ['id', 'runId'], properties: { id: UUID, runId: UUID } };
+  const attemptPath = '/cases/:id/external-runs/:runId';
+  api.post<{ Params: Attempt; Body: WorkerRequest }>(attemptPath + '/commands', {
+    onRequest: requireRole('approver', 'case'),
+    schema: { params: attemptParams, body: { type: 'object', additionalProperties: false, required: ['kind', 'reason'],
+      properties: { kind: { enum: ['stop', 'release_lock'] }, reason: { type: 'string', minLength: 1, maxLength: 500 },
+        version: counter, holdVersion: counter },
+      if: { properties: { kind: { const: 'release_lock' } } }, then: { required: ['version', 'holdVersion'] },
+      else: { not: { anyOf: [{ required: ['version'] }, { required: ['holdVersion'] }] } },
+    } },
+  }, request => servicesOf(request).workerCommands.request(request.params.id, request.params.runId,
+    request.body, actorOf(humanOf(request).user)));
+  api.get<{ Params: Attempt }>(attemptPath + '/command', {
+    onRequest: requireAgent('case'), schema: { params: attemptParams },
+  }, request => servicesOf(request).workerCommands.read(request.params.id, request.params.runId, agentCallerOf(request)));
+  api.post<{ Params: Attempt; Body: WorkerReceipt }>(attemptPath + '/receipt', {
+    onRequest: requireAgent('case'),
+    schema: { params: attemptParams, body: { type: 'object', additionalProperties: false, required: ['actionId', 'status'],
+      properties: { actionId: UUID, status: { enum: ['acknowledged', 'confirmed', 'declined'] } },
+    } },
+  }, request => servicesOf(request).workerCommands.receive(request.params.id, request.params.runId, request.body, agentCallerOf(request)));
+  api.post<{ Params: Attempt; Body: SourceObservation }>(attemptPath + '/source', {
+    onRequest: requireAgent('case'),
+    schema: { params: attemptParams, body: { type: 'object', additionalProperties: false, required: ['version', 'labels'],
+      properties: { version: counter, labels: { type: 'array', uniqueItems: true, maxItems: 11, items: label } },
+    } },
+  }, request => servicesOf(request).workerCommands.observe(request.params.id, request.params.runId, request.body, agentCallerOf(request)));
   api.post<{ Body: StepSelection }>('/external-claims/select', {
     onRequest: requireAgent('work'),
     schema: { body: {
@@ -255,6 +284,8 @@ export const caseRoutes: FastifyPluginAsync = async (api) => {
       properties: {
         executionId, attempt: counter, workflowId, requestRevision: counter,
         step,
+        controls: { type: 'object', additionalProperties: false, minProperties: 1,
+          properties: { stop: { const: true }, lockLabel: label } },
         source: {
           type: 'object', additionalProperties: false,
           required: ['scheduler', 'trigger', 'intervalMinutes', 'worker', 'queue', 'excludedLabels'],
@@ -280,6 +311,7 @@ export const caseRoutes: FastifyPluginAsync = async (api) => {
         executionId,
         attempt: counter,
         sequence: counter,
+        handoff: { const: true },
         status: { enum: EXTERNAL_RUN_STATUSES },
         reportedAgent: { type: 'string', pattern: AGENT_ID_PATTERN_SOURCE },
         stage: { type: 'string', pattern: '^[\\p{L}\\p{N}][\\p{L}\\p{N} ._/-]{0,79}$' },

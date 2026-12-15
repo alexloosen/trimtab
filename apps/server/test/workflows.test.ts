@@ -86,6 +86,9 @@ test('Observe verifies the reporter, groups executions, records coverage and ref
   const { caseId, externalRunId } = first.json();
   const history = await services.cases.history(caseId);
   assert.equal(history.events.at(-1)?.connection, mapping.name);
+  const origin = { kind: 'connection', name: mapping.name };
+  assert.deepEqual((await services.cases.externalRuns(caseId))[0]?.origin, origin);
+  assert.deepEqual((await services.cases.list())[0]?.externalRuns[0]?.origin, origin);
   assert.deepEqual(history.steps, [], 'reporting alone cannot offer a hold');
   assert.equal((await w.post('propose', { runId: externalRunId })).statusCode, 403);
   assert.equal((await w.start(2)).json().caseId, caseId);

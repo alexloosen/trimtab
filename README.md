@@ -115,7 +115,9 @@ Home, Cases, the case header and Agents show the [same activity](docs/reference.
 
 Scheduled workflows can [claim a step before calling a worker](docs/pipeline.md#claim-a-step-before-starting-work). A later poll skips an implementation whose linked PR has merged, even if the ticket still looks open. A deliberate reopen starts a new revision on the same case and goes through policy again.
 
-Use [**Pause new starts**](docs/images/case-hold-light.png) for a step that has already claimed work. Give a reason and find the case again under **Cases → Paused**. The hold survives later polls and leaves the ticket unchanged. Existing workers, authorized actions and other steps can continue. Stop an external execution at its source. **Resume new starts** allows the next eligible request. It never replays an earlier grant.
+Use [**Pause new starts**](docs/images/case-hold-light.png) for a step that has already claimed work. Give a reason and find the case again under **Cases → Paused**. The hold survives later polls and leaves the ticket unchanged. Existing workers, authorized actions and other steps can continue. **Resume new starts** allows the next eligible request. It never replays an earlier grant.
+
+Open [**Cases → Needs attention**](docs/reference.md#ticket-attention) to find overlapping work, lost contact, failed checks and decisions across your projects. On the case, [**Workflow roles**](docs/images/worker-controls-light.png) separates the scheduler, worker, reporting connection, pipeline rule and executor. A participating worker can accept a [**Request stop**](docs/reference.md#worker-commands) for its current attempt. Check for worker confirmation. If the worker has no stop channel, inspect its execution at the source.
 
 If a client sends only a proposal, the case can show who proposed it and when. A successful n8n action means n8n carried out that action. The agent's start time and trigger remain unknown. Open [**My decisions**](docs/images/case-decision-light.png) to inspect your part of the history.
 

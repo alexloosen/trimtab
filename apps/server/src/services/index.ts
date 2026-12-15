@@ -30,6 +30,7 @@ import {
 import { IncidentService } from './incident-service.ts';
 import { PolicyChangeService } from './policy-change-service.ts';
 import { PolicyConnector } from './policy-connector.ts';
+import { WorkerCommandConnector, WorkerCommandService } from './worker-command-service.ts';
 import { PolicyService } from './policy-service.ts';
 import type { PolicySource } from './policy-source.ts';
 import { PullRequestService } from './pull-request-service.ts';
@@ -97,6 +98,7 @@ export interface Services {
   /** Creating the first admin of a fresh installation (ADR 0030). */
   firstAdmin: FirstAdminService;
   cases: CaseService;
+  workerCommands: WorkerCommandService;
   workflows: WorkflowService;
   messages: MessageService;
   pullRequests: PullRequestService;
@@ -197,13 +199,15 @@ export function createServices(pool: Pool, policy: PolicySource, options: Partia
   const tenantId = options.tenantId ?? DEFAULT_TENANT_ID;
   const feed = options.releaseFeed;
   const staging = feed?.docker ? new DockerStagingConnector(tenantId, feed.repo, feed.docker) : undefined;
-  const catalog = (options.catalog ?? defaultCatalog()).with(new PolicyConnector(policyVersions), ...(staging ? [staging] : []));
+  const catalog = (options.catalog ?? defaultCatalog()).with(
+    new PolicyConnector(policyVersions), new WorkerCommandConnector(pool), ...(staging ? [staging] : []));
   const requiredRealActions = options.config?.config?.requiredRealActions ?? [];
   const delivery = new DeliveryService(pool, feed, staging);
   const pipelineOptions = {
     separateRelease: Boolean(options.releaseFeed),
     ...(options.pipeline ?? DEFAULT_PIPELINE_OPTIONS),
-    allowSimulated: !requiredRealActions.length && !catalog.connectors().some(({ connector }) => connector.id !== 'policy' && connector.describe().real),
+    allowSimulated: !requiredRealActions.length && !catalog.connectors().some(({ connector }) =>
+      !['policy', 'worker-commands'].includes(connector.id) && connector.describe().real),
   };
   const automatedReviewEnabled = () =>
     Boolean(pipelineOptions.pipeline?.rules.some((rule) => rule.run === 'reviewer' && (rule.on === 'pr.opened' || rule.on === 'pr.updated')));
@@ -334,7 +338,7 @@ export function createServices(pool: Pool, policy: PolicySource, options: Partia
   });
   const switches = new SwitchService(pool, runs);
   const agents = new AgentService(pool, tenantId);
-  const cases = new CaseService(pool, options.callbacks?.sender?.origin, options.releaseFeed?.repo, projects, runs);
+  const cases = new CaseService(pool, options.callbacks?.sender?.origin, options.releaseFeed?.repo, projects, runs, execution);
   const verifications = new VerificationService(pool, projects.restricted);
   const contextPacks = new ContextPackService(pool);
   const policyChanges = new PolicyChangeService(actions, agents, cases, policyVersions);
@@ -366,6 +370,7 @@ export function createServices(pool: Pool, policy: PolicySource, options: Partia
     auth,
     firstAdmin: new FirstAdminService(pool, auth),
     cases,
+    workerCommands: new WorkerCommandService(pool, agents, actions, projects),
     workflows: new WorkflowService(pool, cases, actions, options.callbacks?.sender ?? null),
     messages: new MessageService(pool),
     pullRequests,

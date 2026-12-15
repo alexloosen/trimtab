@@ -97,13 +97,25 @@ test('a grant keeps the source observation separate from reporter identity and l
   assert.equal(grant.json().outcome, 'start');
   assert.equal((await claim(id, token, { source: { ...source, trigger: 'manual' } })).statusCode, 409);
   await report(41, 'running');
+  const expected = { kind: 'reported', scheduler: 'n8n', trigger: 'schedule', worker: 'Ticket bridge' };
+  const current = async () => (await context.services.cases.list()).find(item => item.id === id)?.externalRuns[0];
+  assert.deepEqual((await current())?.origin, expected);
+  assert.deepEqual((await context.services.cases.externalRuns(id))[0]?.origin, expected);
   await report(41, 'failed', 3);
+  assert.deepEqual((await current())?.origin, expected);
   const events = (await history()).json().events.filter((e: { kind: string }) => e.kind === 'external_run.reported');
   assert.deepEqual(events[0].source, source);
   assert.equal(events[0].requestRevision, 1);
   assert.equal(events[0].step, first.step);
   assert.equal(events[0].actor.id, 'worker');
   assert.ok(!events.at(-1).source);
+  // The next request must never inherit the previous worker's trigger.
+  assert.equal((await claim(id, token, { requestRevision: 2, executionId: 'n8n:42' })).json().outcome, 'start');
+  assert.equal((await current())?.executionId, 'n8n:42');
+  assert.equal((await current())?.origin, undefined);
+  const attempts = await context.services.cases.externalRuns(id);
+  assert.deepEqual(attempts.find(run => run.executionId === 'n8n:41')?.origin, expected);
+  assert.equal(attempts.find(run => run.executionId === 'n8n:42')?.origin, undefined);
   assert.equal((await api.verify()).ok, true);
 });
 

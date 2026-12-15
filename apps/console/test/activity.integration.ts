@@ -78,6 +78,57 @@ test('open auditor views pick up both workers and the decision within ten second
   assert.equal((await api.verify()).ok, true);
 });
 
+test('a project operator follows the stop through approval, acknowledgement and confirmation on the case', async t => {
+  const browser = await chromium.launch(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' });
+  t.after(() => browser.close());
+  const token = await api.registerAgent('ticket-worker');
+  const { id } = await api.openCase('Check the branch for this build');
+  const base = url + '/api/cases/' + id;
+  const headers = { authorization: 'Bearer ' + token, 'content-type': 'application/json' };
+  const grant = await fetch(base + '/external-claims', { method: 'POST', headers,
+    body: JSON.stringify({ step: 'implementation', executionId: 'n8n:70', attempt: 1, requestRevision: 7,
+      controls: { stop: true }, source: { scheduler: 'n8n', trigger: 'schedule', intervalMinutes: 5,
+        worker: 'Ticket bridge', queue: 'Candidates', excludedLabels: ['busy'], requiredLabel: 'ready' } }) });
+  assert.equal(grant.status, 200);
+  const { externalRunId } = await grant.json() as { externalRunId: string };
+  const attempt = base + '/external-runs/' + externalRunId;
+  const operator = await browser.newPage({ viewport: { width: 390, height: 900 }, colorScheme: 'dark' });
+  operator.setDefaultTimeout(12_000);
+  await operator.context().addCookies([{ name: SESSION_COOKIE, value: context.sessions.approver, url }]);
+  await operator.route('**/*', route => new URL(route.request().url()).origin === url ? route.continue() : route.abort());
+  await operator.goto(url + '/#/cases/' + id);
+  const current = operator.getByRole('region', { name: 'Current activity' });
+  await current.getByRole('button', { name: 'Request stop' }).press('Enter');
+  const dialog = operator.getByRole('dialog');
+  await dialog.getByLabel('Reason for stopping').fill('Check the branch before editing');
+  await dialog.getByRole('button', { name: 'Request stop' }).click();
+  await operator.getByText('Command queued for approval.').waitFor();
+  await operator.goto(url + '/#/home');
+  await operator.getByRole('link', { name: 'Open next decision' }).click();
+  await operator.locator('.action-card').getByText(/implementation.*Request 7.*Attempt 1/).waitFor();
+  const approval = operator.waitForResponse(response => response.url().endsWith('/approve'));
+  await operator.locator('.action-card').getByRole('button', { name: 'Approve', exact: true }).click();
+  assert.equal((await approval).status(), 200);
+  // The disposable server leaves background jobs disabled. Advance the real executor once after approval.
+  assert.equal((await context.services.execution.runOnce())?.status, 'executed');
+  await current.getByText('Stop requested', { exact: true }).waitFor();
+  const response = await fetch(attempt + '/command', { headers });
+  const { command } = await response.json() as { command: { actionId: string } };
+  for (const status of ['acknowledged', 'confirmed']) {
+    const receipt = await fetch(attempt + '/receipt', { method: 'POST', headers,
+      body: JSON.stringify({ actionId: command.actionId, status }) });
+    assert.equal(receipt.status, 200);
+    await current.getByText('Stop ' + status, { exact: true }).waitFor();
+    if (status === 'acknowledged') await current.getByText(/Outcome unknown/).waitFor();
+  }
+  await current.getByText('Cancelled', { exact: true }).waitFor();
+  const history = operator.getByRole('region', { name: 'Work history' });
+  await history.getByRole('button', { name: /My decisions/ }).click();
+  await history.getByText('approver · n8n:70 · Check the branch before editing', { exact: true }).waitFor();
+  await history.getByText('Approved · Request worker stop').waitFor();
+  assert.equal((await api.verify()).ok, true);
+});
+
 test('a hold from the case survives reload, blocks the next poll and remains in my decisions', async t => {
   const browser = await chromium.launch(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' });
   t.after(() => browser.close());
@@ -105,6 +156,13 @@ test('a hold from the case survives reload, blocks the next poll and remains in 
   const dialog = operator.getByRole('dialog');
   const history = operator.getByRole('region', { name: 'Work history' });
   const activity = operator.getByRole('region', { name: 'Current activity' });
+  const auditor = await browser.newPage({ viewport: { width: 390, height: 844 }, colorScheme: 'dark' });
+  auditor.setDefaultTimeout(10_000);
+  await auditor.context().addCookies([{ name: SESSION_COOKIE, value: context.sessions.auditor, url }]);
+  await auditor.route('**/*', route => new URL(route.request().url()).origin === url ? route.continue() : route.abort());
+  await auditor.goto(url + '/#/home');
+  const openRun = auditor.getByRole('region', { name: 'External activity' });
+  await openRun.getByText(/Scheduled.*n8n.*Ticket bridge.*Request 1/).waitFor();
   await history.getByText('Scheduled · n8n → Ticket bridge · Request 1').waitFor();
   await activity.getByText('What happens on the next poll?').click();
   assert.match(await activity.innerText(), /Candidates.*required the label ready/s);
@@ -115,6 +173,9 @@ test('a hold from the case survives reload, blocks the next poll and remains in 
     await history.getByText(reason).waitFor();
   };
   await setHold('Pause new starts', 'Inspect before another poll');
+  await auditor.getByText('New starts paused · implementation').waitFor();
+  await openRun.getByText('Running', { exact: true }).waitFor();
+  assert.equal(await auditor.getByRole('button', { name: /Resume new starts|Stop run/ }).count(), 0);
   await operator.reload();
   await history.getByRole('button', { name: /My decisions/ }).click();
   await history.getByText('Inspect before another poll').waitFor();
@@ -129,6 +190,9 @@ test('a hold from the case survives reload, blocks the next poll and remains in 
   assert.equal(await poll('n8n:903', 2), 'already_running');
   await operator.reload();
   await history.getByText('Manual · n8n → Ticket bridge · Request 2').waitFor();
+  await openRun.getByText(/Manual.*n8n.*Ticket bridge.*Request 2/).waitFor();
+  assert.doesNotMatch(await openRun.innerText(), /Request 1|Scheduled/);
+  assert.equal(await auditor.getByText('New starts paused · implementation').count(), 0);
   await activity.getByText('What happens on the next poll?').click();
   assert.match(await activity.innerText(), /Immediate without a required label/);
   assert.doesNotMatch(await activity.innerText(), /Candidates/);

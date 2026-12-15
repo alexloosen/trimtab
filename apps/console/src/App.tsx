@@ -40,7 +40,7 @@ function Page({ route, user, queue }: { route: Route; user: User; queue: Resourc
     case 'cases':
       return <CasesView create={route.create} />;
     case 'case':
-      return <CaseView key={route.id} id={route.id} />;
+      return <CaseView key={route.id} id={route.id} decision={route.decision} />;
     case 'outbox':
       return <OutboxView />;
     case 'agent':

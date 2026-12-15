@@ -47,6 +47,8 @@ The overview answers two questions. **Current activity** shows the latest eviden
 
 A managed run has a Trimtab controller. An external workflow owns its own process. A worker that asks Trimtab for a [step claim](reference.md#external-step-claims) can be held before a future start. A hold stays with that case and step across request revisions. It leaves the source ticket and decisions on pending actions alone.
 
+Some workers also accept [commands](reference.md#worker-commands) for a specific attempt. A person requests a stop, policy decides whether delivery is authorized, and the worker acknowledges and confirms separately. The worker can finish its current call before reaching a checkpoint. Only a confirmation establishes that the worker reported a stop. A missing reply leaves the outcome unknown. A hold remains useful even when the worker is unreachable.
+
 The case is where reviewers read messages, proposed changes and outcomes. The audit history records who acted, when, under which policy and which content they reviewed. A content hash lets someone check a known copy against that history. It cannot reconstruct an intermediate edit. Existing historical events retain their original format.
 
 A project restriction also limits what can be stored or streamed. Recognized sensitive values are filtered from narrative text. Unsafe executable input is blocked. See [what is shared with each recipient](data-handling.md) before connecting a model or service.

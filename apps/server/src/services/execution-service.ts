@@ -93,7 +93,7 @@ export class ExecutionService {
     for (const { type } of catalog.specs()) {
       this.#connectors.set(type, catalog.connectorFor(type).id);
       const original = undoneTypeOf(type) ?? type;
-      const internal = ['plan.propose', 'plan.review', 'policy.change'].includes(original);
+      const internal = ['plan.propose', 'plan.review', 'policy.change', 'worker.stop', 'worker.release_lock'].includes(original);
       const strict = required.has(type) || required.has(original);
       this.#modes.set(type, internal ? 'internal' : !catalog.simulated(type) ? 'real' : strict ? 'unavailable' : 'simulated');
     }
@@ -107,6 +107,10 @@ export class ExecutionService {
 
   modeFor(type: string): ExecutionMode {
     return this.#modes.get(type) ?? 'unavailable';
+  }
+
+  configuredExecutor(type: string) {
+    return { id: this.#connectors.get(type) ?? null, mode: this.modeFor(type) };
   }
 
   heldTypes(): readonly string[] {

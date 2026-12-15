@@ -1,7 +1,7 @@
 import type { CaseDelivery, CaseSummary, ManagedRunSummary } from '@trimtab/core';
-import { caseReference } from '@trimtab/core/domain';
+import { caseReference, RUNTIME_NAMES } from '@trimtab/core/domain';
 import { ApiError } from '../api.ts';
-import { activeCount, caseProgress, elapsed, type Activity } from '../lib/case-progress.ts';
+import { activeCount, attentionPriority, caseProgress, overlap, type Activity } from '../lib/case-progress.ts';
 import type { Resource } from '../lib/resource.ts';
 import { useOnline } from '../lib/resource.ts';
 import { ExternalActivity } from './ExternalActivity.tsx';
@@ -18,16 +18,21 @@ function ManagedActivity({ run, stale }: { run: ManagedRunSummary; stale: boolea
         <span className={queued || missing || stopping ? 'badge status-queued' : 'badge status-executing'}>
           {stale && 'Last known · '}{queued ? 'Queued' : missing ? 'Run unconfirmed' : stopping ? 'Stopping' : 'Running'}
         </span>
-        <strong>{run.agentId} · {run.stage ?? (queued ? 'Waiting for worker' : 'Managed run')}</strong>
+        <strong>{run.agentId}{run.stage ? ' · ' + run.stage : queued && ' · Waiting for worker'}</strong>
       </div>
+      <details className="activity-origin small">
+        <summary>Managed by Trimtab
+          {run.trigger ? ' · Rule ' + run.trigger.rule : run.startedBy ? ' · Started by ' + run.startedBy.id : ' · Start source unknown'}
+        </summary>
+        {run.trigger && <p>A Trimtab pipeline rule requested this run. Pausing the pipeline affects future starts.</p>}
+        <p>Check Runs &amp; Pipeline on the case for stop controls. Stopping this run leaves external work and proposed actions in place.</p>
+        {(run.runtime || run.model) && <p className="muted">Requested runtime · {[run.runtime && RUNTIME_NAMES[run.runtime],
+          run.model].filter(Boolean).join(' · ')}</p>}
+      </details>
       <div className="row small activity-times">
-        {!stale && !missing && <span>{elapsed(confirmed)} {queued ? 'in queue' : 'elapsed'}</span>}
         <span>{queued ? 'Queued' : 'Started'} <Time iso={confirmed} /></span>
       </div>
-      <div className="muted small">Managed by Trimtab
-        {run.trigger ? ' · Rule ' + run.trigger.rule : run.startedBy && ' · Started by ' + run.startedBy.id}
-        {missing && ' · No active controller found. Check the worker before retrying.'}
-      </div>
+      {missing && <div className="muted small">No active controller found. Check the worker before retrying.</div>}
     </div>
   );
 }
@@ -62,6 +67,26 @@ function ReleaseStatus({ delivery, onRecovery }: { delivery: CaseDelivery; onRec
   );
 }
 
+const dollars = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 4 });
+
+function TicketAttention({ item, stale }: { item: Activity; stale: boolean }) {
+  const concurrent = overlap(item);
+  const { cost, failedChecks, nextDecisionId } = item.attention ?? {};
+  if (!concurrent && !cost?.attempts && !failedChecks && !nextDecisionId) return null;
+  return (
+    <div className="ticket-attention row small">
+      {stale && <span>Last known</span>}
+      {concurrent && <strong className={concurrent.warning ? 'step-held' : undefined}>{concurrent.text}</strong>}
+      {!!failedChecks && <strong className="step-held">{failedChecks} failed {failedChecks === 1 ? 'check' : 'checks'}</strong>}
+      {cost && cost.attempts > 0 && <span className="muted">{cost.measured
+        ? <>{dollars.format(cost.usd)} · {cost.measured} of {cost.attempts} runs measured{cost.incomplete && ' · Partial'}</>
+        : 'Cost unknown'}</span>}
+      {!stale && item.id && nextDecisionId &&
+        <a href={`#/cases/${item.id}?decision=${encodeURIComponent(nextDecisionId)}`}>Open next decision</a>}
+    </div>
+  );
+}
+
 /** Decisions, runs and release evidence are independent and can all be current at once. */
 export function CaseActivity({ item, stale = false, onRecovery }: {
   item: Activity;
@@ -72,8 +97,11 @@ export function CaseActivity({ item, stale = false, onRecovery }: {
   const online = useOnline();
   return (
     <div className="case-activity">
-      <ExternalActivity runs={external} stale={stale} />
-      {managed && <ManagedActivity run={managed} stale={stale || !online} />}
+      <TicketAttention item={item} stale={stale || !online} />
+      {(external.length > 0 || managed) && <div className="activity-runs">
+        <ExternalActivity runs={external} stale={stale} />
+        {managed && <ManagedActivity key={managed.id} run={managed} stale={stale || !online} />}
+      </div>}
       {item.delivery && <ReleaseStatus delivery={item.delivery} onRecovery={onRecovery} />}
       {stage && !stale && <strong>{stage}</strong>}
       {decision && <div className="small"><strong>{decision}</strong></div>}
@@ -100,6 +128,8 @@ function ActivityList({ cases, title, stale }: { cases: CaseSummary[]; title: st
       {cases.map(item => (
         <div className="activity-case stack-sm" key={item.id}>
           <a href={`#/cases/${item.id}`}><code>{caseReference(item.number)}</code> · {item.title}</a>
+          {(item.repository || item.externalRef) && <span className="muted small">
+            {[item.repository, item.externalRef].filter(Boolean).join(' · ')}</span>}
           <CaseActivity item={item} stale={stale} />
         </div>
       ))}
@@ -118,12 +148,15 @@ export function LiveCases({ resource, showBlockers = false }: { resource: Resour
       active.push(item);
       count += open;
     } else {
-      const { attention, awaitingDelivery } = caseProgress(item);
-      if (attention && (showBlockers || item.delivery?.events.at(-1)?.stage === 'failed')) blocked.push(item);
+      const { awaitingDelivery } = caseProgress(item);
+      if (attentionPriority(item) && (showBlockers || item.delivery?.events.at(-1)?.stage === 'failed')) blocked.push(item);
       else if (awaitingDelivery) releases.push(item);
     }
   }
   const stale = !!resource.error;
+  const priority = (a: CaseSummary, b: CaseSummary) => attentionPriority(b) - attentionPriority(a);
+  active.sort(priority);
+  blocked.sort(priority);
   return (
     <div className="stack activity-panels">
       <ActivityNotice resource={resource} />

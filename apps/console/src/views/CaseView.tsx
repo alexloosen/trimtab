@@ -1,6 +1,6 @@
 ﻿import type { Action, AgentRun } from '@trimtab/core';
 import { caseReference, commitsIn, githubBranchUrl, isRunActive, shortSha } from '@trimtab/core/domain';
-import { useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { api, ApiError, type RunnerInfo } from '../api.ts';
 import { ActionCard } from '../components/ActionCard.tsx';
 import { AgentRuns } from '../components/AgentRuns.tsx';
@@ -16,6 +16,7 @@ import { PullRequests } from '../components/PullRequests.tsx';
 import { Timeline } from '../components/Timeline.tsx';
 import { WorkHistory } from '../components/WorkHistory.tsx';
 import { StepControls } from '../components/StepControls.tsx';
+import { WorkflowRoles } from '../components/WorkflowRoles.tsx';
 import { UndoSection } from '../components/UndoSection.tsx';
 import { VerificationEvidence } from '../components/VerificationEvidence.tsx';
 import { StatusBadge, TierBadge } from '../components/badges.tsx';
@@ -284,7 +285,7 @@ function SteeringForm({ caseId, runner, warning, onSaved }: {
   );
 }
 
-export function CaseView({ id }: { id: string }) {
+export function CaseView({ id, decision }: { id: string; decision?: string }) {
   const { version, bump } = useRefresh();
   const online = useOnline();
   const { user } = useSession();
@@ -314,6 +315,17 @@ export function CaseView({ id }: { id: string }) {
   const [recoveryOpen, setRecoveryOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
+
+  const focused = useRef<string | null>(null);
+  useEffect(() => {
+    if (!decision || !detail.data || !actions.data || actions.error || focused.current === decision) return;
+    const target = document.getElementById('decision-' + decision);
+    if (target) {
+      target.focus({ preventScroll: true });
+      target.scrollIntoView({ block: 'center' });
+    } else toast.info('That decision is no longer waiting. Check Work history for its outcome.');
+    focused.current = decision;
+  }, [decision, detail.data, actions.data, actions.error, toast]);
 
   if (detail.error) return <ErrorNote error={detail.error} />;
   if (!detail.data) return <p className="muted">Loading…</p>;
@@ -447,8 +459,11 @@ export function CaseView({ id }: { id: string }) {
                 {!stale && !activeCount(activity) && <span className="muted small">No active runs reported</span>}
                 <CaseActivity item={activity} stale={stale} onRecovery={mayRecover ? () => setRecoveryOpen(true) : undefined} />
                 <StepControls caseId={id} steps={progress.data?.steps ?? []} events={progress.data?.events ?? []}
+                  outlook={progress.data?.outlook} actions={allActions} ticketUrl={detail.data.url}
                   canChange={mayDecide && !stale && !progress.error}
-                  onSaved={progress.reload} />
+                  onSaved={() => { progress.reload(); actions.reload(); external.reload(); }} />
+                <WorkflowRoles runs={externalRuns} actions={allActions} events={progress.data?.events ?? []}
+                  paused={!!casePipeline.data?.paused} triggers={casePipeline.data?.triggers ?? []} />
               </>}
         </section>
 
@@ -525,8 +540,10 @@ export function CaseView({ id }: { id: string }) {
                   <h2>{label} ({group.length})</h2>
                   <div className="stack">
                     {group.map(action => (
-                      <ActionCard key={action.id + '-' + action.revision} action={action} pullRequests={prList}
-                        unifiedPr={action.type === 'pr.merge' || action.type === 'github.pr.merge'} />
+                      <div key={action.id + '-' + action.revision} id={'decision-' + action.id} tabIndex={-1}>
+                        <ActionCard action={action} pullRequests={prList}
+                          unifiedPr={action.type === 'pr.merge' || action.type === 'github.pr.merge'} />
+                      </div>
                     ))}
                   </div>
                 </section>

@@ -3,8 +3,11 @@ import {
   acceptsExternalReport, ConflictError, isExternalRunActive, NotFoundError, PermissionError, stepClaimOutcome,
   type ActionStatus, type Actor, type ExternalRun, type ExternalRunDetails, type ExternalRunReport, type ExternalRunStatus,
   type ChangeStepControl, type PreviousStep, type StepClaim, type StepClaimRequest, type StepClaimResult, type StepSelection,
+  type StepOutlook, type WorkerControl,
 } from '@trimtab/core';
 import { appendAudit } from './audit-store.ts';
+import { externalRunOrigin } from './external-run-origin.ts';
+import { activeWorkerCommand, closeUnconfirmedStop, workerControl } from './worker-command-store.ts';
 import { reconcileGuidedWrite } from './execution-store.ts';
 import { withTransaction, type Pool, type PoolClient } from './pool.ts';
 import { getSwitches } from './switch-store.ts';
@@ -25,6 +28,8 @@ interface ExternalRunRow {
   claim_step: string | null;
   request_revision: number | null;
   claim_outcome: StepClaim['outcome'] | null;
+  origin?: ExternalRun['origin'] | null;
+  control?: WorkerControl | null;
   superseded?: boolean;
   details: ExternalRunDetails | null;
   action_ids?: string[];
@@ -42,6 +47,8 @@ function toExternalRun(row: ExternalRunRow): ExternalRun {
       claim: { step: row.claim_step, requestRevision: row.request_revision, outcome: row.claim_outcome },
     }),
     ...(row.details && { details: row.details }),
+    ...(row.origin && { origin: row.origin }),
+    ...(row.control && { control: row.control }),
     ...(row.superseded && { superseded: true }),
     actionIds: row.action_ids ?? [], verificationIds: row.verification_ids ?? [],
     startedAt: row.started_at?.toISOString() ?? null, lastConfirmedAt: row.last_confirmed_at.toISOString(),
@@ -51,16 +58,16 @@ function toExternalRun(row: ExternalRunRow): ExternalRun {
 /** Frequent polling must not read the whole history or let recent outcomes crowd out active work. */
 export async function listExternalRuns(pool: Pool, caseId: string): Promise<ExternalRun[]> {
   const result = await pool.query<ExternalRunRow>(
-    `SELECT r.*,
-       ARRAY(SELECT id FROM actions WHERE external_run_id = r.id ORDER BY created_at, id) AS action_ids,
-       ARRAY(SELECT id FROM verification_artifacts WHERE external_run_id = r.id ORDER BY created_at, id) AS verification_ids
+    `SELECT e.*, ${externalRunOrigin} AS origin, ${workerControl} AS control,
+       ARRAY(SELECT id FROM actions WHERE external_run_id = e.id ORDER BY created_at, id) AS action_ids,
+       ARRAY(SELECT id FROM verification_artifacts WHERE external_run_id = e.id ORDER BY created_at, id) AS verification_ids
      FROM (SELECT * FROM external_run_activity WHERE case_id = $1 AND status IN ('running', 'waiting')
      UNION
      (SELECT * FROM external_run_activity WHERE case_id = $1 AND status NOT IN ('running', 'waiting')
         ORDER BY last_confirmed_at DESC, id LIMIT 10)
      UNION
      (SELECT * FROM external_run_activity WHERE case_id = $1 AND NOT superseded AND status IN ('succeeded', 'failed', 'cancelled')
-        ORDER BY last_confirmed_at DESC, id LIMIT 1)) r
+        ORDER BY last_confirmed_at DESC, id LIMIT 1)) e
      ORDER BY last_confirmed_at DESC, id`,
     [caseId],
   );
@@ -105,21 +112,30 @@ export async function recordExternalRun(pool: Pool, caseId: string, reporterId: 
   binding?: WorkflowBinding, coverage?: string) {
   return withTransaction(pool, async client => {
     const previous = await lockExecution(client, caseId, reporterId, report.executionId, 'report');
+    const command = previous?.attempt === report.attempt && previous.claim?.outcome === 'start' && isExternalRunActive(previous.status)
+      ? await activeWorkerCommand(client, previous.id) : null;
     if (!acceptsExternalReport(previous, report)) {
-      return { recorded: false, id: previous?.attempt === report.attempt ? previous.id : null };
+      return { recorded: false, id: previous?.attempt === report.attempt ? previous.id : null, ...(command && { command }) };
+    }
+    // Whichever acquires the attempt first wins. A late stop cannot follow the job into the proposal stage.
+    if (report.handoff && !command) {
+      if (!previous || previous.attempt !== report.attempt || report.status !== 'running' ||
+          !(await client.query('UPDATE external_worker_controls SET can_stop = false WHERE run_id = $1 AND can_stop',
+            [previous.id])).rowCount) throw new ConflictError('No active worker checkpoint to close.');
     }
     const id = await saveReport(client, caseId, reporterId, report, undefined, binding);
+    if (command && !isExternalRunActive(report.status)) await closeUnconfirmedStop(client, caseId, id);
     if (coverage) {
       await client.query('UPDATE workflow_attempts SET coverage = array_append(coverage, $2) WHERE run_id = $1 AND NOT ($2 = ANY(coverage))',
         [id, coverage]);
     }
-    return { recorded: true, id };
+    return { recorded: true, id, ...(command && isExternalRunActive(report.status) && { command }) };
   });
 }
 
 async function saveReport(
   client: PoolClient, caseId: string, reporterId: string, report: ExternalRunReport,
-  claim?: StepClaim & Pick<StepClaimRequest, 'source'>, binding?: WorkflowBinding,
+  claim?: StepClaim & Pick<StepClaimRequest, 'source' | 'controls'>, binding?: WorkflowBinding,
 ) {
   const result = await client.query<ExternalRunRow>(
     `INSERT INTO external_runs (id, case_id, reporter_id, execution_id, attempt, sequence, status,
@@ -138,6 +154,10 @@ async function saveReport(
   const row = result.rows[0];
   if (!row) throw new Error('External run was not saved');
   if (binding) await bindWorkflow(client, row.id, reporterId, binding);
+  if (claim?.outcome === 'start' && claim.controls) {
+    await client.query('INSERT INTO external_worker_controls (run_id, can_stop, lock_label) VALUES ($1, $2, $3)',
+      [row.id, claim.controls.stop ?? false, claim.controls.lockLabel ?? null]);
+  }
   await appendAudit(client, {
     actor: { type: 'agent', id: reporterId }, eventType: 'external_run.reported',
     subject: { type: 'external_run', id: row.id }, caseId: row.case_id,
@@ -198,6 +218,22 @@ async function stepEvidence(client: Pool | PoolClient, caseId: string, owner: Gr
   };
 }
 
+/** Use the same evidence and repeat protection as a real claim. Neither projection grants permission. */
+export async function stepOutlook(pool: Pool, caseId: string): Promise<StepOutlook[]> {
+  const { rows } = await pool.query<Grant & { claim_step: string; control: WorkerControl | null }>(
+    `SELECT DISTINCT ON (claim_step) e.*, ${workerControl} AS control FROM external_runs e
+     WHERE case_id = $1 AND claim_outcome = 'start' ORDER BY claim_step, request_revision DESC`, [caseId]);
+  return Promise.all(rows.map(async row => {
+    const evidence = await stepEvidence(pool, caseId, row);
+    return {
+      runId: row.id, step: row.claim_step, revision: row.request_revision, status: row.status,
+      same: stepClaimOutcome(row.request_revision, evidence), next: stepClaimOutcome(row.request_revision + 1, evidence),
+      unresolved: evidence.hasUnresolvedAction && !evidence.merged && !evidence.written,
+      ...(row.control && { control: row.control }),
+    };
+  }));
+}
+
 /** Advisory only. A scheduled poll can pass over held or already claimed work without creating
  * a case or consuming its one execution ID. Only claimExternalStep under lock grants a start. */
 export async function selectExternalStep(pool: Pool, reporterId: string, request: StepSelection, repository?: string) {
@@ -254,6 +290,12 @@ export async function changeStepControl(pool: Pool, caseId: string, command: Cha
     if (version !== prior.version || held === prior.held) {
       throw new ConflictError('The step changed. Review the current state before trying again.');
     }
+    if (!held && (await client.query(
+      `SELECT 1 FROM worker_commands cmd JOIN external_runs r ON r.id = cmd.run_id
+       WHERE r.case_id = $1 AND r.claim_step = $2 AND cmd.kind = 'release_lock'
+         AND cmd.state IN ('requested', 'acknowledged')`, [caseId, step])).rowCount) {
+      throw new ConflictError('Wait for the source lock repair outcome before resuming.');
+    }
     await client.query(
       `INSERT INTO external_step_controls (case_id, step, held, reason, version) VALUES ($1, $2, $3, $4, $5)
        ON CONFLICT (case_id, step) DO UPDATE SET held = excluded.held, reason = excluded.reason, version = excluded.version`,
@@ -309,7 +351,8 @@ export async function claimExternalStep(
         : { status: 'skipped', skipReason: outcome, ...(held && { stage: 'Held by operator' }) }),
     };
     acceptsExternalReport(previous, report);
-    const claim = { step, requestRevision, outcome, ...(request.source && { source: request.source }) };
+    const claim = { step, requestRevision, outcome, ...(request.source && { source: request.source }),
+      ...(request.controls && { controls: request.controls }) };
     const externalRunId = await saveReport(client, caseId, reporterId, report, claim,
       outcome === 'start' ? binding : undefined);
     return outcome === 'start' ? { outcome, externalRunId } : { outcome };
@@ -336,6 +379,7 @@ export function confirmStopped(pool: Pool, caseId: string, id: string, sequence:
          NOT EXISTS (SELECT 1 FROM workflow_receipts WHERE action_id = actions.id))`, [id]);
     if (effects.rowCount) throw new ConflictError('Reconcile linked actions first. A write might still take effect.');
     if (guided.rowCount) await reconcileGuidedWrite(client, id, actor, evidence);
+    await closeUnconfirmedStop(client, caseId, id);
     await client.query('UPDATE workflow_attempts SET reconciled_at = statement_timestamp() WHERE run_id = $1', [id]);
     await client.query("UPDATE external_runs SET status = 'cancelled', stage = 'Confirmed stopped by administrator' WHERE id = $1", [id]);
     await appendAudit(client, {

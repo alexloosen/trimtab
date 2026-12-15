@@ -1,5 +1,5 @@
 import type { Action, JsonObject, PlanGuidelineCheck, PlanReviewGate, PullRequestWithEvents } from '@trimtab/core';
-import { fieldsOf } from '@trimtab/core/domain';
+import { fieldsOf, isWorkerAction } from '@trimtab/core/domain';
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../api.ts';
 import { useRefresh } from '../lib/refresh.ts';
@@ -93,6 +93,16 @@ function ActionContent({
   planGate: PlanReviewGate | null;
   unifiedPr?: boolean;
 }) {
+  if (isWorkerAction(action.type)) {
+    const { step, requestRevision, attempt, executionId, label, version } = action.target;
+    return <div className="stack-sm">
+      <strong>{String(step)} · Request {String(requestRevision)} · {String(executionId)} · Attempt {String(attempt)}</strong>
+      <p>{action.type === 'worker.stop'
+        ? 'Ask this worker to stop at its next safe checkpoint. Pending actions can still execute.'
+        : <>Release only <strong>{String(label)}</strong> at source version {String(version)}. New starts stay paused.</>}</p>
+      <p className="muted small">Approval authorizes delivery. Check Current activity for confirmation from the worker.</p>
+    </div>;
+  }
   if (action.type === 'policy.change' && typeof action.payload.source === 'string' && typeof action.payload.replaces === 'number') {
     return (
       <>

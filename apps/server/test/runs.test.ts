@@ -87,6 +87,12 @@ test('an approver starts a run; the agent proposes with its run token, and the r
 
   const action = (await api.inject({ method: 'GET', url: `/api/actions/${actionId}` })).json();
   assert.equal(action.runId, run.id, 'the action remembers the run that proposed it');
+  const history = await context.services.cases.history(caseId);
+  assert.deepEqual(history.events.filter(event => event.kind !== 'case.opened').map(event => [event.kind, event.subjectId]), [
+    ['agent.run_started', run.id], ['action.proposed', actionId], ['agent.run_finished', run.id],
+  ]);
+  const summary = (await context.services.cases.list()).find(item => item.id === caseId);
+  assert.deepEqual(summary?.attention?.cost, { usd: 0.12, measured: 1, attempts: 1, incomplete: false });
   assert.equal((await asAgent(token, 'POST', '/api/actions', api.actionBody(caseId))).statusCode, 401, 'the token ends with the run');
 
   const audit = (await api.auditEntries()).filter((e) => e.subject.type === 'agent_run');

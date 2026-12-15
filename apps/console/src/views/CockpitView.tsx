@@ -40,6 +40,8 @@ export function CockpitView({ queueRes }: { queueRes: Resource<Action[]> }) {
     })),
   ].sort((a, b) => Date.parse(b.at) - Date.parse(a.at)).slice(0, 8);
   const caseTitles = new Map(cases.map((c) => [c.id, c.title]));
+  const linkedDecisions = new Set(cases.filter(c => c.attention?.nextDecisionId).map(c => c.id));
+  const covered = !casesRes.error && queued.length > 0 && queued.every(action => linkedDecisions.has(action.caseId));
 
   const spendPct =
     overview && overview.dailyBudgetUsd && overview.dailyBudgetUsd > 0
@@ -108,7 +110,7 @@ export function CockpitView({ queueRes }: { queueRes: Resource<Action[]> }) {
       )}
 
       <div className="stack">
-        <section className="card cockpit-panel">
+        {!covered && <section className="card cockpit-panel">
           <div className="row-between" style={{ marginBottom: 10 }}>
             <h2>Waiting for review ({queued.length})</h2>
             {queued.length > 0 && (
@@ -140,7 +142,7 @@ export function CockpitView({ queueRes }: { queueRes: Resource<Action[]> }) {
               ))}
             </ul>
           )}
-        </section>
+        </section>}
 
         {overview && (
           <>

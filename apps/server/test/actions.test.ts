@@ -30,7 +30,8 @@ test('a T2 action is queued and logged with the agent from the token and the pol
   assert.equal(action.decision, null);
 
   assert.deepEqual((await api.inject({ method: 'GET', url: `/api/actions/${action.id}` }, 'auditor')).json(), action);
-  assert.deepEqual((await api.inject({ method: 'GET', url: `/api/cases/${opened.id}/actions` }, 'auditor')).json(), [action]);
+  assert.deepEqual((await api.inject({ method: 'GET', url: `/api/cases/${opened.id}/actions` }, 'auditor')).json(),
+    [{ ...action, configuredExecutor: { id: 'outbox', mode: 'simulated' } }]);
 
   const entries = (await api.auditEntries()).filter((e) => e.caseId === opened.id);
   assert.deepEqual(

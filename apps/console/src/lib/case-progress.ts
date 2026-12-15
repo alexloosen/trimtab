@@ -2,7 +2,7 @@ import type { CaseSummary, ExternalRunSummary, ManagedRunSummary } from '@trimta
 import { isExternalRunActive, isRunActive } from '@trimtab/core/domain';
 
 export type Activity = Pick<CaseSummary, 'status' | 'queuedCount' | 'failedCount' | 'latestRun' |
-  'pipelinePaused' | 'heldSteps' | 'externalRuns' | 'stage' | 'delivery'>;
+  'pipelinePaused' | 'heldSteps' | 'externalRuns' | 'stage' | 'delivery' | 'attention'> & { id?: string };
 
 export function hasPause(item: Activity) {
   return item.pipelinePaused || !!item.heldSteps?.length;
@@ -23,6 +23,30 @@ export function elapsed(start: string, end?: string, now = Date.now()) {
 export function activeCount(item: Activity) {
   return (item.latestRun && isRunActive(item.latestRun.status) ? 1 : 0) +
     (item.externalRuns ?? []).filter(run => !run.superseded && isExternalRunActive(run.status)).length;
+}
+
+/** Two workers may legitimately collaborate. Compare reported roles and explicit claims, never workflow names. */
+export function overlap(item: Activity) {
+  const active = (item.externalRuns ?? []).filter(run => !run.superseded && isExternalRunActive(run.status));
+  const managed = item.latestRun && isRunActive(item.latestRun.status) ? item.latestRun : null;
+  if (active.length + Number(!!managed) < 2) return null;
+  const roles = [...active.map(run => run.reportedAgent), managed?.agentId].filter((role): role is string => !!role);
+  const steps = active.map(run => run.claim?.step).filter((step): step is string => !!step);
+  const repeated = (value: string, index: number, all: string[]) => all.indexOf(value) !== index;
+  const sameRole = roles.find(repeated);
+  const sameStep = steps.find(repeated);
+  if (sameStep || (sameRole && sameRole !== 'reviewer')) {
+    return { warning: true, text: 'Possible duplicate · ' + (sameStep ?? sameRole) };
+  }
+  if (roles.includes('reviewer')) return { warning: false, text: 'Parallel review' };
+  return { warning: false, text: 'Parallel work · Check responsibilities' };
+}
+
+export function attentionPriority(item: Activity) {
+  if (item.latestRun?.runnerState === 'unconfirmed' || item.externalRuns?.some(run => !run.superseded && contactLost(run))) return 4;
+  if (overlap(item)?.warning || item.attention?.failedChecks || item.delivery?.events.at(-1)?.stage === 'failed') return 3;
+  if (item.queuedCount) return 2;
+  return caseProgress(item).attention ? 1 : 0;
 }
 
 /** Newest first. A skipped poll says nothing about the outcome of an earlier run. */

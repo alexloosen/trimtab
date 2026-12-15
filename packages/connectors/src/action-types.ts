@@ -17,6 +17,15 @@ const object = (properties: Record<string, JsonSchema>, required: string[] = Obj
 const empty: JsonSchema = object({});
 const UUID: JsonSchema = { type: 'string', pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' };
 
+const counter: JsonSchema = { type: 'integer', minimum: 1 };
+const claimedAttempt = { runId: UUID, step: text(64), executionId: text(128), attempt: counter, requestRevision: counter };
+export const WORKER_COMMANDS: readonly ActionTypeSpec[] = [
+  { type: 'worker.stop', description: 'Ask this worker to stop at its next safe checkpoint.',
+    target: object(claimedAttempt), payload: empty },
+  { type: 'worker.release_lock', description: 'Ask the source to release only the reviewed lock version.',
+    target: object({ ...claimedAttempt, label: text(64), version: counter, holdVersion: counter }), payload: empty },
+];
+
 /** The action types of the reference pipeline (see docs/concepts.md). */
 export const ACTION_TYPES: readonly ActionTypeSpec[] = [
   {

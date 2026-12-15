@@ -1,5 +1,5 @@
 import type { JsonObject } from './canonical-json.ts';
-import type { ExternalRun } from './external-runs.ts';
+import type { ExternalRun, ExternalRunDetails } from './external-runs.ts';
 import type { Postmortem } from './postmortem.ts';
 
 export * from './line-diff.ts';
@@ -375,13 +375,14 @@ export function externalLinkLabel(url: string | null, externalRef: string | null
 }
 
 export type ManagedRunSummary = Pick<AgentRun,
-  'id' | 'agentId' | 'status' | 'createdAt' | 'startedAt' | 'finishedAt' | 'runnerState' | 'startedBy' | 'trigger'> & {
+  'id' | 'agentId' | 'status' | 'createdAt' | 'startedAt' | 'finishedAt' | 'runnerState' | 'startedBy' | 'trigger' |
+  'runtime' | 'model'> & {
   stage: string | null;
 };
 
 export type ExternalRunSummary = Pick<ExternalRun, 'id' | 'reporterId' | 'executionId' | 'executionUrl' | 'attempt' |
-  'reportedAgent' | 'stage' | 'status' | 'startedAt' | 'lastConfirmedAt' | 'superseded' | 'claim'> & {
-  details?: { workflowId?: string };
+  'reportedAgent' | 'stage' | 'status' | 'startedAt' | 'lastConfirmedAt' | 'superseded' | 'claim' | 'origin' | 'control'> & {
+  details?: Pick<ExternalRunDetails, 'workflowId' | 'runtime' | 'model'>;
 };
 
 export interface CaseDelivery {
@@ -391,6 +392,11 @@ export interface CaseDelivery {
 }
 
 export interface CaseSummary extends Case {
+  attention?: {
+    nextDecisionId: string | null;
+    failedChecks: number;
+    cost: { usd: number; measured: number; attempts: number; incomplete: boolean };
+  };
   latestRun: ManagedRunSummary | null;
   /** Every open attempt and the last non-skipped outcome, newest confirmation first. */
   externalRuns: ExternalRunSummary[];
@@ -458,6 +464,8 @@ export type ActionStatus = (typeof ACTION_STATUSES)[number];
 
 /** Anything an agent wants to do outside itself. Only the gateway turns an action into an effect. */
 export interface Action {
+  /** Current routing on case detail reads. Historical execution receipts remain separate. */
+  configuredExecutor?: { id: string | null; mode: ExecutionMode };
   /** Parent case repository on work lists and detail reads. */
   repository?: string;
   /** Present only for two-person approval. Null until the first vote on this revision. */

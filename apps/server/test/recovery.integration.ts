@@ -193,6 +193,7 @@ test('a populated older installation survives backup, isolated restore, upgrade 
       assert.ok(migrations[schema].includes('046_isolated_runs.sql'));
       assert.ok(migrations[schema].includes('047_chat_ownership.sql'));
       assert.ok(migrations[schema].includes('048_external_step_controls.sql'));
+      assert.ok(migrations[schema].includes('049_worker_commands.sql'));
     }
     assert.equal(restored.tenants.length, 2);
     for (const tenant of restored.tenants) {

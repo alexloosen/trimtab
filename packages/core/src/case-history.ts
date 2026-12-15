@@ -1,10 +1,12 @@
 import type { Actor } from './domain.ts';
-import type { StepSource } from './external-runs.ts';
+import type { StepOutlook, StepSource } from './external-runs.ts';
 
 export const CASE_HISTORY_KINDS = [
   'case.opened', 'case.restarted', 'case.note', 'pipeline.paused', 'pipeline.resumed',
   'agent.run_started', 'agent.run_finished', 'external_run.reported', 'external_run.reconciled',
   'external_step.held', 'external_step.resumed', 'action.proposed',
+  'worker_command.requested', 'worker_command.acknowledged', 'worker_command.confirmed', 'worker_command.declined',
+  'worker_command.unconfirmed',
   'action.approved', 'action.rejected', 'action.approval_recorded', 'action.amended',
   'action.executed', 'action.failed', 'pull_request.review', 'pull_request.comment', 'pull_request.merged',
 ] as const;
@@ -50,4 +52,5 @@ export type ChangeStepControl = Omit<StepControl, 'reason'> & { reason: string }
 export interface CaseHistory {
   events: CaseHistoryEvent[];
   steps: StepControl[];
+  outlook?: StepOutlook[];
 }

@@ -1,14 +1,28 @@
-import type { CaseHistoryEvent, StepControl } from '@trimtab/core';
+import type { Action, CaseHistoryEvent, StepControl, StepOutlook } from '@trimtab/core';
+import { isExternalRunActive } from '@trimtab/core/domain';
 import { useState, type FormEvent } from 'react';
 import { api } from '../api.ts';
 import { Modal } from './ui/Modal.tsx';
 import { useToast } from './ui/Toast.tsx';
 import { StepSource } from './StepSource.tsx';
+import { WorkerControls } from './WorkerControls.tsx';
 
-export function StepControls({ caseId, steps, events, canChange, onSaved }: {
+function ClaimExplanation({ outlook }: { outlook: StepOutlook }) {
+  const { same, next, status, unresolved, revision } = outlook;
+  return <p>Request {revision} {same === 'already_completed' ? 'is complete and stays protected.'
+    : same === 'already_running' ? 'already has a worker.' : 'cannot run again.'}
+    {' '}{next === 'start' ? 'A newer request can pass the previous-work check.'
+      : isExternalRunActive(status) ? 'A newer request must wait for the outcome.'
+      : unresolved ? 'Resolve the linked actions before another start.' : 'Reconcile the previous outcome first.'}</p>;
+}
+
+export function StepControls({ caseId, steps, events, outlook, actions, ticketUrl, canChange, onSaved }: {
   caseId: string;
   steps: StepControl[];
   events: CaseHistoryEvent[];
+  outlook?: StepOutlook[];
+  actions: Action[];
+  ticketUrl: string | null;
   canChange: boolean;
   onSaved: () => void;
 }) {
@@ -42,7 +56,13 @@ export function StepControls({ caseId, steps, events, canChange, onSaved }: {
   return (
     <div className="step-controls">
       {steps.map(step => {
-        const grant = events.findLast(event => event.kind === 'external_run.reported' && event.step === step.step);
+        const current = outlook?.find(item => item.step === step.step);
+        const grant = events.findLast(event => event.kind === 'external_run.reported' && event.step === step.step &&
+          (!current || event.subjectId === current.runId));
+        const source = grant?.executionUrl ?? ticketUrl;
+        const release = current?.control?.release;
+        const repairing = release?.state === 'requested' || release?.state === 'acknowledged';
+        const controls = current && { caseId, actions, outlook: current, held: step.held, holdVersion: step.version, canChange, onSaved };
         return (
           <div key={step.step}>
             <div className="row-between">
@@ -51,18 +71,28 @@ export function StepControls({ caseId, steps, events, canChange, onSaved }: {
                   ? <span className="step-held">New starts paused · {step.reason}</span>
                   : 'Checks with Trimtab before starting'}
               </div>
-              {canChange && <button className="button small" onClick={() => {
-                setReason('');
-                setError('');
-                setSelected(step);
-              }}>{step.held ? 'Resume' : 'Pause'} new starts</button>}
+              <div className="row">
+                {controls && <WorkerControls key={controls.outlook.runId} {...controls} />}
+                {canChange && !repairing && <button className="button small" onClick={() => {
+                  setReason('');
+                  setError('');
+                  setSelected(step);
+                }}>{step.held ? 'Resume' : 'Pause'} new starts</button>}
+              </div>
             </div>
-            {grant?.source && <details className="small">
+            {(grant?.source || current) && <details className="small">
               <summary>What happens on the next poll?</summary>
-              <p>{step.held
-                ? 'Trimtab will block new starts. Current runs and pending actions can continue.'
-                : 'Only a new request can start, once Trimtab has checked the previous outcome.'}</p>
-              <StepSource grant={grant} />
+              {step.held ? <p>Trimtab will block new starts. Current runs and pending actions can continue.</p>
+                : !current && <p>Only a new request can start, once Trimtab has checked the previous outcome.</p>}
+              {current && <ClaimExplanation outlook={current} />}
+              <StepSource grant={grant} control={current?.control} />
+              {current && isExternalRunActive(current.status) && !current.control?.canStop &&
+                <p>No stop channel for this attempt. Check the source execution.</p>}
+              {controls && <WorkerControls key={controls.outlook.runId} {...controls} repair />}
+              {!current?.control?.lockLabel && !!grant?.source?.excludedLabels.length &&
+                <p>Only the source can change these labels. Trimtab has no versioned lock to release.</p>}
+              {source && /^https?:\/\//i.test(source) && <a href={source} target="_blank" rel="noreferrer">
+                {grant?.executionUrl ? 'Inspect source execution' : 'Inspect source ticket'}</a>}
             </details>}
           </div>
         );

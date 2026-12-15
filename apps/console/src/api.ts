@@ -15,6 +15,7 @@ import type {
   CaseDelivery,
   CaseHistory,
   ChangeStepControl,
+  WorkerRequest,
   StepControl,
   CasePipeline,
   CaseSummary,
@@ -343,6 +344,8 @@ export const api = {
   externalRuns: (id: string) => request<ExternalRun[]>('GET', `/cases/${id}/external-runs`),
   confirmStopped: (run: ExternalRun, evidence: string) => request('POST',
     `/cases/${run.caseId}/external-runs/${run.id}/confirm-stopped`, { sequence: run.sequence, evidence }),
+  requestWorkerCommand: (id: string, runId: string, input: WorkerRequest) =>
+    request<Action>('POST', `/cases/${id}/external-runs/${runId}/commands`, input),
   runOutput: (runId: string) => request<{ runId: string; status: string; active: boolean; chunks: RunOutputChunk[] }>('GET', `/runs/${runId}/output`),
   streamRunOutput: (
     runId: string,

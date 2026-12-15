@@ -179,7 +179,23 @@
   margin-top: 6px;
 }
 
-.step-source dl {
+.workflow-roles {
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+  overflow-wrap: anywhere;
+}
+
+.ticket-attention {
+  gap: 6px 16px;
+  font-variant-numeric: tabular-nums;
+}
+
+.ticket-attention a {
+  margin-left: auto;
+}
+
+.step-source dl,
+.workflow-roles dl {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
   gap: 8px 18px;
@@ -190,11 +206,13 @@
   overflow-wrap: anywhere;
 }
 
-.step-source dt {
+.step-source dt,
+.workflow-roles dt {
   color: var(--muted);
 }
 
-.step-source dd {
+.step-source dd,
+.workflow-roles dd {
   margin: 2px 0 0;
   font-weight: 500;
 }
@@ -258,6 +276,15 @@
 .activity-times {
   column-gap: 16px;
   font-variant-numeric: tabular-nums;
+}
+
+.activity-origin[open] {
+  border-left: 2px solid var(--border);
+  padding-left: 10px;
+}
+
+.activity-origin p {
+  margin: 6px 0 0;
 }
 
 .activity-case,

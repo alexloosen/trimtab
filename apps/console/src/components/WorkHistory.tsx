@@ -1,7 +1,8 @@
 import type { Action, AgentRun, CaseHistoryEvent, ExternalRun, PipelineTrigger, PullRequest } from '@trimtab/core';
 import { useState } from 'react';
+import { isWorkerAction } from '@trimtab/core/domain';
 import { ProposedContent } from './ActionFields.tsx';
-import { StepSource } from './StepSource.tsx';
+import { reportedStart, StepSource } from './StepSource.tsx';
 import { AgentsIcon, CheckIcon, WorkflowIcon, XIcon } from './ui/Icons.tsx';
 
 const date = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
@@ -13,10 +14,12 @@ interface Sources {
   external: Map<string, ExternalRun>;
   starts: Map<string, CaseHistoryEvent>;
   triggers: Map<string | null, PipelineTrigger>;
+  proposals: Map<string, PipelineTrigger>;
   pulls: Map<string, PullRequest>;
 }
 
 const decisions = new Set<CaseHistoryEvent['kind']>([
+  'action.proposed',
   'action.approved', 'action.rejected', 'action.approval_recorded', 'action.amended',
   'pull_request.review', 'pull_request.comment', 'external_run.reconciled',
   'pipeline.paused', 'pipeline.resumed', 'external_step.held', 'external_step.resumed', 'case.restarted', 'agent.run_finished',
@@ -24,6 +27,7 @@ const decisions = new Set<CaseHistoryEvent['kind']>([
 ]);
 
 const actionNames: Record<string, string> = {
+  'worker.stop': 'Request worker stop', 'worker.release_lock': 'Release source lock',
   'mail.send': 'Send email', 'mail.draft': 'Draft email', 'git.push': 'Push changes',
   'github.pr.publish': 'Publish pull request',
   'pr.open': 'Open pull request', 'pr.merge': 'Merge pull request', 'github.pr.merge': 'Merge pull request',
@@ -82,19 +86,39 @@ const labels = {
   'case.opened': 'Opened case', 'case.restarted': 'Restarted case', 'case.note': 'Steering note',
   'pipeline.paused': 'Paused Trimtab pipeline', 'pipeline.resumed': 'Resumed Trimtab pipeline',
   'external_run.reconciled': 'Confirmed worker stopped',
+  'worker_command.requested': 'Command ready for worker', 'worker_command.acknowledged': 'Worker acknowledged command',
+  'worker_command.confirmed': 'Worker confirmed outcome', 'worker_command.declined': 'Worker declined command',
+  'worker_command.unconfirmed': 'Attempt ended without a stop receipt',
   'external_step.held': 'Paused new starts', 'external_step.resumed': 'Resumed new starts',
   'action.approved': 'Approved', 'action.rejected': 'Rejected', 'action.amended': 'Edited proposal',
   'action.approval_recorded': 'First approval', 'action.executed': 'Executed', 'action.failed': 'Execution failed',
   'pull_request.review': 'Reviewed PR', 'pull_request.comment': 'Commented on PR', 'pull_request.merged': 'PR merged',
 };
 
+function managedSource(runId: string, sources: Sources) {
+  const run = sources.runs.get(runId);
+  const trigger = sources.triggers.get(runId);
+  const rule = trigger?.rule ?? run?.trigger?.rule;
+  const origin = rule ? [trigger?.event, 'rule ' + rule].filter(Boolean).join(' → ')
+    : run?.startedBy ? 'Started by ' + run.startedBy.id : 'Start source unavailable';
+  return [origin, run?.runtime, run?.model].filter(Boolean).join(' · ');
+}
+
 function describe(event: CaseHistoryEvent, sources: Sources) {
   const { kind, subjectId, actor, agent, stage, status } = event;
   if (kind === 'action.proposed') {
     const action = sources.actions.get(subjectId);
+    if (action && isWorkerAction(action.type)) {
+      return { title: actionName(action) + ' · ' + String(action.target.step),
+        detail: actor.id + ' · ' + String(action.target.executionId) + ' · ' + action.reason };
+    }
+    const title = [action?.agentId ?? actor.id, 'Proposed', action && actionName(action)].filter(Boolean).join(' · ');
+    if (action?.runId) return { title, detail: 'Managed by Trimtab · ' + managedSource(action.runId, sources) };
+    const trigger = sources.proposals.get(subjectId);
+    if (trigger) return { title, detail: 'Trimtab rule ' + trigger.rule + ' · ' + trigger.event };
     const start = event.externalRunId ? sources.starts.get(event.externalRunId) : undefined;
     return {
-      title: [action?.agentId ?? actor.id, 'Proposed', action && actionName(action)].filter(Boolean).join(' · '),
+      title,
       detail: start?.executionId
         ? <>From {start.executionUrl
           ? <a href={start.executionUrl} target="_blank" rel="noreferrer">{start.executionId}</a>
@@ -110,10 +134,9 @@ function describe(event: CaseHistoryEvent, sources: Sources) {
     const link = event.executionUrl ?? run?.executionUrl;
     const outcome = status === 'running' ? (stage ?? 'Started') : [status, stage].filter(Boolean).join(' · ');
     const source = event.source;
-    const trigger = source?.trigger === 'schedule' ? 'Scheduled' : source?.trigger === 'manual' ? 'Manual' : 'Trigger unknown';
     const runtime = agent && [event.runtime, event.model].filter(Boolean).join(' · ');
     return {
-      title: source ? `${trigger} · ${source.scheduler} → ${source.worker} · Request ${event.requestRevision}`
+      title: source ? reportedStart(source, event.requestRevision)
         : (agent ?? 'Workflow') + ' · ' + outcome,
       detail: <>{runtime && <>{runtime} · </>}Reported by {actor.id}{origin && <> · {link
         ? <a href={link} target="_blank" rel="noreferrer">{origin}</a> : origin}</>}</>,
@@ -121,27 +144,34 @@ function describe(event: CaseHistoryEvent, sources: Sources) {
   }
   if (kind === 'agent.run_started' || kind === 'agent.run_finished') {
     const run = sources.runs.get(subjectId);
-    const trigger = sources.triggers.get(subjectId);
-    const rule = trigger?.rule ?? run?.trigger?.rule;
-    const origin = rule ? [trigger?.event, 'rule ' + rule].filter(Boolean).join(' → ')
-      : run?.startedBy ? 'Started by ' + run.startedBy.id : 'Start source unavailable';
     return {
       title: (agent ?? run?.agentId ?? 'Agent') + ' · ' + (kind === 'agent.run_started' ? 'Started' : status?.replaceAll('_', ' ') ?? 'Finished'),
       detail: ['Trimtab', status === 'cancelled' && actor.type === 'human' && 'Cancelled by ' + actor.id,
-        origin, run?.runtime, run?.model].filter(Boolean).join(' · '),
+        managedSource(subjectId, sources)].filter(Boolean).join(' · '),
     };
+  }
+  if (kind === 'worker_command.requested' || kind === 'worker_command.acknowledged' ||
+      kind === 'worker_command.confirmed' || kind === 'worker_command.declined' || kind === 'worker_command.unconfirmed') {
+    const outcome = event.mode === 'release_lock' ? 'Lock repair' : 'Stop';
+    const start = sources.starts.get(subjectId);
+    return { title: outcome + ' · ' + labels[kind],
+      detail: [actor.id, event.step, start?.executionId, start?.requestRevision && 'Request ' + start.requestRevision].filter(Boolean).join(' · ') };
   }
   const action = sources.actions.get(subjectId);
   const pull = sources.pulls.get(subjectId);
-  const decision = kind === 'pull_request.review' && event.verdict
+  const decision = kind === 'action.executed' && action && isWorkerAction(action.type) ? 'Authorized for delivery'
+    : kind === 'pull_request.review' && event.verdict
     ? 'PR review · ' + event.verdict.replaceAll('_', ' ') : labels[kind];
   const what = action ? actionName(action) : pull ? '#' + pull.number : event.step;
   const revision = event.revision ? 'Revision ' + event.revision : '';
+  const connector = event.mode && action?.execution?.connectorId;
+  const webhook = kind === 'action.executed' && event.mode === 'real' && connector === 'n8n';
+  const by = actor.type === 'human' ? actor.id : actor.type + ' · ' + actor.id;
   return {
     title: [decision, what].filter(Boolean).join(' · '),
-    detail: [actor.type === 'human' ? actor.id : actor.type + ' · ' + actor.id, revision,
-      action && 'Proposed by ' + action.agentId,
-      event.mode && action?.execution?.connectorId && 'Executor ' + action.execution.connectorId, event.mode].filter(Boolean).join(' · '),
+    detail: [webhook ? 'Trimtab called the n8n webhook after authorization' : by, revision,
+      action && 'Proposed by ' + action.agentId, !webhook && connector && 'Executor ' + connector,
+      event.mode].filter(Boolean).join(' · '),
   };
 }
 
@@ -202,6 +232,7 @@ export function WorkHistory({ events, unavailable, userId, actions, runs, extern
   }
   const sources = {
     actions, runs: new Map(runs.map(run => [run.id, run])), external: new Map(external.map(run => [run.id, run])),
+    proposals: new Map(triggers.flatMap(trigger => trigger.actionId ? [[trigger.actionId, trigger]] : [])),
     starts: new Map(events?.filter(event => event.kind === 'external_run.reported').reverse().map(event => [event.subjectId, event])),
     triggers: new Map(triggers.map(trigger => [trigger.runId, trigger])), pulls: new Map(pulls.map(pull => [pull.id, pull])),
   };

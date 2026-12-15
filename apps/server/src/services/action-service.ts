@@ -1,6 +1,8 @@
 import {
   canonicalize,
   hasRole,
+  isWorkerAction,
+  TRIMTAB_AGENT_ID,
   DEFAULT_GUARDRAIL_OUTBOUND_TYPES,
   PermissionError,
   redactSensitiveData,
@@ -21,6 +23,7 @@ import type { ConnectorCatalog } from '@trimtab/connectors';
 import {
   amendAction,
   assertWorkflowProposal,
+  checkWorkerTarget,
   countRecentProposals,
   decideAction,
   getAgent,
@@ -127,6 +130,7 @@ export class ActionService {
   }
 
   #shadows(type: string): boolean {
+    if (isWorkerAction(type)) return false;
     const mode = this.#events.shadowMode;
     if (!mode?.enabled || type === 'policy.change' || type === 'policy.change.undo' || type === WORKFLOW_WRITE) return false;
     return mode.match.length === 0 || mode.match.some(pattern => matchesActionType(pattern, type));
@@ -182,7 +186,15 @@ export class ActionService {
    * arriving at the same moment can't exceed one together (ADR 0016).
    */
   async propose(command: ProposeActionCommand): Promise<Action> {
+    if (isWorkerAction(command.type)) throw new PermissionError('Use the command on the claimed worker attempt.');
     if (command.type === WORKFLOW_WRITE) throw new PermissionError('Use the verified workflow and its claimed input.');
+    return this.#propose(command);
+  }
+
+  proposeWorkerCommand(command: ProposeActionCommand) {
+    if (!isWorkerAction(command.type) || command.agentId !== TRIMTAB_AGENT_ID || command.requestedBy?.type !== 'human') {
+      throw new PermissionError('A person must request this command from the case.');
+    }
     return this.#propose(command);
   }
 
@@ -213,6 +225,7 @@ export class ActionService {
 
     const { action, tripped } = await proposeAction(this.#pool, command, async (client) => {
       if (workflow && command.externalRunId) await assertWorkflowProposal(client, workflow.connectionId, command.externalRunId);
+      if (isWorkerAction(command.type)) await checkWorkerTarget(client, command.caseId, command.type, command.target, true);
       const policy = await this.#policy.forDecision(client);
       const filters = { customPatterns: policy.guardrails?.customPatterns };
       return {
@@ -254,6 +267,7 @@ export class ActionService {
     if (projects?.restricted) await projects.authorize(await projects.human(command.by), 'approver', 'action', id);
     const action = await getAction(this.#pool, id);
     if (action.type === WORKFLOW_WRITE) throw new ValidationError('Reject this write and submit a corrected source revision.');
+    if (isWorkerAction(action.type)) throw new ValidationError('Reject this command and review the current attempt.');
     if (action.type === 'deployment.promote' || action.type === 'deployment.rollback') {
       throw new ValidationError('Reject this staging change and request a new proposal.');
     }

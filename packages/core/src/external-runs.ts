@@ -27,6 +27,42 @@ export interface StepClaimRequest {
   attempt: number;
   workflowId?: string;
   source?: StepSource;
+  controls?: { stop?: true; lockLabel?: string };
+}
+
+export const WORKER_ACTIONS = ['worker.stop', 'worker.release_lock'] as const;
+export function isWorkerAction(type: string): type is typeof WORKER_ACTIONS[number] {
+  return WORKER_ACTIONS.some(name => name === type);
+}
+
+export type WorkerRequest = { kind: 'stop'; reason: string } |
+  { kind: 'release_lock'; reason: string; version: number; holdVersion: number };
+export type WorkerReceipt = { actionId: string; status: 'acknowledged' | 'confirmed' | 'declined' };
+export type WorkerCommand = {
+  actionId: string;
+  runId: string;
+  state: 'requested' | 'unconfirmed' | WorkerReceipt['status'];
+  changedAt: string;
+} & ({ kind: 'stop' } | { kind: 'release_lock'; version: number; label: string });
+
+export type SourceObservation = { version: number; labels: string[] };
+export interface WorkerControl {
+  canStop: boolean;
+  lockLabel?: string;
+  observation?: SourceObservation & { at: string };
+  stop?: WorkerCommand;
+  release?: WorkerCommand;
+}
+
+export interface StepOutlook {
+  runId: string;
+  step: string;
+  revision: number;
+  status: ExternalRunStatus;
+  same: StepClaimResult['outcome'];
+  next: StepClaimResult['outcome'];
+  unresolved: boolean;
+  control?: WorkerControl;
 }
 
 export type StepClaimResult =
@@ -76,7 +112,14 @@ export interface ExternalRunReport {
   stage?: string;
   skipReason?: string;
   details?: ExternalRunDetails;
+  /** Final checkpoint before handing work to a different process. */
+  handoff?: true;
 }
+
+/** A connection is bound at registration. A worker can only report what triggered its own attempt. */
+export type ExternalRunOrigin =
+  | { kind: 'connection'; name: string }
+  | ({ kind: 'reported' } & Pick<StepSource, 'scheduler' | 'trigger' | 'worker'>);
 
 export interface ExternalRun {
   id: string;
@@ -90,6 +133,8 @@ export interface ExternalRun {
   stage: string | null;
   skipReason: string | null;
   claim?: StepClaim;
+  origin?: ExternalRunOrigin;
+  control?: WorkerControl;
   superseded?: boolean;
   details?: ExternalRunDetails;
   executionUrl?: string;

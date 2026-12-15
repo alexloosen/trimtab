@@ -26,6 +26,8 @@ import { toAction, type ActionRow } from './action-row.ts';
 import { appendAudit } from './audit-store.ts';
 import { enqueueNotices, type NoticeTargets } from './followup-store.ts';
 import { assertExternalRunOwner } from './external-run-store.ts';
+import { externalRunOrigin } from './external-run-origin.ts';
+import { workerControl } from './worker-command-store.ts';
 import { caseDelivery, releaseFields, type ReleaseRow } from './release-status.ts';
 import { getSwitches } from './switch-store.ts';
 import { withTransaction, type Pool, type PoolClient } from './pool.ts';
@@ -333,6 +335,7 @@ export async function deleteCase(pool: Pool, id: string, by: Actor): Promise<Del
 }
 
 interface CaseSummaryRow extends CaseRow, ReleaseRow {
+  attention: NonNullable<CaseSummary['attention']>;
   action_count: string;
   failed_count: string;
   latest_run: CaseSummary['latestRun'];
@@ -360,12 +363,33 @@ export async function listCases(pool: Pool, limit = 100, releaseRepo?: string, r
        WHERE $3::text[] IS NULL OR c.repository = ANY($3)
        GROUP BY c.id
      ), ranked AS (
-       SELECT *, row_number() OVER (ORDER BY last_activity_at DESC, id) AS position FROM activity
+       SELECT activity.*, row_number() OVER (ORDER BY last_activity_at DESC, id) AS position,
+         (SELECT count(*) FROM (
+            SELECT DISTINCT ON (v.recorded_by_type, v.recorded_by_id, v.kind, v.external_run_id, v.run_id) v.status
+            FROM verification_artifacts v
+            WHERE v.case_id = activity.id AND v.status IN ('passed', 'failed')
+              AND (v.external_run_id IS NULL OR EXISTS (SELECT 1 FROM external_run_activity r
+                WHERE r.id = v.external_run_id AND NOT r.superseded))
+              AND (v.run_id IS NULL OR v.run_id = (SELECT id FROM agent_runs WHERE case_id = activity.id
+                ORDER BY created_at DESC, id LIMIT 1))
+            ORDER BY v.recorded_by_type, v.recorded_by_id, v.kind, v.external_run_id, v.run_id, v.created_at DESC, v.id DESC
+          ) checks WHERE checks.status = 'failed') AS failed_checks
+       FROM activity
      )
      SELECT c.*, ranked.action_count, ranked.failed_count, ranked.queued_count, ranked.last_activity_at,
+       json_build_object('failedChecks', ranked.failed_checks,
+         'nextDecisionId', (SELECT id FROM actions WHERE case_id = c.id AND status = 'queued' ORDER BY created_at, id LIMIT 1),
+         'cost', (SELECT json_build_object('usd', COALESCE(sum(cost), 0), 'measured', count(cost),
+             'attempts', count(*), 'incomplete', count(cost) < count(*) OR COALESCE(bool_or(active), false))
+           FROM (SELECT cost_usd AS cost, status = 'running' AS active FROM agent_runs
+                   WHERE case_id = c.id AND started_at IS NOT NULL
+                 UNION ALL
+                 SELECT (details->>'costUsd')::numeric, status IN ('running','waiting') FROM external_runs
+                   WHERE case_id = c.id AND started_at IS NOT NULL) measured)) AS attention,
        ARRAY(SELECT step FROM external_step_controls WHERE case_id = c.id AND held ORDER BY step) AS held_steps,
        (SELECT json_build_object('id', r.id, 'agentId', r.agent_id, 'status', r.status,
                  'startedBy', json_build_object('type', r.started_by_type, 'id', r.started_by_id),
+                 'runtime', r.runtime, 'model', r.model,
                  'trigger', CASE WHEN r.trigger_rule IS NOT NULL THEN
                    json_build_object('rule', r.trigger_rule, 'pipelineVersion', r.pipeline_version) END,
                  'createdAt', r.created_at, 'startedAt', r.started_at, 'finishedAt', r.finished_at, 'stage', t.stage)
@@ -374,9 +398,12 @@ export async function listCases(pool: Pool, limit = 100, releaseRepo?: string, r
        ARRAY(SELECT json_build_object('id', e.id, 'reporterId', e.reporter_id, 'reportedAgent', e.reported_agent,
                  'claim', CASE WHEN e.claim_step IS NOT NULL THEN json_build_object('step', e.claim_step,
                    'requestRevision', e.request_revision, 'outcome', e.claim_outcome) END,
+                 'origin', ${externalRunOrigin},
+                 'control', ${workerControl},
                  'executionId', e.execution_id, 'attempt', e.attempt, 'status', e.status, 'stage', e.stage,
                  'startedAt', e.started_at, 'lastConfirmedAt', e.last_confirmed_at,
-                 'details', json_strip_nulls(json_build_object('workflowId', e.details->>'workflowId')))
+                 'details', json_strip_nulls(json_build_object('workflowId', e.details->>'workflowId',
+                   'runtime', e.details->>'runtime', 'model', e.details->>'model')))
                FROM (SELECT * FROM external_run_activity WHERE case_id = c.id AND NOT superseded AND status IN ('running', 'waiting')
                      UNION ALL
                      (SELECT * FROM external_run_activity WHERE case_id = c.id AND NOT superseded AND status IN ('succeeded', 'failed', 'cancelled')
@@ -387,6 +414,8 @@ export async function listCases(pool: Pool, limit = 100, releaseRepo?: string, r
        ${releaseFields}
      FROM ranked JOIN cases c ON c.id = ranked.id
      WHERE ranked.position <= $1
+        OR ranked.queued_count > 0
+        OR (c.status <> 'closed' AND (ranked.failed_checks > 0 OR ranked.failed_count > 0))
         OR c.pipeline_paused_at IS NOT NULL
         OR EXISTS (SELECT 1 FROM external_step_controls WHERE case_id = c.id AND held)
         OR EXISTS (SELECT 1 FROM agent_runs WHERE case_id = c.id AND status IN ('queued', 'running'))
@@ -396,6 +425,7 @@ export async function listCases(pool: Pool, limit = 100, releaseRepo?: string, r
   );
   return result.rows.map((row) => ({
     ...toCase(row),
+    attention: row.attention,
     actionCount: Number(row.action_count),
     latestRun: row.latest_run && {
       ...row.latest_run,
@@ -404,7 +434,7 @@ export async function listCases(pool: Pool, limit = 100, releaseRepo?: string, r
       finishedAt: row.latest_run.finishedAt && new Date(row.latest_run.finishedAt).toISOString(),
     },
     externalRuns: row.external_runs.map(run => ({
-      ...run, claim: run.claim ?? undefined,
+      ...run, claim: run.claim ?? undefined, origin: run.origin ?? undefined, control: run.control ?? undefined,
       startedAt: run.startedAt && new Date(run.startedAt).toISOString(),
       lastConfirmedAt: new Date(run.lastConfirmedAt).toISOString(),
     })),

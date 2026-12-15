@@ -1,5 +1,25 @@
 # Console usability checks
 
+## Intervening on a ticket · 2026-12-15
+
+From [Home](images/ticket-attention-dark.png), distinguish an implementer working alongside a reviewer from two active implementers. Open the next decision with the keyboard. In [Current activity](images/worker-controls-light.png), expand **Workflow roles** and **What happens on the next poll?**. Find the source rule and last label check, the reporting channel, the execution link and the executor responsible for a proposed write.
+
+The [browser tests](../apps/console/test/policy.browser.ts) use light and dark themes at 390 and 1920 pixels. They cover direct decision focus, a failed check, partial cost, a changed lock during review, the scope of a stop and the absence of operator buttons for auditors. The [integration test](../apps/console/test/activity.integration.ts) submitted a [stop request](images/worker-stop-phone-dark.png) in a phone-width session. It followed the queued action, approval, reporter acknowledgement and final cancellation, then found the operator's reason and approval through **My decisions**. The test server runs one executor step explicitly. Separate approver and auditor sessions checked the scope of a hold.
+
+On a synthetic ticket, the participating implementation bridge consumed an authorized stop before proposing publication. A second rehearsal exercised two schedulers and a held ticket. The versioned source test replaced its lock between acknowledgement and a conditional DELETE. The source refused the stale operation and accepted a fresh request exactly once. Twelve concurrent retries of one observation produced one audit entry. When a receipt for version 4 arrived after a poll for version 5, the case showed which version was released and kept the replacement available for separate review.
+
+These checks used disposable data. Record a human operator's times, mistakes and questions on the actual installation separately.
+
+[Home in light mode](images/ticket-attention-light.png) · [Case in dark mode](images/worker-controls-dark.png) · [Phone in light mode](images/worker-stop-phone-light.png)
+
+## Comparing run origins · 2026-12-15
+
+The [Chrome tests](../apps/console/test/policy.browser.ts) use two implementers on one case. At 1920 pixels Home shows the scheduled worker and the person-started Trimtab run side by side. At 390 pixels the cards stack. In both themes the operator can expand each origin for its own runtime, model and control limits. A manual start never inherits the polling interval. A reporting connection identifies its name and leaves the trigger unknown.
+
+The [live browser exercise](../apps/console/test/activity.integration.ts) pairs a wide approver session with a phone-width auditor on Home. Pausing new starts leaves the scheduled attempt running on the auditor's screen. After the worker reports failure, the next poll is blocked. On resume, one manual start replaces the earlier origin and the competing poll receives no grant. The test verifies the audit chain.
+
+Both browsers used one machine and a disposable database. For the maintainer check, ask a second person to identify the two starts from Home, find the source execution, name who can act next and explain what a hold leaves running. Record time, wrong turns and assistance. Human acceptance is pending.
+
 ## Returning to a case · 2026-12-14
 
 The [browser tests](../apps/console/test/policy.browser.ts) check order and keyboard filtering in light and dark mode at 390 and 1920 pixels. Find a decision without a comment, the previous vote, a cancellation, an edit and a steering note. Open **My decisions** and check that another person's vote stays out of that view. In a separate case with no worker reports, a direct agent proposal precedes the approval and n8n execution. The trigger remains unknown.

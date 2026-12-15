@@ -6,7 +6,8 @@ import { useOnline } from '../lib/resource.ts';
 import { contactLost, elapsed } from '../lib/case-progress.ts';
 import { Time } from './values.tsx';
 import { VerificationEvidence } from './VerificationEvidence.tsx';
-import { StepSource } from './StepSource.tsx';
+import { reportedStart, StepSource } from './StepSource.tsx';
+import { CommandStatus } from './WorkerControls.tsx';
 
 const badges: Record<ExternalRunStatus, string> = {
   running: 'status-executing', waiting: 'status-queued', succeeded: 'status-executed',
@@ -88,6 +89,23 @@ function Reconcile({ run }: { run: ExternalRun }) {
   );
 }
 
+function StartControl({ run }: { run: ExternalRunSummary }) {
+  const { claim, origin } = run;
+  if (claim && claim.outcome !== 'start') {
+    return <p>Trimtab declined this start. Check the original attempt before retrying.</p>;
+  }
+  return (
+    <p>{claim
+      ? <>Trimtab allowed {origin?.kind === 'connection' ? 'this workflow step' : <strong>{claim.step}</strong>} to start.
+        Action approvals are separate. Pausing new starts leaves existing work and pending actions in place.</>
+      : 'No start check was recorded for this attempt. Trimtab cannot block future starts through reporting alone.'}
+      {isExternalRunActive(run.status) && (run.control?.canStop
+        ? ' This worker accepts stop requests at safe checkpoints.'
+        : ' Check the source execution to stop work or verify its outcome.')}
+    </p>
+  );
+}
+
 function Report({ run, evidence }: { run: ExternalRun; evidence: Evidence }) {
   const online = useOnline();
   const stale = evidence.stale || !online;
@@ -118,15 +136,33 @@ function Report({ run, evidence }: { run: ExternalRun; evidence: Evidence }) {
         {run.claim.outcome === 'start' && ' · Start granted by Trimtab'}</p>}
       <details className="small">
         <summary>What can start or stop this work?</summary>
-        <StepSource grant={evidence.history?.find(event => event.kind === 'external_run.reported' && event.subjectId === run.id)} />
-        <p>{run.claim
-          ? 'This workflow asks Trimtab before starting the step. Pausing new starts leaves existing work and authorized actions in place.'
-          : 'No start check was recorded for this attempt. Reporting activity alone gives Trimtab no control over the next start.'}</p>
-        {isExternalRunActive(run.status) && <p>Stop this execution at the source. Check the result there before retrying.</p>}
+        <StepSource grant={evidence.history?.find(event => event.kind === 'external_run.reported' && event.subjectId === run.id)}
+          control={run.control} />
+        <StartControl run={run} />
       </details>
       <AttemptDetails run={run} evidence={evidence} />
       {!stale && evidence.mayReconcile && <Reconcile key={run.sequence} run={run} />}
     </div>
+  );
+}
+
+function RunOrigin({ run }: { run: ExternalRunSummary }) {
+  const { origin, claim, details } = run;
+  const start = origin?.kind === 'reported' ? reportedStart(origin, claim?.requestRevision)
+    : origin?.kind === 'connection' ? `Connection · ${origin.name} · Trigger unknown` : 'External · Trigger unknown';
+  const runtime = [details?.runtime, details?.model].filter(Boolean).join(' · ');
+  return (
+    <details className="activity-origin small">
+      <summary>{start}{origin?.kind !== 'reported' && claim && <> · Request {claim.requestRevision}</>}</summary>
+      <p>{origin?.kind === 'connection'
+        ? 'This connection receives reports from the workflow. It does not launch the worker.'
+        : origin?.kind === 'reported'
+          ? 'The reporter supplied the trigger and worker. The original requester is unknown.'
+          : 'This report does not identify a trigger or requester.'}</p>
+      <StartControl run={run} />
+      {runtime && <p className="muted">Reported runtime · {runtime}</p>}
+      {details?.workflowId && <p className="muted">Workflow ID · {details.workflowId}</p>}
+    </details>
   );
 }
 
@@ -142,12 +178,14 @@ function CurrentReport({ run, stale }: { run: ExternalRunSummary; stale: boolean
         <strong>{run.reportedAgent ?? 'Workflow'}{run.stage && ` · ${run.stage}`}</strong>
         {!run.reportedAgent && active && <span>Agent status unknown</span>}
       </div>
+      <RunOrigin run={run} />
+      {run.control?.stop && <CommandStatus command={run.control.stop} />}
       <div className="row small activity-times">
         {run.startedAt && <span>{elapsed(run.startedAt, ticking ? undefined : run.lastConfirmedAt)} {active && !ticking ? 'to last report' : 'elapsed'}</span>}
         <span>Last confirmed <Time iso={run.lastConfirmedAt} /></span>
       </div>
       <div className="small muted">
-        Reported by {run.reporterId}{run.details?.workflowId && <> · Workflow {run.details.workflowId}</>} · {run.executionUrl
+        Reported by {run.reporterId} · {run.executionUrl
           ? <a href={run.executionUrl} target="_blank" rel="noreferrer">Open {run.executionId}</a>
           : run.executionId} · Attempt {run.attempt}
       </div>

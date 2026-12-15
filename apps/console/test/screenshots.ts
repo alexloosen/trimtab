@@ -35,6 +35,7 @@ async function tour(page: Page, url: string, theme: string) {
       incident: 1170, delivery: 810, outbox: 810, 'project-checklist': 960, 'external-activity': 820,
       'agent-assignments': 1270, 'live-cases': 920, 'activity-phone': 750, 'external-activity-phone': 860,
       workflows: 1510, 'workflow-status': 850,
+      'ticket-attention': 1000, 'worker-controls': 1140, 'worker-stop-phone': 850,
     };
     await page.setViewportSize({ width: name.endsWith('-phone') ? 390 : name === 'case-overview' ? 1920 : 1360, height: height[name] ?? 900 });
     if (heading) {
@@ -52,6 +53,48 @@ async function tour(page: Page, url: string, theme: string) {
   }
 
   try {
+    if (!requested.length || requested.some(name => ['ticket-attention', 'worker-controls', 'worker-stop-phone'].includes(name))) {
+      const original = { ...fixtures };
+      const ticket = live['/cases'][0];
+      const worker = live['/cases/ticket/external-runs'][0];
+      assert.ok(worker && ticket);
+      const source = { trigger: 'schedule', scheduler: 'n8n', intervalMinutes: 5, worker: 'Ticket bridge',
+        queue: 'Candidates', requiredLabel: 'ready', excludedLabels: ['in progress', 'review'] };
+      const control = { canStop: true, observation: { version: 18, labels: ['ready'], at: worker.lastConfirmedAt } };
+      const claim = { step: 'implementation', requestRevision: 3, outcome: 'start' };
+      const history = live['/cases/ticket/history'];
+      const runs = [{ ...worker, claim, control, origin: { kind: 'reported', ...source } },
+        { ...live['/cases/ticket/external-runs'][1], origin: { kind: 'connection', name: 'Design review' } }];
+      fixtures['/actions'] = live['/cases/ticket/actions'];
+      fixtures['/cases'] = [{ ...ticket, repository: 'example/fitness', externalRuns: runs,
+        attention: { failedChecks: 0, nextDecisionId: 'approval', cost: { attempts: 3, measured: 1, usd: 1.25, incomplete: true } } }];
+      fixtures['/cases/ticket/external-runs'] = runs;
+      fixtures['/cases/ticket/history'] = { ...history, events: [
+        ...history.events.slice(0, 2),
+        { ...history.events[2], seq: 36, executionId: worker.executionId, agent: null, stage: 'Preparing worker',
+          source, step: claim.step, requestRevision: 3 },
+        ...history.events.slice(2).map(event => ({ ...event, seq: event.seq + 1 })),
+      ], outlook: [{ runId: worker.id, step: claim.step, revision: 3, status: 'running', control,
+        same: 'already_running', next: 'needs_reconciliation', unresolved: false }] };
+      fixtures['/cases/ticket/actions'] = live['/cases/ticket/actions'].map(action => ({
+        ...action, configuredExecutor: { id: 'n8n', mode: 'real' },
+      }));
+      await open('home');
+      await page.getByText('Parallel review').waitFor();
+      await capture('ticket-attention');
+      await open('cases/ticket');
+      const current = page.getByRole('region', { name: 'Current activity' });
+      await current.getByText('What happens on the next poll?').click();
+      await current.getByText('Workflow roles').click();
+      await capture('worker-controls');
+      await current.getByRole('button', { name: 'Request stop' }).click();
+      await page.getByLabel('Reason for stopping').fill('Please check the branch before editing.');
+      await capture('worker-stop-phone');
+      await page.keyboard.press('Escape');
+      Object.assign(fixtures, original);
+      if (requested.length && requested.every(name => ['ticket-attention', 'worker-controls', 'worker-stop-phone'].includes(name))) return;
+      await page.setViewportSize({ width: 1360, height: 900 });
+    }
     await open('home');
     await page.getByText('Needs attention').waitFor();
     await capture('cockpit');

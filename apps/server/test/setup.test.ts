@@ -21,8 +21,9 @@ test('everyone logged in sees which connector carries out each action type, and 
     [
       ['outbox', false, false],
       ['policy', true, false],
+      ['worker-commands', true, false],
     ],
-    'without real connectors everything is simulated, except changing Trimtab\'s own policy',
+    'policy changes and authorized worker commands are internal even when the provider connectors are simulated',
   );
   const mail = setup.connectors[0]?.types.find((spec) => spec.type === 'mail.send');
   assert.equal(mail?.policy.tier, 'T2', 'rated by the active policy');

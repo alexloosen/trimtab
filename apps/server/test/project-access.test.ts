@@ -78,6 +78,28 @@ test('the same ticket reference is independent in two repositories and retries f
   await assert.rejects(checkProjectConfiguration(context.pool, undefined), /Restore TRIMTAB_PROJECT_ACCESS/);
 });
 
+test('a project operator can request a stop only within their project and cannot change the reporter', async () => {
+  const first = await open(writer, 'Alpha');
+  const second = await open(builder, 'Beta');
+  const base = '/api/cases/' + first.id;
+  const grant = await api.inject({ method: 'POST', url: base + '/external-claims', headers: bearer(writer),
+    payload: { executionId: 'ticket:7', step: 'implementation', requestRevision: 1, attempt: 1, controls: { stop: true } } });
+  assert.equal(grant.statusCode, 200, grant.body);
+  const path = '/external-runs/' + grant.json().externalRunId;
+  const payload = { kind: 'stop', reason: 'Working on the wrong ticket' };
+  const request = (id: string, token: string) => api.inject({ method: 'POST',
+    url: '/api/cases/' + id + path + '/commands', headers: sessionHeaders(token), payload });
+  assert.equal((await request(first.id, reviewer)).statusCode, 404);
+  assert.equal((await request(second.id, reviewer)).statusCode, 404);
+  assert.equal((await api.inject({ url: base + path + '/command', headers: bearer(builder) })).statusCode, 404);
+  const result = await request(first.id, context.sessions.approver);
+  assert.equal(result.statusCode, 200, result.body);
+  assert.equal(result.json().status, 'queued');
+  assert.equal((await decide(reviewer, result.json())).statusCode, 404);
+  assert.equal((await decide(peer, result.json(), 'reject')).statusCode, 200);
+  assert.equal((await api.inject({ url: base + path + '/command', headers: bearer(writer) })).json().command, null);
+});
+
 test('invalid deployment grants fail closed, including an agent assigned to two repositories', () => {
   assert.equal(projectAccess().size, 0);
   const valid = JSON.stringify({ default: rules });

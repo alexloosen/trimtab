@@ -21,6 +21,7 @@ import {
   recordExternalRun,
   restartCase,
   selectExternalStep,
+  stepOutlook,
   updateCaseLink,
   type DeleteCaseResult,
   type OpenedCase,
@@ -29,6 +30,7 @@ import {
 } from '@trimtab/db';
 import type { AuthenticatedAgent } from './agent-service.ts';
 import type { AgentRunService } from './agent-run-service.ts';
+import type { ExecutionService } from './execution-service.ts';
 import { externalSummary } from './external-summary.ts';
 import { requireSafeFields, requireSafeLink } from './data-boundary.ts';
 import type { ProjectAccess } from './project-access.ts';
@@ -62,13 +64,16 @@ export class CaseService {
   readonly #releaseRepo?: string;
   readonly #projects?: ProjectAccess;
   readonly #runs?: Pick<AgentRunService, 'runnerState'>;
+  readonly #executor?: Pick<ExecutionService, 'configuredExecutor'>;
 
-  constructor(pool: Pool, n8nOrigin?: string, releaseRepo?: string, projects?: ProjectAccess, runs?: Pick<AgentRunService, 'runnerState'>) {
+  constructor(pool: Pool, n8nOrigin?: string, releaseRepo?: string, projects?: ProjectAccess,
+    runs?: Pick<AgentRunService, 'runnerState'>, executor?: Pick<ExecutionService, 'configuredExecutor'>) {
     this.#pool = pool;
     this.#n8nOrigin = n8nOrigin;
     this.#releaseRepo = releaseRepo;
     this.#projects = projects;
     this.#runs = runs;
+    this.#executor = executor;
   }
 
   /** Opens a case, or returns the one with the same external reference (`created: false`). */
@@ -98,18 +103,24 @@ export class CaseService {
   /** Throws NotFoundError for an unknown case instead of returning an empty list. */
   async actionsOf(id: string): Promise<Action[]> {
     await getCase(this.#pool, id);
-    return listActionsForCase(this.#pool, id);
+    const actions = await listActionsForCase(this.#pool, id);
+    if (this.#executor) {
+      for (const action of actions) action.configuredExecutor = this.#executor.configuredExecutor(action.type);
+    }
+    return actions;
   }
 
   async history(id: string): Promise<CaseHistory> {
     await getCase(this.#pool, id);
-    const [events, steps] = await Promise.all([listCaseHistory(this.#pool, id), listStepControls(this.#pool, id)]);
+    const [events, steps, outlook] = await Promise.all([
+      listCaseHistory(this.#pool, id), listStepControls(this.#pool, id), stepOutlook(this.#pool, id),
+    ]);
     for (const event of events) {
       if (event.kind !== 'external_run.reported') continue;
       const link = this.#executionUrl(event.executionId, event.workflowId);
       if (link) event.executionUrl = link;
     }
-    return { events, steps };
+    return { events, steps, outlook };
   }
 
   changeStepControl(id: string, command: ChangeStepControl, by: Actor) {
@@ -143,7 +154,7 @@ export class CaseService {
 
   externalCapabilities(caller: AuthenticatedAgent) {
     if (caller.run) throw new PermissionError('External reports require a registered agent token');
-    return { version: 2, reporterId: caller.agent.id, stepClaims: 1 };
+    return { version: 2, reporterId: caller.agent.id, stepClaims: 1, workerCommands: 1 };
   }
 
   confirmStopped(caseId: string, id: string, sequence: number, evidence: string, by: Actor) {
@@ -169,6 +180,10 @@ export class CaseService {
     const { reporterId } = this.externalCapabilities(caller);
     if (request.step.startsWith('workflow.')) throw new PermissionError('Use the guided workflow to claim this step.');
     checkExternalLabels({ ...request });
+    const lockLabel = request.controls?.lockLabel;
+    if (lockLabel && (!request.source?.excludedLabels.includes(lockLabel) || request.source.requiredLabel === lockLabel)) {
+      throw new ValidationError('A versioned lock must be a blocking label in this step’s selection rule.');
+    }
     return claimExternalStep(this.#pool, id, reporterId, request);
   }
 

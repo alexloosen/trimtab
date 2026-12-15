@@ -194,7 +194,7 @@ A paused agent's token is refused (`403`) until it is resumed; an unknown or rot
 
 ### External run reports
 
-Use `GET /api/external-runs/capabilities` with the registered agent token before opening a case or locking a ticket. The current response is `{ "version": 2, "reporterId": "ticket-worker", "stepClaims": 1 }`. Check the expected reporter as well as the version. Reporting v2 requires migrations 039 and 040. [Step claims](#external-step-claims) require migration 041 and `stepClaims: 1`. Older servers can omit that capability or return 404.
+Use `GET /api/external-runs/capabilities` with the registered agent token before opening a case or locking a ticket. The current response is `{ "version": 2, "reporterId": "ticket-worker", "stepClaims": 1, "workerCommands": 1 }`. Check the expected reporter as well as the version. Reporting v2 requires migrations 039 and 040. [Step claims](#external-step-claims) require migration 041 and `stepClaims: 1`. Older servers can omit a capability or return 404.
 
 `POST /api/cases/:id/external-runs` takes a complete observation from a registered agent token. The token selects the tenant and reporter. Human sessions and managed run tokens cannot report. The first accepted report binds the execution to that reporter and case. See the [n8n examples](pipeline.md#report-external-activity) and [ADR 0043](decisions/0043-external-run-reports.md).
 
@@ -228,14 +228,28 @@ Pass the UUID as `externalRunId` on `POST /api/actions` or `POST /api/cases/:id/
 
 Home, Cases and Agents refresh `GET /api/cases` every three seconds. The response includes the 100 most recently active cases plus older cases with an open attempt, a paused pipeline or a held step. `lastActivityAt` considers case creation, action updates, managed run transitions, PR updates and accepted external confirmations. Skips and duplicate reports never move a case.
 
-- `latestRun` contains the managed run ID, agent ID, status, timestamps, `startedBy`, `trigger` and stage of its own pipeline trigger, or null when no managed run exists. Running managed jobs include `runnerState` in the summary and case run list. Values are `tracking`, `stopping` and `unconfirmed`. Controller presence does not verify model progress.
+- `latestRun` contains the managed run ID, agent ID, status, timestamps, requested runtime and model, `startedBy`, `trigger` and stage of its own pipeline trigger, or null when no managed run exists. Running managed jobs include `runnerState` in the summary and case run list. Values are `tracking`, `stopping` and `unconfirmed`. Controller presence does not verify model progress.
 - `heldSteps` lists steps with a current [hold](#hold-new-starts). `pipelinePaused` refers only to the built-in pipeline.
-- `externalRuns` contains every open attempt and the last non-skipped outcome. Each entry identifies the reporter, execution, attempt, reported agent, stage, status and receipt times. Only the workflow ID is included from `details`. `executionUrl` uses the configured n8n origin when available.
+- `externalRuns` contains every open attempt and the last non-skipped outcome. Each entry identifies the reporter, execution, attempt, reported agent, stage, status and receipt times. The summary includes only `workflowId`, `runtime` and `model` from the last report's `details`. `executionUrl` uses the configured n8n origin when available.
 - `delivery` has the same shape as `GET /api/cases/:id/delivery`. It includes `separate`, an optional `merged` object with `repo` and `number`, and ordered `events`. A confirmed merge can appear before any release event. Only the pinned CI feed advances [release evidence](#release-evidence).
+
+The case list and `GET /api/cases/:id/external-runs` share an optional read-only `origin` for each attempt. A bound workflow returns `kind: "connection"` and its configured `name`. A grant with a source observation returns `kind: "reported"`, `trigger`, `scheduler` and `worker` from the first report of that attempt. These fields cannot identify a human requester. If evidence is absent the trigger stays unknown, even when another attempt on the same step has a known origin.
+
+Expand the origin under the agent name to check who controls this run. **Managed by Trimtab** shows the recorded starter or pipeline rule. For an external run, **Reported by** identifies the authenticated agent. If the worker supports [Request stop](#worker-commands), follow its response on the case. Otherwise check or stop the execution at the source. A hold affects future starts on a participating step. The [work history](#work-history) records approvals and execution separately.
 
 `GET /api/cockpit` adds up to eight `recentExternalRuns` with a terminal outcome, excluding skips. Home combines these with `recentRuns` from the managed runner and shows the most recent eight across both sources. The case header uses its detail feeds with the [same display rules](decisions/0046-case-activity.md).
 
 **Contact lost** appears after four missed 15-second confirmations for a running external attempt. The elapsed time stops at the last report. Declared waits can last longer. Managed jobs show the time of the last recorded transition. **Console offline** indicates the browser or service connection was interrupted. Resources refresh on reconnect. Losing access clears previous results. Check the original execution before restarting or steering another run.
+
+### Ticket attention
+
+**Cases → Needs attention** uses the caller's project access. Home groups active workers by ticket and links directly to the oldest pending decision. Multiple reports on the same role or claimed step warn of possible duplication. A reviewer alongside an implementer appears as parallel review. The indication cannot identify an unreported role or determine whether the work was intentional.
+
+`GET /api/cases` includes `attention.nextDecisionId`, `failedChecks` and `cost` for each case. The list retains outstanding decisions and open cases with failed checks beyond the recent page. A newer passing result replaces an earlier failure for the same attempt, reporter and verification kind. Superseded attempts stay in history. Open failures, missing confirmations and holds remain visible while other work continues.
+
+Cost is a subtotal in USD across started managed runs and external attempts, including earlier revisions. Each contributes at most one measurement. Standalone skips and queued jobs have no start. An explicit zero counts as measured. Missing values stay unknown. `incomplete` is true while work is active or a started run lacks a measurement. These figures cannot account for activity outside reporting coverage.
+
+The case's **Workflow roles** separates observed starts, reporting channels, pipeline triggers and configured executors. `GET /api/cases/:id/actions` adds `configuredExecutor` for current routing. Execution evidence stays with the original attempt. The `outlook` in case history reports the last grant on each step, the repeat check for the same and a newer request, current control evidence and any unresolved effects. Eligibility still depends on the hold, source selection, access and the locked grant check.
 
 ### Work history
 
@@ -243,9 +257,34 @@ Home, Cases and Agents refresh `GET /api/cases` every three seconds. The respons
 
 The [projection](decisions/0059-case-oversight.md) omits repeated confirmations and skipped polls. Use **Audit Timeline** for all events, including policy evaluations, and **Runs & Pipeline** for operational evidence. The time shown is when Trimtab recorded the event. An upstream change that was never reported has no timestamp here.
 
-The history includes `action.proposed` for direct agent proposals and proposals tied to an external attempt. An `externalRunId` links the proposal to the execution even after it leaves the recent runs list. Managed runs and human requests have their own activity. A proposal alone cannot establish the launch time or trigger. The executor identifies the connector that carried out a write.
+The history includes `action.proposed` for direct proposals, managed runs, external attempts and operator commands. An `externalRunId` links the proposal to the execution even after it leaves the recent runs list. A managed proposal follows its action's `runId` to the requester or rule. An action created directly by a pipeline rule uses the matching trigger's action ID. A proposal alone cannot establish the launch time or trigger. The executor identifies the connector that carried out a write. For example, a real n8n execution means Trimtab called a webhook after authorization. The agent's original trigger can still be unknown.
 
 On a reported grant, **Why this ticket?** explains the observed queue and label requirements. **What happens on the next poll?** under **Current activity** uses the most recent grant for the step and the current Trimtab hold. Labels may have changed since that observation. The reporter is authenticated. The scheduler, worker, trigger, runtime and model are reported observations.
+
+### Worker commands
+
+Use migration 049 and check for `workerCommands: 1` before opting in. The shipped policy queues `worker.stop` and `worker.release_lock` for approval. Existing policies keep their rules. Add only the required type to the internal `trimtab` agent's grants through the usual policy review. A human with project approval rights starts the request in [Current activity](images/worker-controls-light.png). The server binds the action to the original grant and records the requester, policy verdict, approvers and delivery separately.
+
+On a winning [step claim](#external-step-claims), include `"controls": { "stop": true }` if the worker can reach a safe checkpoint. Add `"lockLabel": "busy"` only for a versioned blocking label whose source supports atomic conditional release. Each capability is optional and independent. Never advertise either on behalf of an unmodified worker. A new claim negotiates its own capabilities.
+
+All paths below follow `/api/cases/:id/external-runs/:runId`. Use the UUID returned in `externalRunId`. The reporting identity comes from its registered credential. A managed run token cannot operate another worker.
+
+| Method and suffix | Caller | Body or result |
+| --- | --- | --- |
+| `POST /commands` | Project approver | `{ "kind": "stop", "reason": "Check the selected branch" }` returns an action. A repair uses `kind: "release_lock"`, the reviewed source `version`, `holdVersion` and a reason describing checks. |
+| `GET /command` | Original reporter | `command` is null or contains `actionId`, `runId`, `kind`, `state` and `changedAt`. A lock repair also names `label` and `version`. |
+| `POST /receipt` | Original reporter | `{ "actionId": "…", "status": "acknowledged" }`. Acknowledge before reporting `confirmed`. Use `declined` only for a known refusal. Repeating the current receipt is harmless. |
+| `POST /source` | Original reporter | `{ "version": 18, "labels": ["ready", "busy"] }`. Include the complete intersection with the grant's required and excluded labels. Versions are strictly increasing positive integers. Repeating the same snapshot changes nothing. |
+
+**Stopping.** Check the command on ordinary report responses or poll the attempt directly. Match the attempt ID before acknowledging. Finish the current operation safely, stop all work for that attempt and confirm only after cleanup. A confirmed stop ends the attempt as cancelled. The final running report before handing off to another process must include `handoff: true`. If it returns a stop, honor it. Otherwise require a successful response for that run before proceeding. A later stop cannot cross this boundary. A missing reply leaves the result unknown. Retry a lost receipt with the same action ID and inspect the source before [manual reconciliation](#workflow-recovery).
+
+**Repairing.** First pause new starts, verify the worker stopped and reconcile outstanding actions. The grant must have a failed or cancelled outcome. Expand **What happens on the next poll?** and compare the reported version, required label and blocking labels. A change to the hold or source invalidates an earlier proposal. Confirming a repair leaves the hold and all earlier claims intact. New starts stay blocked while an authorized release lacks an outcome.
+
+Use a source that binds the lock to this ticket and attempt, changes a non-reusable version on every lock change and enforces conditional removal atomically. The [example worker adapter](../packages/connectors/src/conditional-lock.ts) expects a locally bound endpoint, strong numeric ETags and durable idempotency keys. Collect the acknowledged command, then send the returned receipt. A 204 confirms removal and a 412 declines the stale request. A timeout or any other result requires source reconciliation. Refresh the observation after a change. For plain labels without those guarantees, inspect the ticket at the source. Never implement this as a separate read and unconditional delete.
+
+If a new observation arrives before acknowledgement, decline the stale command and review the new version. If a conditional removal already succeeded, confirm that command even if another poll has since reported a replacement. The receipt belongs to the reviewed lock version. Newer observations remain in place.
+
+The command affects one attempt. A separate [hold](#hold-new-starts) blocks future starts. Neither control withdraws pending or authorized actions. Rejection, duplicate receipt, handoff and changed-source examples are covered by [the API tests](../apps/server/test/worker-commands.test.ts).
 
 ### Workflow recovery
 
@@ -416,13 +455,17 @@ Three kill switches stop everything in their scope at once ([ADR 0014](decisions
 - Approvers can **pause the pipeline** in the top bar or on a single case. New pipeline runs stop and rules that fire meanwhile are recorded as skipped. Existing runs continue.
 - Admins can **halt everything** in Trimtab from the top bar. Managed runs stop and approved actions wait. Agents can still propose work. Actions the policy would allow wait in the inbox.
 
-Use the source system to stop external workflows. **Stop run** affects a single managed run. **Restart case** cancels managed runs, skips pending triggers and resumes the case pipeline. Review the listed decisions and any open executions before restarting.
+For one ticket, use **Pause new starts** to prevent further grants for the selected step. **Request stop** asks a [participating worker](#worker-commands) to stop its current attempt at a safe checkpoint. Check for confirmation. Use the source system to stop an external schedule or a worker without a stop channel. Authorized writes can still proceed.
+
+**Stop run** affects a single managed run. **Restart case** cancels managed runs, skips pending triggers and resumes the case pipeline. Review the listed decisions and any open executions before restarting.
 
 A banner on every page shows what is stopped, by whom and why. Resuming replays nothing: the inbox shows what waits. The CLI flips the same switches when the console is unreachable.
 
 ## Undoing
 
-Every step can be undone ([ADR 0017](decisions/0017-compensations-and-rollback.md), [ADR 0027](decisions/0027-undo-every-step-and-link-its-commits.md)). The connector that carried an action out knows how to undo it from what it recorded, and says so before anyone asks. Some steps are put back as they were: a push goes back to the previous commit (or the branch is deleted), a pull request is closed, a comment or a draft deleted, a policy change undone by activating the version before it again, a simulated effect undone in the outbox. Others can only be answered, because people may have seen them: a merge gets a commit on its base branch that reverts it, and a sent mail a retraction to the same recipient in the same thread, with text the person writes. Answering is no way back, so a sent mail or a merge is never T1: an action the policy rates T1 that Trimtab can't put back counts as T2, and the shipped policy rates the answers like what they answer. A read has nothing to undo. On a case's page under **Undoing**, an approver undoes one action, rolls the case back to before one step (that step and everything after it, newest first), or rolls back the whole case; rolling back pauses the case's pipeline first and names what can't be undone. Undoing is itself an action (`<type>.undo`), proposed by Trimtab's own agent `trimtab` for the person who asked, rated by the policy and carried out by the executor, also while the original agent is paused. Undoing fails, with the reason, where the world moved on since: a branch someone pushed to, a revert that conflicts with a later change, a policy that was changed again.
+Connectors declare what they can undo ([ADR 0017](decisions/0017-compensations-and-rollback.md), [ADR 0027](decisions/0027-undo-every-step-and-link-its-commits.md)). [Worker commands](#worker-commands) have no undo. A rollback cannot restart a stopped attempt or recreate a released source lock. Resuming a held step allows future eligible requests.
+
+Some steps are put back as they were: a push goes back to the previous commit (or the branch is deleted), a pull request is closed, a comment or a draft deleted, a policy change undone by activating the version before it again, a simulated effect undone in the outbox. Others can only be answered, because people may have seen them: a merge gets a commit on its base branch that reverts it, and a sent mail a retraction to the same recipient in the same thread, with text the person writes. Answering is no way back, so a sent mail or a merge is never T1: an action the policy rates T1 that Trimtab can't put back counts as T2, and the shipped policy rates the answers like what they answer. A read has nothing to undo. On a case's page under **Undoing**, an approver undoes one action, rolls the case back to before one step (that step and everything after it, newest first), or rolls back the whole case; rolling back pauses the case's pipeline first and names what can't be undone. Undoing is itself an action (`<type>.undo`), proposed by Trimtab's own agent `trimtab` for the person who asked, rated by the policy and carried out by the executor, also while the original agent is paused. Undoing fails, with the reason, where the world moved on since: a branch someone pushed to, a revert that conflicts with a later change, a policy that was changed again.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/case-undo-dark.png">
@@ -512,6 +555,9 @@ All routes are under `/api`. Agents authenticate with `Authorization: Bearer <to
 | `GET` | `/external-runs/capabilities` | registered agent | Check the reporting version and authenticated reporter before opening a case. |
 | `GET` · `POST` | `/cases/:id/external-runs` | auditor · registered agent | Read observed attempts or [report a snapshot](#external-run-reports). Reports start no jobs and supply no decision or verification evidence. |
 | `POST` | `/cases/:id/external-claims` | registered agent | [Claim a step](#external-step-claims) before invoking an external worker. Only `start` grants a new attempt. |
+| `POST` | `/cases/:id/external-runs/:runId/commands` | approver | [Propose a stop or conditional source lock repair](#worker-commands) for this attempt. |
+| `GET` | `/cases/:id/external-runs/:runId/command` | original reporter | Collect the outstanding command on this attempt. |
+| `POST` | `/cases/:id/external-runs/:runId/receipt` or `/source` | original reporter | Submit a command receipt or a versioned label observation. |
 | `POST` | `/external-claims/select` | registered agent | [Select a ticket](#select-a-ticket-before-claiming) in the reporter's project without opening a case or making a claim. |
 | `GET` | `/runs/:id` · `/runs/:id/output` · `/runs/:id/stream` · `/runner` · `/runner/models` | auditor | One run, its buffered live output or SSE stream, runner runtime/role status, and live discovered models per provider (`?refresh=true` bypasses cache) |
 | `GET` | `/setup` | auditor | Each connector with what it reaches and its action types, and each area of the configuration with its state ([ADR 0029](decisions/0029-setup-page-and-models-to-choose-from.md)) |

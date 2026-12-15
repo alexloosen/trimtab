@@ -39,7 +39,7 @@ export async function listCaseHistory(pool: Pool, id: string): Promise<CaseHisto
               CASE WHEN event_type = 'action.proposed' THEN payload->>'externalRunId' END AS "externalRunId",
               CASE WHEN event_type = 'external_run.reported' THEN payload->'details'->>'runtime' END AS runtime,
               CASE WHEN event_type = 'external_run.reported' THEN payload->'details'->>'model' END AS model,
-              payload->>'verdict' AS verdict, payload->>'mode' AS mode,
+              payload->>'verdict' AS verdict, COALESCE(payload->>'mode', payload->>'kind') AS mode,
               payload->>'executionId' AS "executionId", payload->'details'->>'workflowId' AS "workflowId",
               CASE WHEN event_type = 'external_run.reported' THEN (payload->>'attempt')::integer END AS attempt
        FROM audit_entries
@@ -47,7 +47,7 @@ export async function listCaseHistory(pool: Pool, id: string): Promise<CaseHisto
          AND (event_type <> 'external_run.reported' OR payload->>'status' <> 'skipped')
          AND (event_type <> 'action.proposed' OR EXISTS (
            SELECT 1 FROM actions a WHERE a.case_id = $1 AND a.id::text = subject_id
-             AND a.run_id IS NULL AND a.requested_by_type IS NULL))
+             AND (a.requested_by_type IS NULL OR a.type IN ('worker.stop','worker.release_lock'))))
      ), transitions AS (
        SELECT *, lag(ARRAY[agent, stage, status, runtime, model]) OVER (PARTITION BY "subjectId", kind ORDER BY seq) AS prior
        FROM milestones

@@ -1,5 +1,5 @@
 import {
-  hasRole, isActorId, isTenantId, NotFoundError, PermissionError, ROLES, TRIMTAB_AGENT_ID, ValidationError,
+  hasRole, isActorId, isTenantId, isWorkerAction, NotFoundError, PermissionError, ROLES, TRIMTAB_AGENT_ID, ValidationError,
   type Actor, type JsonObject, type Role, type User,
 } from '@trimtab/core';
 import { boundRepositories, getUser, repositoryOf, type Pool, type ProjectResource } from '@trimtab/db';
@@ -57,7 +57,7 @@ export function projectAccess(raw?: string): Map<string, ProjectRules> {
         assigned.add(id);
       }
       const twoApprovals = grants.twoApprovals === undefined ? [] : grants.twoApprovals;
-      if (!ids(twoApprovals) || twoApprovals.some(type => !repoActions.includes(type) && !caseActions.includes(type))) throw invalid;
+      if (!ids(twoApprovals) || twoApprovals.some(type => !repoActions.includes(type) && !caseActions.includes(type) && !isWorkerAction(type))) throw invalid;
       repositories[repo] = { users, agents: grants.agents, twoApprovals };
     }
     result.set(tenant, { administrators: rules.administrators, repositories });
@@ -166,6 +166,7 @@ export class ProjectAccess {
     const { agentId, caseId, type, target, payload } = input;
     const repo = await repositoryOf(this.#pool, 'case', caseId);
     if (agentId === TRIMTAB_AGENT_ID && !repo) return false;
+    if (repo && agentId === TRIMTAB_AGENT_ID && isWorkerAction(type)) return this.requiresTwo(repo, type);
     if (!repo || !this.#rules.repositories[repo]?.agents.includes(agentId)) throw new NotFoundError('case', caseId);
     if (input.callbackUrl || (!caseActions.includes(type) && (!repoActions.includes(type) || target.repo !== repo)) ||
         (type === 'pr.open' && payload.draft === false)) {
