@@ -64,6 +64,8 @@ Approvers decide in the console, or by replying to the notification mail if Trim
 
 From inside Docker, the n8n workflows reach Trimtab at `http://host.docker.internal:<port>`. Trimtab reaches n8n at the `baseUrl` of the n8n file, and only accepts resume URLs on that instance.
 
+Pass `$execution.resumeUrl` unchanged. For a signed Wait URL, Trimtab accepts a single `signature` parameter of 64 lowercase hexadecimal characters on `/webhook-waiting/<numeric execution id>`. The signature authorizes the resume. Keep it out of the action payload, reason and logs. Trimtab consumes the stored URL before sending the callback and omits it from action responses and the audit log.
+
 ## 4. Run it and check
 
 A ticket in the test list started the triage. The agent's result appeared in the pipeline tenant's Inbox as a T2 `clickup.triage`, with the comment the agent wrote. The pipeline admin approved it. Trimtab called the executor workflow, which wrote comment, tag and assignment on the ticket. Trimtab then called the waiting workflow back, which removed its lock tag and finished.

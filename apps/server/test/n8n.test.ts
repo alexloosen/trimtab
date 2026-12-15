@@ -204,6 +204,39 @@ test('a waiting workflow is called back once its action is carried out, or once 
   assert.equal(JSON.stringify(await services.actions.get(executed.id)).includes('webhook-waiting'), false);
 });
 
+test('a signed n8n Wait URL resumes once with its original signature kept out of actions and audit', async () => {
+  const signature = '0123456789abcdef'.repeat(4);
+  const path = `/webhook-waiting/842?signature=${signature}`;
+  await services.callbacks.runOnce();
+  const action = await move({ callbackUrl: baseUrl + path });
+  await services.actions.decide(action.id, { revision: action.revision, approve: false, by: approver });
+  await services.callbacks.runOnce();
+  await services.callbacks.runOnce();
+
+  assert.deepEqual(calls.map(call => [call.path, call.body.status, call.signed]), [[path, 'rejected', true]]);
+  const visible = [action, await services.actions.get(action.id), await api.auditEntries(), calls[0]?.body];
+  assert.equal(JSON.stringify(visible).includes(signature), false);
+});
+
+test('only the n8n Wait signature is allowed through the callback credential check', async () => {
+  const signature = 'a'.repeat(64);
+  const path = `/webhook-waiting/842?signature=${signature}`;
+  for (const callbackUrl of [
+    baseUrl + '/webhook/other?signature=' + signature,
+    baseUrl + '/webhook-waiting/842?signature=invalid',
+    baseUrl + '/webhook-waiting/842?token=' + signature,
+    baseUrl + path + '&token=private',
+    baseUrl + path + '&signature=' + signature,
+    baseUrl + path + '#fragment',
+    baseUrl.replace('://', '://user:password@') + path,
+    baseUrl + '/webhook-waiting/4111111111111111?signature=' + signature,
+  ]) {
+    await assert.rejects(move({ callbackUrl }), /credentials or personal data/);
+  }
+  await assert.rejects(move({ callbackUrl: 'https://other.example' + path }), /callbackUrl must be a resume URL/);
+  assert.equal((await api.auditEntries()).some(entry => entry.eventType === 'action.proposed'), false);
+});
+
 test('a failed resume is recorded without exposing its URL or advancing a waiting workflow twice', async () => {
   const errors: string[] = [];
   const replacement = createServices(context.pool, fixedPolicy(POLICY), {

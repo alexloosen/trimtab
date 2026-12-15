@@ -39,7 +39,7 @@ import {
 import { DEFAULT_POLICY_GUARDRAILS, budgetUsage, evaluate, matchesActionType, missingRuleFacts, targetFits, type Policy, type ProposalEvidence } from '@trimtab/policy';
 import type { PolicySource } from './policy-source.ts';
 import type { ProjectAccess } from './project-access.ts';
-import { requireSafeFields } from './data-boundary.ts';
+import { requireSafeCallback, requireSafeFields } from './data-boundary.ts';
 
 export interface ProposeActionCommand extends ProposeActionInput {
   reason: string;
@@ -193,9 +193,7 @@ export class ActionService {
 
   async #propose(command: ProposeActionCommand, workflow?: { connectionId: string; threshold: number }): Promise<Action> {
     this.#catalog.validate(command);
-    if (command.callbackUrl && redactSensitiveText(command.callbackUrl) !== command.callbackUrl) {
-      throw new ValidationError('The callback address must not contain credentials or personal data');
-    }
+    if (command.callbackUrl) requireSafeCallback(command.callbackUrl);
     const requiresTwo = await this.#events.projects?.checkProposal(command);
     await this.#events.checkDelivery?.(command);
     // Trimtab calls only its tenant's own n8n back, never an address a proposal names (ADR 0024).

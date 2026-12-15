@@ -7,6 +7,18 @@ export function requireSafeFields(...values: (string | null | undefined)[]): voi
   }
 }
 
+/** n8n needs its one-use Wait signature intact. Exclude it only from the scan, never from delivery. */
+export function requireSafeCallback(url: string): void {
+  const parsed = URL.parse(url);
+  const signedWait = parsed && /^\/webhook-waiting\/\d+$/.test(parsed.pathname)
+    && /^\?signature=[a-f0-9]{64}$/.test(parsed.search)
+    && url === parsed.origin + parsed.pathname + parsed.search;
+  const address = signedWait ? parsed.origin + parsed.pathname : url;
+  if (redactSensitiveText(address) !== address) {
+    throw new ValidationError('The callback address must not contain credentials or personal data');
+  }
+}
+
 /** A pilot only accepts public links. A signed query or fragment can itself grant access. */
 export function requireSafeLink(url: string | null | undefined, restricted: boolean): void {
   if (!url) return;
