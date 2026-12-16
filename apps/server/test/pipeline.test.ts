@@ -345,8 +345,11 @@ test('review-before-human gate blocks PR approval and pr.merge until reviewer fi
   const other = (await gated.pullRequests.ofCase(caseId)).find(pull => pull.number === 43);
   assert.ok(other);
   await syncPullRequestHead(context.pool, other.id, 'd'.repeat(40), { type: 'system', id: 'executor' });
-  await gated.pipeline.runOnce();
-  await gated.runs.settled();
+  // Drain the three queued reviewer triggers (at most one active run per case at a time).
+  for (let pass = 0; pass < 3; pass++) {
+    await gated.pipeline.runOnce();
+    await gated.runs.settled();
+  }
   const reviews = (await gated.pipeline.ofCase(caseId)).triggers.filter(t => t.agentId === 'reviewer');
   reviews.sort((left, right) => left.eventSeq - right.eventSeq);
   assert.deepEqual(reviews.map(t => [t.event, t.reviewedPull]), [
