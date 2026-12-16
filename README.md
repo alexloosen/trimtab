@@ -81,20 +81,20 @@ The screenshots show the built console in light and dark mode. The fictional fit
 
 ### Find the next decision
 
-**Home** shows open runs, blockers, pending decisions and recent outcomes. The date filter has two active workers. The mobile date picker needs an operator to resume its pipeline. Four proposals await review in **Inbox**.
+**Home** shows open runs, blockers, pending decisions and recent outcomes. The date filter has two active workers. The mobile date picker needs an operator to resume its pipeline. Three proposals are ready in **Inbox**.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/cockpit-dark.png">
   <img alt="Home shows two concurrent workers, a paused case, four decisions and a recent triage result." src="docs/images/cockpit-light.png">
 </picture>
 
-**Inbox** separates decisions you can make now from actions waiting for review. Use `J` and `K` to navigate, `O` to open the case, and `A`, `R` or `E` to approve, reject or edit when available. A refresh keeps the selected action and revision. If another reviewer changes the proposal, reopen the current revision before deciding.
+**Inbox** shows decisions ready for you. Follow automated reviews and revision requests in **Cases**. Use `J` and `K` to navigate, `O` to open the case, and `A`, `R` or `E` to approve, reject or edit when available. A refresh keeps the selected action and revision. If another reviewer changes the proposal, reopen the current revision before deciding.
 
-**Project access** is optional. The deployment owner can set `TRIMTAB_PROJECT_ACCESS` to limit people and agents to specific repositories and require two people to approve selected operations. For those operations, Inbox keeps the first vote visible until another eligible person approves the same revision. See the [access matrix and two-project example](docs/pilot-runbook.md#authority).
+**Project access** is optional. The deployment owner can set `TRIMTAB_PROJECT_ACCESS` to limit people and agents to specific repositories and require two people to approve selected operations. Your first vote clears the item from your inbox. The case records your vote and shows **Waiting for another approver**. See the [access matrix and two-project example](docs/pilot-runbook.md#authority).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/inbox-dark.png">
-  <img alt="Decision Inbox with a revised customer email ready for review, a pending policy change and a merge waiting for a reviewer." src="docs/images/inbox-light.png">
+  <img alt="Decision Inbox with two customer emails and a policy change ready for review." src="docs/images/inbox-light.png">
 </picture>
 
 *The clarifier wants to email a customer. A reviewer has already edited the question. Revision 2 shows the proposed message, who changed it and how it would run. This example goes to the simulated Outbox.*
@@ -102,7 +102,25 @@ The screenshots show the built console in light and dark mode. The fictional fit
 <details>
 <summary>Follow a case from the ticket to the decision and audit entry</summary>
 
-**Cases** moves a case up when its workers report progress. Search by agent, stage, reference or title. Open the case to see current activity and pending decisions. **Work history** puts agent stages, reviews and human decisions in time order. **My decisions** includes your votes, edits and steering notes, even when you left no approval comment.
+**Cases** puts running work first. Look above the title for a blue **Open** circle or green **Closed** check and the current steps. A moving pencil means editing or planning, a magnifier means triage or review, and two checks mean verification. **Motion** pauses animation on this browser. The labels stay visible. Search by status, agent, stage, reference or title.
+
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/case-status-phone-dark.png">
+  <source media="(max-width: 600px)" srcset="docs/images/case-status-phone-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/case-status-dark.png">
+  <img alt="Cases shows a running edit, a closed request with a confirmed ClickUp status and a waiting reviewer." src="docs/images/case-status-light.png">
+</picture>
+
+**Cases** also separates active automated reviews, requested revisions and ready decisions so waiting merges stay out of your inbox until their commit is ready.
+
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/decision-states-phone-dark.png">
+  <source media="(max-width: 600px)" srcset="docs/images/decision-states-phone-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/decision-states-dark.png">
+  <img alt="Cases separates a running automated review, a pull request awaiting revision and one ready decision with a direct link." src="docs/images/decision-states-light.png">
+</picture>
+
+If a requested feature already exists, [configure verified closure](docs/reference.md#answered-feature-requests) to send instructions and close the ticket under policy. The case closes after Trimtab confirms the ticket's closed status. For an older answer, use **Review earlier reply** on the case. **Work history** puts stages, decisions and resolutions in time order. **My decisions** includes your votes, edits and steering notes.
 
 <picture>
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/activity-phone-dark.png">
@@ -230,7 +248,18 @@ A plan review belongs to one plan revision. A merge proposal identifies the repo
   <img alt="The PR inspector shows a changed commit, a failing CSV test and one file outside the approved plan." src="docs/images/pull-review-light.png">
 </picture>
 
-Open **Leave pull request feedback** on a merge proposal. Select one **Review outcome** and submit it once. Comment, request changes or approve the current commit as a reviewer. With GitHub disconnected the feedback stays in Trimtab. The inspector tells you if GitHub accepted only a comment.
+To return the PR, write what needs to change and choose **Request changes**. The merge leaves Inbox. The case shows **Changes requested** until a revised commit arrives. Follow its review there. **Reject** with a blank note declines the merge without requesting a revision.
+
+You can also open **Leave pull request feedback** on the case while a review is pending. A comment alone leaves the decision open. If GitHub previously accepted only a comment, **Use earlier feedback** fills in the text for you to review before submitting a [change request](docs/reference.md#decision-readiness).
+
+If an automated review stalls, lacks the `pr.review` grant or flags findings on the current commit, the case surfaces the blocker with direct recovery controls (**Grant `pr.review`**, **Run reviewer now**, **Revise PR with implementer** and **Queue merge for approval** once reviewed). When only an automated reviewer requested changes and no human requested changes on that commit, an approver can either start a revision or choose **Approve this commit (override automated review)** to record an audited override and unlock merge queueing. Human change requests remain non-overridable until a new commit is pushed.
+
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/pr-recovery-phone-dark.png">
+  <source media="(max-width: 600px)" srcset="docs/images/pr-recovery-phone-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/pr-recovery-dark.png">
+  <img alt="Case TT-41 shows automated review findings on PR #17 with a direct button to revise with the implementer and an audited human override option." src="docs/images/pr-recovery-light.png">
+</picture>
 
 **Authorize merge** decides the separate merge action. For [protected repositories](docs/decisions/0040-reviewed-merge-targets.md), Trimtab requires trusted GitHub checks and independent formal approval for the exact commit. An agent report or a comment alone cannot satisfy that gate. Keep GitHub branch protection enabled.
 
@@ -248,7 +277,7 @@ Projects can finish at merge or use a [separate release feed](docs/reference.md#
 
 ### Configure agents and automation
 
-**Agents** separates managed roles from external clients. Inspect assignments, missing permissions and the full scope of a bulk model change. Trimtab automatically estimates [managed Codex run costs](docs/reference.md#agent-runs) for supported models, including GPT-6.3 Astra. You can override the rates. In **Settings → Pipeline**, preview a sample event before relying on a rule. Here, queuing a plan selects the reviewer and version 3 of the engineering guidelines. Previewing starts no run and creates no proposal.
+**Agents** separates managed roles from external clients. Inspect assignments, missing permissions and the full scope of a bulk model change. Managed host-workspace runs keep `.git` read-only inside the agent sandbox (including Codex on Windows) and commit edits in their assigned PR worktree through Trimtab's run-scoped `git_commit` MCP tool before proposing `git.push`. Trimtab automatically estimates [managed Codex run costs](docs/reference.md#agent-runs) for supported models, including GPT-6.3 Astra. You can override the rates. In **Settings → Pipeline**, preview a sample event before relying on a rule. Here, queuing a plan selects the reviewer and version 3 of the engineering guidelines. Previewing starts no run and creates no proposal.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/pipeline-preview-dark.png">
