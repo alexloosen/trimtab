@@ -472,4 +472,17 @@ test('reassigning or deleting a claimed case cannot discard its repeat protectio
   await assert.rejects(() => context.services.cases.delete(id, by), /repeat protection/);
   assert.equal((await context.services.cases.updateLink(id, { url: 'https://example.org/42' }, by)).externalRef, 'source:42');
   assert.equal((await poll(42)).outcome, 'already_running');
+
+  // CLI recovery can explicitly discard a claimed test case with an audited reason while keeping the audit log intact.
+  const cli = { type: 'system', id: 'cli' } as const;
+  await assert.rejects(() => context.services.cases.delete(id, cli, { forceReason: '   ' }), /Give a reason/);
+  const deleted = await context.services.cases.delete(id, cli, { forceReason: 'Discard synthetic test case' });
+  assert.equal(deleted.discardedClaims, 1);
+  assert.equal((await api.verify()).ok, true);
+  const entries = await api.auditEntries();
+  const deletion = entries.find((entry) => entry.eventType === 'case.deleted' && entry.caseId === id);
+  assert.equal(deletion?.actor.type, 'system');
+  assert.equal(deletion?.payload.forced, true);
+  assert.equal(deletion?.payload.discardedClaims, 1);
+  assert.equal(deletion?.payload.reason, 'Discard synthetic test case');
 });

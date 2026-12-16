@@ -60,6 +60,7 @@ Commands:
   user role <id> <role>                   Change a person's role
   user disable <id> | enable <id>         Block or unblock logging in; disabling ends all sessions
   user reset-password <id>                Set a new random password, printed once; ends all sessions
+  case delete <id> [--force --reason <t>] Delete a case while preserving its audit log (--force discards external claims)
 
 Database commands cover the entire installation. Use --tenant <id> for tenant-specific commands.
 
@@ -83,7 +84,7 @@ interface Context {
   config: Config;
   /** Positional arguments after the command words. */
   args: string[];
-  options: { description?: string; name?: string; role?: string; reason?: string };
+  options: { description?: string; name?: string; role?: string; reason?: string; force?: boolean };
 }
 
 type Command = (context: Context) => Promise<number>;
@@ -128,6 +129,22 @@ function requireId(args: string[], usage: string): string {
 class UsageError extends Error {}
 
 const COMMANDS: Record<string, Command> = {
+  'case delete': async ({ services, args, options }) => {
+    const id = requireId(args, 'trimtab case delete <id> [--force --reason <text>]');
+    if (options.force && !options.reason?.trim()) {
+      throw new UsageError('trimtab case delete <id> --force --reason <text>');
+    }
+    const deleted = await services.cases.delete(
+      id,
+      CLI,
+      options.force ? { forceReason: options.reason!.trim() } : undefined,
+    );
+    const claimsNote = deleted.discardedClaims ? `, discarded ${deleted.discardedClaims} external claim(s)` : '';
+    console.log(
+      `Deleted case TT-${deleted.number} (${deleted.title}): ${deleted.deletedActions} action(s), ${deleted.deletedRuns} run(s), ${deleted.deletedMessages} message(s)${claimsNote}. Audit log preserved.`,
+    );
+    return 0;
+  },
   'db migrate': async ({ installation }) => {
     const applied = Object.entries(await installation.migrate());
     if (applied.length === 0) console.log('Database is up to date.');
@@ -374,6 +391,7 @@ async function run(argv: string[]): Promise<number> {
       subject: { type: 'string' },
       case: { type: 'string' },
       'files-only': { type: 'boolean' },
+      force: { type: 'boolean' },
       yes: { type: 'boolean' },
       main: { type: 'boolean' },
       help: { type: 'boolean', short: 'h' },
@@ -528,7 +546,7 @@ ${mail.text.trim()}
     if (tenantId !== DEFAULT_TENANT_ID) await installation.tenant(tenantId);
     const pool = installation.pool(tenantId);
     const services = servicesForTenant(installation, tenantId, { anchors: new FileAnchorSink(anchorFileFor(install.anchorFile, tenantId)) });
-    const options = { description: values.description, name: values.name, role: values.role, reason: values.reason };
+    const options = { description: values.description, name: values.name, role: values.role, reason: values.reason, force: values.force };
     const stored = name === 'db migrate' || filesOnly ? NOTHING_STORED : await storedForCli(tenantId, false);
     const tenantConfig = await configForTenant(tenantId, process.env, undefined, stored);
     return await command({ services, pool, installation, config: tenantConfig, args: positionals.slice(2), options });

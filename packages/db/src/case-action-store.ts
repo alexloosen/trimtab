@@ -321,6 +321,14 @@ export async function restartCase(
   });
 }
 
+export interface DeleteCaseOptions {
+  /**
+   * Explicitly discard external step claims for CLI recovery or discarding test cases after
+   * removing the ticket from external pollers. Recorded in the `case.deleted` audit entry.
+   */
+  forceReason?: string;
+}
+
 export interface DeleteCaseResult {
   id: string;
   number: number;
@@ -328,6 +336,7 @@ export interface DeleteCaseResult {
   deletedActions: number;
   deletedRuns: number;
   deletedMessages: number;
+  discardedClaims?: number;
 }
 
 /**
@@ -335,7 +344,12 @@ export interface DeleteCaseResult {
  * while preserving the append-only audit log and recording a `case.deleted` entry in the same transaction.
  * Refuses cases that activated a policy version.
  */
-export async function deleteCase(pool: Pool, id: string, by: Actor): Promise<DeleteCaseResult> {
+export async function deleteCase(
+  pool: Pool,
+  id: string,
+  by: Actor,
+  options: DeleteCaseOptions = {},
+): Promise<DeleteCaseResult> {
   return withTransaction(pool, async (client) => {
     await client.query('SELECT id FROM cases WHERE id = $1 FOR UPDATE', [id]);
     const found = await getCase(client, id);
@@ -354,7 +368,17 @@ export async function deleteCase(pool: Pool, id: string, by: Actor): Promise<Del
     if (policyLink.rowCount) {
       throw new ConflictError('This case activated a policy version and cannot be deleted');
     }
-    await assertNoClaims(client, id);
+    const forceReason = options.forceReason?.trim();
+    let discardedClaims = 0;
+    if (forceReason) {
+      const claimed = await client.query<{ count: number }>(
+        "SELECT count(*)::int AS count FROM external_runs WHERE case_id = $1 AND claim_outcome = 'start'",
+        [id],
+      );
+      discardedClaims = claimed.rows[0]?.count ?? 0;
+    } else {
+      await assertNoClaims(client, id);
+    }
 
     await client.query('DELETE FROM outbox WHERE case_id = $1', [id]);
     await client.query('DELETE FROM approval_requests WHERE action_id IN (SELECT id FROM actions WHERE case_id = $1)', [id]);
@@ -379,10 +403,19 @@ export async function deleteCase(pool: Pool, id: string, by: Actor): Promise<Del
         deletedActions,
         deletedRuns,
         deletedMessages,
+        ...(forceReason ? { forced: true, reason: forceReason, discardedClaims } : {}),
       },
     });
 
-    return { id, number: found.number, title: found.title, deletedActions, deletedRuns, deletedMessages };
+    return {
+      id,
+      number: found.number,
+      title: found.title,
+      deletedActions,
+      deletedRuns,
+      deletedMessages,
+      ...(forceReason ? { discardedClaims } : {}),
+    };
   });
 }
 

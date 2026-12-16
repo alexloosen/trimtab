@@ -23,6 +23,7 @@ import {
   selectExternalStep,
   stepOutlook,
   updateCaseLink,
+  type DeleteCaseOptions,
   type DeleteCaseResult,
   type OpenedCase,
   type Pool,
@@ -231,7 +232,13 @@ export class CaseService {
   }
 
   /** Deletes a case and its operational rows while leaving the append-only audit log intact. */
-  delete(id: string, by: Actor): Promise<DeleteCaseResult> {
+  async delete(id: string, by: Actor, options?: DeleteCaseOptions): Promise<DeleteCaseResult> {
+    if (options?.forceReason !== undefined) {
+      const reason = options.forceReason.trim();
+      if (!reason) throw new ValidationError('Give a reason for force-deleting a claimed case.');
+      requireSafeFields(reason);
+      return deleteCase(this.#pool, id, by, { forceReason: reason });
+    }
     return deleteCase(this.#pool, id, by);
   }
 
