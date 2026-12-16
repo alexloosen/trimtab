@@ -8,7 +8,7 @@ import { AuditContext } from './lib/audit-status.ts';
 import { RefreshContext } from './lib/refresh.ts';
 import { useOnline, useResource, type Resource } from './lib/resource.ts';
 import { useRoute, type Route } from './lib/router.ts';
-import { can, SessionContext, type SessionState } from './lib/session.ts';
+import { can, inInbox, SessionContext, type SessionState } from './lib/session.ts';
 import { AccountView } from './views/AccountView.tsx';
 import { AgentsView } from './views/AgentsView.tsx';
 import { AgentView } from './views/AgentView.tsx';
@@ -79,7 +79,7 @@ function LoggedIn({ session }: { session: SessionState }) {
   const bump = useCallback(() => setVersion((n) => n + 1), []);
   const refresh = useMemo(() => ({ version, bump }), [version, bump]);
   const audit = useResource(scoped ? null : 'audit-status:' + session.tenant.id, api.auditStatus, 30000);
-  const queue = useResource(`nav-queue:${version}`, () => api.actions('queued'), 5000);
+  const queue = useResource(`nav-queue:${version}`, async () => (await api.inbox()).filter(action => inInbox(session.user, action)), 5000);
   const incidents = useResource(scoped ? null : `nav-incidents:${version}`, () => api.incidents(true), 10000);
   const online = useOnline();
   const unreachable = !!queue.error && (!(queue.error instanceof ApiError) || queue.error.status >= 500);

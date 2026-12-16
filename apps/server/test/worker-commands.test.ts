@@ -193,8 +193,10 @@ test('a changed source snapshot invalidates approval and a successful repair lea
   assert.equal((await read()).json().command, null);
   await observe(2, ['blocked']);
   assert.equal((await observe(1)).statusCode, 409);
-  assert.equal((await approve(first.id)).statusCode, 200);
-  assert.equal((await context.services.execution.runOnce())?.status, 'failed');
+  assert.equal((await context.services.cases.list()).find(item => item.id === id)?.queuedCount, 0);
+  assert.equal((await approve(first.id)).statusCode, 409);
+  assert.equal((await api.inject({ method: 'POST', url: '/api/actions/' + first.id + '/reject', payload: { revision: 1 } }, 'admin')).statusCode, 200);
+  assert.equal(await context.services.execution.runOnce(), null);
   assert.equal((await read()).json().command, null);
   await observe(3);
   const next = (await repair(3)).json();

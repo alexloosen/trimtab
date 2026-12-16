@@ -200,6 +200,28 @@ const STATUS_TOOLS: Tool[] = [
   },
 ];
 
+const GIT_COMMIT_TOOL: Tool = {
+  name: 'git_commit',
+  description:
+    'Stage and commit changes in your local workspace branch and return the full commit SHA. ' +
+    'Use this instead of writing to `.git` directly in sandboxed runs. Nothing leaves the machine until you propose `git_push`.',
+  inputSchema: {
+    type: 'object',
+    additionalProperties: false,
+    required: ['caseId', 'message'],
+    properties: {
+      caseId: { type: 'string', pattern: UUID_PATTERN, description: 'The case this commit belongs to.' },
+      message: { type: 'string', minLength: 1, maxLength: 4000, description: 'Concise commit message explaining what and why.' },
+      paths: {
+        type: 'array',
+        maxItems: 500,
+        items: { type: 'string', minLength: 1, maxLength: 500 },
+        description: 'Optional relative paths to stage; omit to stage all workspace changes.',
+      },
+    },
+  },
+};
+
 /** What an agent needs to know about an action, without the bookkeeping fields. */
 function summarize(action: Action): JsonObject {
   return {
@@ -389,9 +411,16 @@ export function createMcpServer(services: Services, policy: Policy, agent: Agent
     return current;
   }
 
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({
-    tools: [...STATUS_TOOLS, ...[...specs.values()].map((spec) => actionTool(spec, services, policy, agent))],
-  }));
+  server.setRequestHandler(ListToolsRequestSchema, async () => {
+    const canCommit = Boolean(run && services.runs.canCommitWorkspace(run.id));
+    return {
+      tools: [
+        ...STATUS_TOOLS,
+        ...(canCommit ? [GIT_COMMIT_TOOL] : []),
+        ...[...specs.values()].map((spec) => actionTool(spec, services, policy, agent)),
+      ],
+    };
+  });
 
   server.setRequestHandler(CallToolRequestSchema, async (request): Promise<CallToolResult> => {
     const args = (request.params.arguments ?? {}) as Record<string, unknown>;
@@ -486,6 +515,32 @@ export function createMcpServer(services: Services, policy: Policy, agent: Agent
           return {
             content: [{ type: 'text', text: `Verification (${recorded.kind}: ${recorded.status}) recorded on case ${caseId}: ${recorded.summary}` }],
             structuredContent: { verification: recorded },
+          };
+        }
+        case 'git_commit': {
+          await scopedCase(args);
+          if (!run || !services.runs.canCommitWorkspace(run.id)) {
+            throw new ValidationError('git_commit is only available during an active writable host run');
+          }
+          const message = requireString(args, 'message');
+          const paths = Array.isArray(args.paths)
+            ? args.paths.filter((item): item is string => typeof item === 'string')
+            : undefined;
+          const committed = await services.runs.commitWorkspace(run.id, { message, paths });
+          return {
+            content: [
+              {
+                type: 'text',
+                text: `${committed.summary} on ${committed.branch} (${committed.repo}). Commit SHA: ${committed.commit}`,
+              },
+            ],
+            structuredContent: {
+              commit: committed.commit,
+              filesChanged: committed.filesChanged,
+              summary: committed.summary,
+              repo: committed.repo,
+              branch: committed.branch,
+            },
           };
         }
       }

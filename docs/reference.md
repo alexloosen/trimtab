@@ -180,7 +180,7 @@ npm run trimtab -- agent add clarifier --description "Asks customers follow-up q
 
 The token is shown once and only its hash is stored. The console can also record what the agent runs on, a runtime and a model picked from that runtime's common models or typed; for an agent that connects with its own token this is a record for people, while for a role Trimtab starts (below) it decides what Trimtab starts it with.
 
-**Over MCP** (Claude Code, Codex CLI, Gemini CLI, the Agent SDK, any MCP client): connect to `http://127.0.0.1:4100/mcp` with the header `Authorization: Bearer <token>`. The agent gets one tool per action type (`mail_send`, `ticket_create`, …) plus `open_case`, `action_status`, `case_actions`, `case_messages` and `case_pull_requests`; each tool's description says what the policy does with it. Step-by-step setup, including how to keep the agent from bypassing Trimtab: [docs/agents/claude-code.md](agents/claude-code.md).
+**Over MCP** (Claude Code, Codex CLI, Gemini CLI, the Agent SDK, any MCP client): connect to `http://127.0.0.1:4100/mcp` with the header `Authorization: Bearer <token>`. The agent gets one tool per action type (`mail_send`, `ticket_create`, …) plus `open_case`, `action_status`, `case_actions`, `case_messages` and `case_pull_requests`; managed host-workspace runs that write code also receive `git_commit` so sandboxed agents can commit changes in their assigned worktree without write access to `.git`. Each tool's description says what the policy does with it. Step-by-step setup, including how to keep the agent from bypassing Trimtab: [docs/agents/claude-code.md](agents/claude-code.md).
 
 **Over REST**, for integrations without MCP (e.g. n8n):
 
@@ -229,6 +229,8 @@ Pass the UUID as `externalRunId` on `POST /api/actions` or `POST /api/cases/:id/
 
 ### Case activity
 
+The console shows the case status and each running step above the title on Home, Cases, Agents and every case tab. The default Cases view puts running work first. A managed job needs a tracking controller. An external attempt needs a fresh running report. A workflow with no reported agent carries a **Workflow** label. Stopping, waiting, superseded and unconfirmed attempts stay still. **Motion** remembers a browser preference and otherwise follows the system's reduced motion setting. It never sends a worker command.
+
 Home, Cases and Agents refresh `GET /api/cases` every three seconds. The response includes the 100 most recently active cases plus older cases with an open attempt, a paused pipeline or a held step. `lastActivityAt` considers case creation, action updates, managed run transitions, PR updates and accepted external confirmations. Skips and duplicate reports never move a case.
 
 - `latestRun` contains the managed run ID, agent ID, status, timestamps, requested runtime and model, `startedBy`, `trigger` and stage of its own pipeline trigger, or null when no managed run exists. Running managed jobs include `runnerState` in the summary and case run list. Values are `tracking`, `stopping` and `unconfirmed`. Controller presence does not verify model progress.
@@ -243,6 +245,22 @@ Expand the origin under the agent name to check who controls this run. **Managed
 `GET /api/cockpit` adds up to eight `recentExternalRuns` with a terminal outcome, excluding skips. Home combines these with `recentRuns` from the managed runner and shows the most recent eight across both sources. The case header uses its detail feeds with the [same display rules](decisions/0046-case-activity.md).
 
 **Contact lost** appears after four missed 15-second confirmations for a running external attempt. The elapsed time stops at the last report. Declared waits can last longer. Managed jobs show the time of the last recorded transition. **Console offline** indicates the browser or service connection was interrupted. Resources refresh on reconnect. Losing access clears previous results. Check the original execution before restarting or steering another run.
+
+### Answered feature requests
+
+Use the case status for the request, and the ClickUp status for the last observation of the linked task. A link like `clickup:csv42` starts with **Status unknown**. The case detail refreshes every three seconds. Only the server contacts ClickUp, through the configured n8n integration. **Last known** marks an observation at least five minutes old. An approver can use **Check ClickUp status** even after closure. A conflicting status or revision appears in **Needs attention**. Checking a ticket never changes its status.
+
+An approver can select **Review earlier reply** to read the posted answer, recheck the original task and confirm that the feature is already available. **Propose closure** requests the displayed terminal status without another comment or assignment. It may execute immediately under policy. An old answer never qualifies automatically by its wording. Resolve pending work and review any unconfirmed effects first.
+
+**Integration contract**
+
+1. Use the same feature list for intake and the dedicated executor. Add `outcome`, `requestRevision` and `sourceVersion` to the `clickup.triage.reply` schema. The authenticated `triage` worker sends `kind: feature`, `outcome: already_implemented`, `assign: false`, a nonempty instructional `comment`, the positive request revision (default 1) and the version observed after intake tagging. Each version is `v` followed by the decimal ClickUp `date_updated`. The prefix keeps timestamp digits unambiguous during receipt redaction.
+2. The real n8n reply executor returns `commentId`. Include `ticketVersion` from the final task read only if the pre-write version matched and the task ID, list, title and description stayed consistent. Skip reassignment. Report the external attempt's final outcome. Pending decisions, runs, pipeline triggers and unresolved effects defer closure.
+3. Configure the authenticated n8n action `clickup.triage.close` at `/webhook/trimtab-clickup-close` with the shared header token and signing secret. It takes an empty payload and a target with `replyId`, `taskId`, `listId`, `requestRevision`, `version` and `closeStatus`. Keep undo and read-only flags off. Only Trimtab can propose this action through the verified path. Grant the capability only to `trimtab`. Start with a queued policy rule. To allow automatic execution after qualification, use an explicit rule such as `{ match: clickup.triage.close, tier: T2, decision: allow, reason: Close verified answered requests. }` before broader matches. Keep the reply's own approval rules and [delivery gates](#release-evidence).
+4. The dedicated workflow handles `event: observe` with just `target.taskId` and no write. Return `taskId`, `listId`, `version`, `requestRevision`, `status`, boolean `terminal` and `closeStatus`. Use the one list status of type `closed` or null when ambiguous. Validate the configured list. On `event: execute` require the action ID, read the ticket again and compare every target field before changing its status. Skip a ticket already closed. Reject unknown events. Trimtab requires a separate terminal read for the same ticket, list, revision and target status.
+5. Test a synthetic request on an isolated list first. Confirm the instructions, one comment, no reassignment, one status transition, the final read and a single audited case closure. Repeat with a changed request and a rejected proposal. A missing executor, missing mapping, simulated effect or unresolved response keeps the case open. Review a failure in **Actions & Undo**. If the result is uncertain, check the ticket and reconcile the original attempt before replacing it. To suspend new automatic closures, return the rule to queue and inspect already authorized actions.
+
+The case response includes optional `ticket` with `confirmedAt`, `ticketIssue`, `resolution` with reason, time and action ID, and `requestRevision` after reopening. Case summaries include the last `ticketClose` on this revision. **Reopen case** preserves the audit trail and leaves ClickUp unchanged. Update the ticket and its **Implementation revision** before starting new work. Earlier replies and receipts cannot close the new revision. See [ADR 0065](decisions/0065-case-resolution.md).
 
 ### Ticket attention
 
@@ -451,6 +469,30 @@ Trimtab counts cached input once at its published rate when available. Run histo
 
 With the runner on, Trimtab also decides who acts next ([ADR 0012](decisions/0012-pipelines-as-event-rules.md)). [`pipelines/customer-request.yaml`](../pipelines/customer-request.yaml) is a list of rules: when something happens on a case (a mail arrives, an action is carried out or rejected, a pull request is reviewed or merged), start a run of a given agent with a given task. The engine reads these events from the audit log, so a restart misses nothing. A case runs one agent at a time; later triggers wait, and a case stops after `maxRunsPerCase` runs so a person can take over. The case page shows the stage and every rule that fired, with what came of it; approvers can pause and resume a case's pipeline there. The pipeline says who acts; the policy still says what they may do, and mails to customers and merges still wait for a person. Validate the file with `npm run trimtab -- pipeline check`.
 
+## Decision readiness
+
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="images/decision-states-phone-dark.png">
+  <source media="(max-width: 600px)" srcset="images/decision-states-phone-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="images/decision-states-dark.png">
+  <img alt="Three open cases. A reviewer is running, a revision is pending and only one case needs a decision." src="images/decision-states-light.png">
+</picture>
+
+After applying migration 052, use `GET /api/actions?status=queued&readyOnly=true` to list decisions that have cleared workflow checks. The limit applies after evaluating holds. The console narrows those decisions to the current approver. Auditors can follow ready decisions in read-only mode. Case counts represent work ready for the team. The unfiltered queued list and case actions retain held proposals with `decisionHold.kind` and `decisionHold.reason`.
+
+**Edit first** and its keyboard shortcut are unavailable for merges, verified ticket closures, guided writes, worker commands and staging changes. Request a new proposal when a source revision, reviewed commit or intended destination changes.
+
+| What the case shows | What happens next |
+| --- | --- |
+| Awaiting review | The current PR commit or plan revision needs an automated verdict. A finished run alone cannot release the decision. |
+| Changes requested | Review the feedback in the case. A different commit must clear the applicable checks. |
+| On hold | Check the reason. A stale target or an expired approval requires a new proposal. Reject an obsolete worker command on its case before requesting a replacement. |
+| Waiting for another approver | An eligible second person can review the same revision. |
+
+Use **Request changes** with instructions to return the exact merge. On an existing `github.pr.merge`, the workflow receives the rejected action with the instructions in `decision.comment`. A blank rejection ends that decision without revision instructions. On a native PR, Trimtab records the review and the configured pipeline can start rework. **Approve this commit** records review feedback; when only an automated reviewer requested changes on the current commit (and no human requested changes), an approver can approve that commit to override the automated findings and unlock merge queueing. Only **Authorize merge** approves the merge action.
+
+If GitHub accepts only a conversation comment, Trimtab retains the requested verdict for new change requests. For an older **Comment only** entry, open **Leave pull request feedback**, select **Use earlier feedback**, check the text against the current commit and choose **Request changes**. This sends a new request. No historical comment is reinterpreted automatically. See [ADR 0066](decisions/0066-decision-readiness.md).
+
 ## Execution
 
 Use `TRIMTAB_REQUIRED_REAL_ACTIONS` to require real connectors for a comma-separated list of exact types. Missing connectors hold approved work, including the corresponding undo types. See `GET /api/execution/holds` and the catalog. Audit completion mode is `real`, `internal` or `simulated`. Internal plan actions still advance the pipeline. An all-simulation demo can advance on simulated results. A mixed installation or one with strict requirements ignores simulated external completions.
@@ -560,6 +602,9 @@ All routes are under `/api`. Agents authenticate with `Authorization: Bearer <to
 | `POST` · `DELETE` | `/context-packs` · `/context-packs/:name` | admin | Publish a new immutable context pack version (tenant-wide or repo-scoped) or archive an active pack, audited with SHA-256 digest |
 | `GET` | `/cockpit` | auditor | Decisions, managed runs, recent external outcomes, 24h spend and budget, paused agents and 30-day delivery metrics |
 | `GET` | `/cases` | auditor | [Case activity](#case-activity), action counts and release status |
+| `POST` | `/cases/:id/ticket/check` | approver | Refresh the [linked ticket observation](#answered-feature-requests) |
+| `POST` | `/cases/:id/ticket/close` | approver | Review a previous answer and propose closure with `replyId` and the observed `version` |
+| `POST` | `/cases/:id/reopen` | approver | Start a new revision with the current resolution's `actionId` |
 | `GET` | `/cases/:id/history` | auditor | [Work history](#work-history) and current step controls |
 | `POST` | `/cases/:id/step-control` | approver | [Hold or resume new starts](#hold-new-starts) on one case and step |
 | `GET` | `/cases/:id` · `/cases/:id/actions` · `/cases/:id/artifacts` · `/cases/:id/verifications` | auditor | Case details, actions, structured Git/ticket artifacts, and verification evidence (checks, diff stats, preview URLs, screenshots) |
@@ -570,6 +615,7 @@ All routes are under `/api`. Agents authenticate with `Authorization: Bearer <to
 | `POST` | `/cases/:id/restart` | admin | Cancel active managed runs, unpause the case pipeline, optionally reject queued actions and start a fresh run (`agentId`, `task`, `repo`, `clearQueued`). External workflows keep running. |
 | `DELETE` | `/cases/:id` | admin | Delete a case and its operational rows while preserving the append-only audit log (`case.deleted`); refuses cases that activated a policy version |
 | `GET` · `POST` | `/pull-requests/:id/inspect` · `/review` | auditor · approver | Inspect files, commits and checks. Use `?patches=false` for a summary. Post `verdict` (`comment`, `approve` or `changes_requested`), `body` and the displayed `headSha` for formal reviews. Check the returned `kind` for a comment fallback. |
+| `POST` | `/pull-requests/:id/merge-proposal` | approver | Queue a governed `pr.merge` action for the open pull request's current `headSha` once review and merge gates are clear (optional `method`: `merge`, `squash` or `rebase`). Always waits for explicit human approval. |
 | `GET` · `POST` | `/cases/:id/runs` | auditor · approver | A case's agent runs; start one (`agentId`, `task`, optional `repo`) |
 | `GET` | `/external-runs/capabilities` | registered agent | Check the reporting version and authenticated reporter before opening a case. |
 | `GET` · `POST` | `/cases/:id/external-runs` | auditor · registered agent | Read observed attempts or [report a snapshot](#external-run-reports). Reports start no jobs and supply no decision or verification evidence. |

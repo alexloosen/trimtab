@@ -25,6 +25,7 @@ The name comes from the trim tab, the small flap on a rudder that keeps a large 
 | **Policy** | A declarative rule, versioned as YAML, with an author and an approval. The policy version is recorded with every action, which shows where accountability moved to. |
 | **Pipeline** | A state machine over cases, e.g. "customer request → release". State lives in the database and survives any restart. There are no waiting processes. |
 | **Case** | One request or ticket, which can span several workflow executions. Its actions, artifacts, runs and approvals stay together. |
+| **Decision readiness** | A queued action can still depend on automated review or another approver. [Inbox](reference.md#decision-readiness) shows decisions ready for you. The case shows what is waiting and why. |
 | **External run** | An attempt reported by an external workflow. Its credential identifies the reporter, who can name an agent and stage, report measurements or explain a skip. Observations cannot approve work or supply verification evidence. [Separate proposals and checks](reference.md#external-run-reports) can identify the attempt that produced them. |
 | **Step coverage** | Evidence from the latest run linked to a [selected n8n node](workers.md#discover-existing-steps). A tested connection starts unverified. A report shows observation, a grant shows control over starts and real execution of the matching policy action shows enforcement for that write. Other paths remain outside that evidence. |
 | **Contact lost** | A running workflow missed the expected confirmations. Its last stage remains visible and the outcome is unknown. A declared wait can stay open through a long approval. Check the [source execution](reference.md#case-activity) before starting more work. |
@@ -43,6 +44,10 @@ A tenant can share its policy, audit chain and administrators across several pro
 The deployment owner can require two people to approve particular operations, even when policy normally permits them automatically. The first approval records a vote and leaves the proposal waiting. A second eligible person must approve the same revision before it can run. An edit clears the vote. Policy changes always require an independent administrator in a restricted tenant.
 
 ## Case content and audit evidence
+
+**Open** and **Closed** describe the request. An open request may have no running work, or two workers may be active at once. The steps beside the case title show current activity. A linked ticket has its own status and confirmation time. A review tag alone leaves its status unknown.
+
+For an [answered feature request](reference.md#answered-feature-requests), the worker can explain an existing feature and flag the answer for closure. Closing the ticket is a separate policy decision. A confirmed terminal read lets Trimtab close the case. Reopening preserves the previous decision and begins a new revision.
 
 The overview answers two questions. **Current activity** shows the latest evidence for each open attempt. **Work history** shows the order of agent stages, decisions and outcomes. An authenticated reporter may name an agent and a runtime. That name is reported context. A signed-in person's votes, notes and reviews appear under **My decisions**. Use **Audit Timeline** to inspect individual reports and policy evaluations.
 

@@ -68,6 +68,8 @@ One short record per decision a newcomer would otherwise question. Records are n
 | [0062](0062-shared-ticket-workers.md) | Share a ticket across workers and bind retries to the original proposal | Accepted |
 | [0063](0063-workflow-step-evidence.md) | Verify coverage on the selected n8n step | Accepted |
 | [0064](0064-implementation-scheduler.md) | Keep n8n as the implementation scheduler | Accepted |
+| [0065](0065-case-resolution.md) | Verify answered requests before closing a case | Accepted |
+| [0066](0066-decision-readiness.md) | Separate queued proposals from decisions ready for a person | Accepted |
 
 ## Template
 

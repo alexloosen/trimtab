@@ -43,6 +43,7 @@ export class CallbackService {
   readonly #options: CallbackOptions;
   #timer: ReturnType<typeof setInterval> | undefined;
   #working: Promise<void> | undefined;
+  #kickedWhileWorking = false;
 
   constructor(pool: Pool, options: CallbackOptions = DEFAULT_CALLBACK_OPTIONS) {
     this.#pool = pool;
@@ -105,19 +106,32 @@ export class CallbackService {
     };
   }
 
-  /** Polls now and then every `pollMs`; a pass never overlaps the previous one. */
+  /** Polls now and then every `pollMs`, plus immediately whenever `kick()` is called. */
   start(): void {
     if (this.#timer || !this.#options.sender) return;
-    const run = () => {
-      if (this.#working) return;
-      this.#working = this.runOnce()
-        .catch(this.#options.onError)
-        .finally(() => {
-          this.#working = undefined;
-        });
-    };
-    this.#timer = setInterval(run, this.#options.pollMs);
-    run();
+    this.#timer = setInterval(() => this.kick(), this.#options.pollMs);
+    this.kick();
+  }
+
+  /** Triggers an immediate callback pass without overlapping one already in progress. */
+  kick(): void {
+    if (!this.#timer || !this.#options.sender) return;
+    if (this.#working) {
+      this.#kickedWhileWorking = true;
+      return;
+    }
+    this.#working = (async () => {
+      try {
+        do {
+          this.#kickedWhileWorking = false;
+          await this.runOnce();
+        } while (this.#kickedWhileWorking);
+      } catch (error) {
+        this.#options.onError(error);
+      } finally {
+        this.#working = undefined;
+      }
+    })();
   }
 
   async stop(): Promise<void> {

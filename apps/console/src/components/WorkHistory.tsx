@@ -84,6 +84,7 @@ function DirectProposal({ action }: { action: Action }) {
 
 const labels = {
   'case.opened': 'Opened case', 'case.restarted': 'Restarted case', 'case.note': 'Steering note',
+  'case.closed': 'Closed case', 'case.reopened': 'Reopened case',
   'pipeline.paused': 'Paused Trimtab pipeline', 'pipeline.resumed': 'Resumed Trimtab pipeline',
   'external_run.reconciled': 'Confirmed worker stopped',
   'worker_command.requested': 'Command ready for worker', 'worker_command.acknowledged': 'Worker acknowledged command',
@@ -159,7 +160,9 @@ function describe(event: CaseHistoryEvent, sources: Sources) {
   }
   const action = sources.actions.get(subjectId);
   const pull = sources.pulls.get(subjectId);
-  const decision = kind === 'action.executed' && action && isWorkerAction(action.type) ? 'Authorized for delivery'
+  const decision = event.verdict === 'changes_requested' ||
+    (kind === 'action.rejected' && action?.type === 'github.pr.merge' && actor.type === 'human' && event.comment) ? 'Changes requested'
+    : kind === 'action.executed' && action && isWorkerAction(action.type) ? 'Authorized for delivery'
     : kind === 'pull_request.review' && event.verdict
     ? 'PR review · ' + event.verdict.replaceAll('_', ' ') : labels[kind];
   const what = action ? actionName(action) : pull ? '#' + pull.number : event.step;

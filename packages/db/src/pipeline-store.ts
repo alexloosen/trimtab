@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { caseAcceptsWork } from './case-resolution-store.ts';
 import {
   NotFoundError,
   PIPELINE,
@@ -95,12 +96,13 @@ async function insertTrigger(client: PoolClient, fired: FiredRule): Promise<void
   const state = await client.query<{ paused: boolean; waiting: boolean }>(
     `SELECT c.pipeline_paused_at IS NOT NULL AS paused,
             EXISTS (SELECT 1 FROM pipeline_triggers t WHERE t.case_id = c.id AND t.rule = $2 AND t.status = 'pending') AS waiting
-     FROM cases c WHERE c.id = $1`,
+     FROM cases c WHERE c.id = $1 FOR KEY SHARE`,
     [fired.caseId, fired.rule],
   );
   const { paused, waiting } = state.rows[0] ?? { paused: false, waiting: false };
   const switches = await getSwitches(client);
-  const reason = switches.halt ? HALTED : switches.pipeline ? PIPELINE_PAUSED : paused ? PAUSED : waiting && !fired.proposeType ? ALREADY_WAITING : null;
+  const reason = !await caseAcceptsWork(client, fired.caseId) ? 'Case closed or awaiting closure'
+    : switches.halt ? HALTED : switches.pipeline ? PIPELINE_PAUSED : paused ? PAUSED : waiting && !fired.proposeType ? ALREADY_WAITING : null;
   const inserted = await client.query<TriggerRow>(
     `INSERT INTO pipeline_triggers (id, case_id, pipeline_version, rule, stage, agent_id, task, event, event_seq, status, reason, propose_type, reviewed_pull)
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)

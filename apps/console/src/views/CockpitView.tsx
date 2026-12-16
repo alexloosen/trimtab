@@ -6,6 +6,7 @@ import { Empty, ErrorNote, PageHeader } from '../components/page.tsx';
 import { PlusIcon } from '../components/ui/Icons.tsx';
 import { Time } from '../components/values.tsx';
 import { LiveCases } from '../components/CaseActivity.tsx';
+import { MotionPreference, CaseStatusLabel } from '../components/CaseSignals.tsx';
 import { activeCount } from '../lib/case-progress.ts';
 import { useRefresh } from '../lib/refresh.ts';
 import { useResource, type Resource } from '../lib/resource.ts';
@@ -28,6 +29,7 @@ export function CockpitView({ queueRes }: { queueRes: Resource<Action[]> }) {
 
   const overview = overviewRes.data;
   const queued = queueRes.data ?? [];
+  const critical = queued.filter(action => action.riskTier === 'T3').length;
   const cases = casesRes.data ?? [];
   const outcomes = [
     ...(overview?.recentRuns ?? []).map(run => ({
@@ -39,7 +41,7 @@ export function CockpitView({ queueRes }: { queueRes: Resource<Action[]> }) {
       label: [run.reportedAgent ?? 'Workflow', run.stage, 'via ' + run.reporterId].filter(Boolean).join(' · '),
     })),
   ].sort((a, b) => Date.parse(b.at) - Date.parse(a.at)).slice(0, 8);
-  const caseTitles = new Map(cases.map((c) => [c.id, c.title]));
+  const casesById = new Map(cases.map(c => [c.id, c]));
   const linkedDecisions = new Set(cases.filter(c => c.attention?.nextDecisionId).map(c => c.id));
   const covered = !casesRes.error && queued.length > 0 && queued.every(action => linkedDecisions.has(action.caseId));
 
@@ -55,6 +57,7 @@ export function CockpitView({ queueRes }: { queueRes: Resource<Action[]> }) {
         subtitle={queued.length ? 'Review waiting work and resolve blockers.' : 'Start a case or check work in progress.'}
         actions={
           <div className="row" style={{ gap: 8 }}>
+            <MotionPreference />
             {queued.length > 0 && (
               <a href="#/inbox" className="button primary">
                 Review inbox ({queued.length})
@@ -112,7 +115,7 @@ export function CockpitView({ queueRes }: { queueRes: Resource<Action[]> }) {
       <div className="stack">
         {!covered && <section className="card cockpit-panel">
           <div className="row-between" style={{ marginBottom: 10 }}>
-            <h2>Waiting for review ({queued.length})</h2>
+            <h2>Ready for decision ({queued.length})</h2>
             {queued.length > 0 && (
               <a className="small" href="#/inbox">
                 Open Decision Inbox →
@@ -136,7 +139,7 @@ export function CockpitView({ queueRes }: { queueRes: Resource<Action[]> }) {
                         <Time iso={action.createdAt} />
                       </span>
                     </div>
-                    <div className="small">{caseTitles.get(action.caseId) ?? 'Case'}</div>
+                    <div className="small">{casesById.get(action.caseId)?.title ?? 'Case'}</div>
                   </a>
                 </li>
               ))}
@@ -150,7 +153,9 @@ export function CockpitView({ queueRes }: { queueRes: Resource<Action[]> }) {
               <h2>Recent outcomes</h2>
               {outcomes.length === 0 && <p className="muted small">No completed runs yet.</p>}
               <ul className="cockpit-list">
-                {outcomes.map(run => (
+                {outcomes.map(run => {
+                  const item = casesById.get(run.caseId);
+                  return (
                   <li key={run.id} className="cockpit-list-item">
                     <a href={`#/cases/${run.caseId}`} className="cockpit-item-link">
                       <div className="row">
@@ -161,10 +166,14 @@ export function CockpitView({ queueRes }: { queueRes: Resource<Action[]> }) {
                         <span className="spacer" />
                         <span className="small muted"><Time iso={run.at} /></span>
                       </div>
-                      <div className="small muted">{caseReference(run.caseNumber)} · {run.caseTitle}</div>
+                      <div className="small muted">
+                        {item && <CaseStatusLabel status={item.status} />}
+                        {' '}{caseReference(run.caseNumber)} · {run.caseTitle}
+                      </div>
                     </a>
                   </li>
-                ))}
+                  );
+                })}
               </ul>
             </section>
 
@@ -173,9 +182,9 @@ export function CockpitView({ queueRes }: { queueRes: Resource<Action[]> }) {
               <div className="cockpit-stats">
                 <a href="#/inbox" className="card cockpit-stat">
                   <span className="cockpit-stat-label">Waiting for decision</span>
-                  <span className="cockpit-stat-value">{overview.queuedActionsCount}</span>
+                  <span className="cockpit-stat-value">{queueRes.data ? queued.length : '–'}</span>
                   <span className="cockpit-stat-sub muted small">
-                    {overview.queuedT3Count > 0 ? `${overview.queuedT3Count} critical (T3)` : 'No critical T3 blockers'}
+                    {!queueRes.data ? 'Loading inbox' : critical > 0 ? `${critical} critical (T3)` : 'No critical T3 blockers'}
                   </span>
                 </a>
 
@@ -234,6 +243,7 @@ export function CockpitView({ queueRes }: { queueRes: Resource<Action[]> }) {
                       <li key={c.id} className="cockpit-list-item">
                         <a href={`#/cases/${c.id}`} className="cockpit-item-link">
                           <div className="row" style={{ gap: 8 }}>
+                            <CaseStatusLabel status={c.status} />
                             <code className="muted">{caseReference(c.number)}</code>
                             <strong>{c.title}</strong>
                             <span className="spacer" />

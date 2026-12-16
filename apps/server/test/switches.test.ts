@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -58,9 +57,10 @@ afterEach(async () => {
 const propose = (type = 'ticket.create', agentId = 'clarifier') =>
   services.actions.propose({ ...api.actionBody(caseId, { type }), agentId } as never);
 
+let messageNumber = 0;
 function customerMail(): IncomingMessage {
   return {
-    messageId: `${randomUUID()}@customer.example`,
+    messageId: `switch-test-${++messageNumber}@customer.example`,
     inReplyTo: null,
     references: [],
     from: { address: 'maria@customer.example', name: 'Maria' },

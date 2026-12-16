@@ -1,17 +1,19 @@
 import type { Action, JsonObject, PlanGuidelineCheck, PlanReviewGate, PullRequestWithEvents } from '@trimtab/core';
-import { fieldsOf, isWorkerAction } from '@trimtab/core/domain';
+import { fieldsOf, isMergeType, isWorkerAction, mergeCommit, shortSha } from '@trimtab/core/domain';
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../api.ts';
+import { humanActionTitle } from '../lib/case-progress.ts';
 import { useRefresh } from '../lib/refresh.ts';
 import { useResource } from '../lib/resource.ts';
 import { AmendForm } from './AmendForm.tsx';
-import { canWork, useSession } from '../lib/session.ts';
+import { canAmendProposal, canWork, needsIndependentApprover, useSession } from '../lib/session.ts';
+import { useToast } from './ui/Toast.tsx';
 import { StatusBadge, TierBadge } from './badges.tsx';
 import { PolicyChangeDiff } from './PolicyDiff.tsx';
 import { ActionPullRequestPreview } from './PullRequestInspector.tsx';
 import { VerificationEvidence } from './VerificationEvidence.tsx';
 import { ActorName, Time } from './values.tsx';
-import { Fields, ProposedContent } from './ActionFields.tsx';
+import { ExpandableText, Fields, ProposedContent } from './ActionFields.tsx';
 
 function text(value: unknown): string | null {
   return typeof value === 'string' && value !== '' ? value : null;
@@ -251,9 +253,40 @@ function ActionContent({
       );
     }
   }
-  if ((action.type === 'pr.merge' || action.type === 'github.pr.merge' || action.type === 'pr.comment' || action.type === 'pr.review') &&
+  if (action.type.startsWith('clickup.triage.') && (text(action.payload.comment) || text(action.target.taskId))) {
+    const taskName = text(action.target.taskName);
+    const taskId = text(action.target.taskId);
+    const taskUrl = text(action.target.taskUrl);
+    const scopeReason = text(action.payload.scopeReason);
+    const comment = text(action.payload.comment);
+    return (
+      <div className="triage-preview stack-sm">
+        {(taskName || taskId) && (
+          <div className="row small">
+            <span className="muted">ClickUp ticket</span>
+            {taskUrl && /^https?:\/\//i.test(taskUrl) ? (
+              <a href={taskUrl} target="_blank" rel="noreferrer"><strong>{taskName ?? taskId}</strong> ↗</a>
+            ) : (
+              <strong>{taskName ?? taskId}</strong>
+            )}
+          </div>
+        )}
+        {scopeReason && <p className="small" style={{ margin: 0 }}>{scopeReason}</p>}
+        {comment && (
+          <div className="triage-comment">
+            <span className="label">Ticket comment</span>
+            <ExpandableText text={comment} maxChars={380} maxLines={6} label="full comment" />
+          </div>
+        )}
+      </div>
+    );
+  }
+  if ((isMergeType(action.type) || action.type === 'pr.comment' || action.type === 'pr.review') &&
       typeof action.target.repo === 'string' && typeof action.target.pr === 'number') {
     const method = action.type === 'pr.merge' ? text(action.payload.method) : null;
+    const summary = action.type === 'github.pr.merge' ? text(action.payload.summary) : null;
+    const commit = mergeCommit(action);
+    const base = text(action.target.base) ?? matchedPull?.base ?? null;
     return (
       <div className="stack">
         <ActionPullRequestPreview
@@ -263,15 +296,20 @@ function ActionContent({
           pull={matchedPull}
           compact={!unifiedPr}
         />
-        {action.type === 'pr.merge' ? (
+        {isMergeType(action.type) ? (
           <>
-            <p>Merge <code>{text(action.target.headSha) ?? 'unknown commit'}</code> into <code>{text(action.target.base) ?? 'unknown base'}</code></p>
-            <VerificationEvidence caseId={action.caseId} compact />
-            {method && (
-              <p className="muted small">
-                Merge method: <code>{method}</code>
-              </p>
+            {summary && (
+              <div className="merge-summary">
+                <span className="label">Change summary</span>
+                <ExpandableText text={summary} maxChars={360} maxLines={6} label="full summary" />
+              </div>
             )}
+            <p className="small muted" style={{ margin: 0 }}>
+              Merge <code title={commit ?? undefined}>{commit ? shortSha(commit) : 'unknown commit'}</code>
+              {base && <> into <code>{base}</code></>}
+              {method && <> · method <code>{method}</code></>}
+            </p>
+            <VerificationEvidence caseId={action.caseId} compact />
           </>
         ) : (
           <ProposedContent target={action.target} payload={action.payload} />
@@ -349,31 +387,71 @@ function isEditableElement(target: EventTarget | null): boolean {
 
 function DecisionForm({
   action,
+  pull,
   onEdit,
+  onInspectRuns,
   enableShortcuts = false,
   reviewBlockedReason = null,
 }: {
   action: Action;
+  pull: PullRequestWithEvents | null;
   onEdit: () => void;
+  onInspectRuns?: () => void;
   enableShortcuts?: boolean;
   reviewBlockedReason?: string | null;
 }) {
   const { user } = useSession();
   const { bump } = useRefresh();
+  const toast = useToast();
   const [comment, setComment] = useState('');
-  const [busy, setBusy] = useState<'approve' | 'reject' | null>(null);
+  const [busy, setBusy] = useState<'approve' | 'reject' | 'changes' | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const mayApprove = canWork(user, 'approver', action.repository);
   // Four eyes (ADR 0019): the server refuses it too, and also for anyone who changed it earlier.
-  const own = (action.riskTier === 'T3' || action.firstApprovalBy !== undefined) &&
-    [action.requestedBy, action.amendment?.by].some((actor) => actor?.type === 'human' && actor.id === user.id);
+  const own = needsIndependentApprover(user, action);
   const approveDisabled = own || (!!action.firstApprovalBy && action.firstApprovalBy === user.id) || reviewBlockedReason !== null;
-  // What Trimtab proposes for a person is rejected and asked for again, not changed.
-  const amendable = action.requestedBy === null;
+  const merge = isMergeType(action.type);
+  const amendable = canAmendProposal(action) && !reviewBlockedReason;
+  // The workflow interprets rejection with a note as revision instructions.
+  const revisionNote = action.type === 'github.pr.merge' && !!comment.trim();
+  const reviewHoldOnly = action.decisionHold?.kind === 'review' || (reviewBlockedReason !== null && !action.decisionHold);
+  const canRequestChanges = Boolean(
+    merge &&
+    pull &&
+    pull.state === 'open' &&
+    pull.headSha &&
+    pull.headSha === mergeCommit(action) &&
+    !pull.changesRequested &&
+    pull.reviewStatus !== 'changes_requested' &&
+    (!reviewBlockedReason || reviewHoldOnly),
+  );
+  const earlierFeedback = canRequestChanges
+    ? pull?.events
+        .findLast(
+          event => event.kind === 'comment' && !event.verdict && !event.fromTrimtab && event.author === user.id && Boolean(event.body?.trim()),
+        )
+        ?.body?.replace(/^Comment only · /, '').trim() || undefined
+    : undefined;
+
+  async function requestChanges() {
+    if (!mayApprove || busy || !pull?.headSha || !comment.trim() || !canRequestChanges) return;
+    setBusy('changes');
+    setError(null);
+    try {
+      const posted = await api.submitPullRequestReview(pull.id, { verdict: 'changes_requested', headSha: pull.headSha, body: comment.trim() });
+      if (posted.startedRevision === 'trimtab') toast.success('Changes requested. Trimtab started the implementer on this pull request.');
+      else if (posted.routedToWorkflow) toast.success('Changes requested. The merge was returned to the workflow.');
+      else toast.success('Changes requested on pull request.');
+      bump();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+      setBusy(null);
+    }
+  }
 
   async function decide(approve: boolean) {
-    if (!mayApprove || busy !== null) return;
+    if (!mayApprove || busy !== null || (!approve && revisionNote)) return;
     if (approve && approveDisabled) return;
     setBusy(approve ? 'approve' : 'reject');
     setError(null);
@@ -393,7 +471,7 @@ function DecisionForm({
   const handlerRef = useRef<(event: KeyboardEvent) => void>(() => {});
   useEffect(() => {
     handlerRef.current = (event: KeyboardEvent) => {
-      if (!enableShortcuts || !mayApprove || busy !== null || event.repeat || document.querySelector('[aria-modal="true"]')) return;
+      if (!enableShortcuts || !mayApprove || busy !== null || reviewBlockedReason || event.repeat || document.querySelector('[aria-modal="true"]')) return;
       if (event.metaKey || event.ctrlKey || event.altKey || isEditableElement(event.target)) return;
       const key = event.key.toLowerCase();
       if (key === 'a' && !approveDisabled) {
@@ -420,9 +498,35 @@ function DecisionForm({
     return <p className="hint">{user.projects ? 'You have read-only access to this project.' : `Waiting for an approver. As an ${user.role}, you can follow it but not decide.`}</p>;
   }
 
+  if (action.decisionHold?.kind === 'changes_requested' || action.decisionHold?.kind === 'blocked') {
+    return <p className="hint">{reviewBlockedReason}</p>;
+  }
+
+  const prShowsBlocker = Boolean(merge && pull && pull.state === 'open' && pull.reviewGate?.blocked);
+
   return (
     <div className="decision">
-      {reviewBlockedReason && <p className="hint">{reviewBlockedReason}</p>}
+      {reviewBlockedReason && (
+        prShowsBlocker ? (
+          action.decisionHold?.stalled && onInspectRuns && (
+            <div className="row-between small muted">
+              <span>Merging is held until automated review records a verdict.</span>
+              <button type="button" className="button small" onClick={onInspectRuns}>
+                Inspect reviewer run
+              </button>
+            </div>
+          )
+        ) : (
+          <div className={action.decisionHold?.stalled ? 'callout warn small row-between' : 'hint row-between'}>
+            <span>{reviewBlockedReason}</span>
+            {action.decisionHold?.stalled && onInspectRuns && (
+              <button type="button" className="button small" onClick={onInspectRuns}>
+                Inspect reviewer run
+              </button>
+            )}
+          </div>
+        )
+      )}
       {action.firstApprovalBy !== undefined && <p className="callout" role="status">
         {action.firstApprovalBy
           ? `${action.firstApprovalBy} approved this revision. One other person must approve before it can run.`
@@ -430,32 +534,41 @@ function DecisionForm({
         {' '}Editing starts the approval process again.
       </p>}
       {own && <p className="hint">You asked for or changed this critical action, so another person must approve it. You can still reject it.</p>}
-      <label className="small" htmlFor={`comment-${action.id}`}>
-        {action.type === 'pr.merge' || action.type === 'github.pr.merge'
-          ? 'Merge decision note (optional)' : 'Decision note (optional)'}
-      </label>
+      <div className="row-between">
+        <label className="small" htmlFor={`comment-${action.id}`}>
+          {merge ? 'Decision note or requested changes' : 'Decision note (optional)'}
+        </label>
+        {earlierFeedback && !comment && (
+          <button type="button" className="link-button small" disabled={busy !== null} onClick={() => setComment(earlierFeedback)}>
+            Use earlier comment
+          </button>
+        )}
+      </div>
       <textarea
         id={`comment-${action.id}`}
-        placeholder="Saved with your decision and shared with the workflow."
+        placeholder={merge ? 'Write revision instructions to request changes, or leave blank to approve or reject.' : 'Optional note saved with your decision.'}
         rows={2}
         value={comment}
         onChange={(event) => setComment(event.target.value)}
         disabled={busy !== null}
       />
       <div className="decision-buttons">
-        <button
+        {!reviewBlockedReason && <button
           type="button"
           className="button primary"
           onClick={() => void decide(true)}
           disabled={busy !== null || approveDisabled}
-          title={reviewBlockedReason ?? undefined}
         >
-          {busy === 'approve' ? 'Approving…' : action.type === 'pr.merge' || action.type === 'github.pr.merge' ? 'Authorize merge' : 'Approve'}
+          {busy === 'approve' ? 'Approving…' : merge ? 'Authorize merge' : 'Approve'}
           {enableShortcuts && !approveDisabled && <kbd className="kbd-hint">A</kbd>}
-        </button>
-        <button type="button" className="button danger" onClick={() => void decide(false)} disabled={busy !== null}>
+        </button>}
+        {canRequestChanges && <button type="button" className="button" onClick={() => void requestChanges()}
+          disabled={busy !== null || !comment.trim()}>
+          {busy === 'changes' ? 'Requesting…' : 'Request changes'}
+        </button>}
+        <button type="button" className="button danger" onClick={() => void decide(false)} disabled={busy !== null || revisionNote}>
           {busy === 'reject' ? 'Rejecting…' : 'Reject'}
-          {enableShortcuts && <kbd className="kbd-hint">R</kbd>}
+          {enableShortcuts && !revisionNote && !reviewBlockedReason && <kbd className="kbd-hint">R</kbd>}
         </button>
         {amendable && (
           <button type="button" className="button" onClick={onEdit} disabled={busy !== null}>
@@ -467,6 +580,17 @@ function DecisionForm({
           as <ActorName actor={{ type: 'human', id: user.id }} />
         </span>
       </div>
+      <p className="muted small decision-guide">
+        {merge
+          ? reviewBlockedReason
+            ? action.type === 'github.pr.merge'
+              ? 'Merging waits for automated review. Write feedback above to request changes, or leave blank and reject to stop the workflow.'
+              : 'Merging waits for automated review. You can still request changes above or reject this merge proposal.'
+            : action.type === 'github.pr.merge'
+              ? 'Authorize merge merges this PR · Request changes sends your note back to the agent · Leave blank and reject to stop without merging.'
+              : 'Authorize merge merges this PR · Request changes asks for a revision · Reject declines merging.'
+          : 'Approve carries out this action · Reject declines it and removes it from your inbox.'}
+      </p>
       {error && (
         <p className="error-note" role="alert">
           {error}
@@ -500,18 +624,21 @@ export function ActionCard({
   enableShortcuts = false,
   pullRequests,
   unifiedPr = false,
+  onInspectRuns,
 }: {
   action: Action;
   caseTitle?: string;
   enableShortcuts?: boolean;
   pullRequests?: PullRequestWithEvents[];
   unifiedPr?: boolean;
+  onInspectRuns?: () => void;
 }) {
   const { version } = useRefresh();
   const [editing, setEditing] = useState(false);
   const isEditing = editing && action.status === 'queued';
+  const merge = isMergeType(action.type);
   const isPrAction =
-    (action.type === 'pr.merge' || action.type === 'github.pr.merge' || action.type === 'pr.comment' || action.type === 'pr.review') &&
+    (merge || action.type === 'pr.comment' || action.type === 'pr.review') &&
     typeof action.target.repo === 'string' &&
     typeof action.target.pr === 'number';
   const fetchedPulls = useResource(
@@ -529,27 +656,33 @@ export function ActionCard({
     isPlanAction && action.status === 'queued' ? 5000 : undefined,
   );
   const planGate = isPlanAction ? (planGateRes.data ?? null) : null;
-  const reviewBlockedReason =
-    action.type === 'pr.merge' && (!action.target.headSha || !action.target.base ||
-      (matchedPull && (matchedPull.headSha !== action.target.headSha || matchedPull.base !== action.target.base)))
+  const reference = action.type === 'pr.merge' ? action.target.base : action.target.branch;
+  const reviewBlockedReason = action.decisionHold?.reason ?? (
+    merge && (!mergeCommit(action) || !reference || (matchedPull && (matchedPull.headSha !== mergeCommit(action) ||
+      matchedPull.state !== 'open' || (action.type === 'pr.merge' ? matchedPull.base : matchedPull.head) !== reference)))
       ? 'This proposal needs a fresh review and a new merge request for the current commit.'
-      : action.type === 'pr.merge' && (action.waitingForReview || matchedPull?.reviewStatus === 'changes_requested') && !matchedPull?.reviewGate?.blocked
-      ? 'Waiting for review. Check the pull request before merging.'
-      : action.type === 'pr.merge' && matchedPull?.reviewGate?.blocked
+      : merge && (matchedPull?.changesRequested || matchedPull?.reviewStatus === 'changes_requested')
+      ? 'Changes requested. Waiting for a revised commit.'
+      : merge && matchedPull?.reviewGate?.blocked
       ? (matchedPull.reviewGate.reason ?? 'Waiting for automated review to finish before merging.')
+      : merge && action.waitingForReview ? 'Waiting for review. Check the pull request before merging.'
       : isPlanAction && (!planGate || planGateRes.error || planGateRes.loading)
         ? 'Plan review status unavailable. Wait for the current review before approval.'
       : isPlanAction && planGate?.blocked
         ? (planGate.reason ?? 'Waiting for automated plan review before approving.')
-        : null;
+        : null);
+
+  const friendlyTitle = humanActionTitle(action.type);
+  const showRawType = friendlyTitle !== action.type;
 
   return (
     <article className={`card action-card tier-edge-${(action.riskTier ?? 't3').toLowerCase()}`}>
       <header className="action-head">
         <TierBadge tier={action.riskTier} />
-        <code className="action-type">{action.type}</code>
+        <strong className="action-title">{friendlyTitle}</strong>
+        {showRawType && <code className="action-type muted small">{action.type}</code>}
         <span className="muted small">Revision {action.revision}</span>
-        <span className="muted">
+        <span className="muted small">
           by <ActorName actor={{ type: 'agent', id: action.agentId }} />
           {action.requestedBy && (
             <>
@@ -575,7 +708,7 @@ export function ActionCard({
       <blockquote className="agent-reason">
         {/* What Trimtab proposes for a person carries that person's reason, not an agent's. */}
         <span className="label">{action.requestedBy ? 'Reason' : "Agent's reason"}</span>
-        {action.reason}
+        <ExpandableText text={action.reason} maxChars={240} maxLines={4} label="full reason" className="reason-prose" />
       </blockquote>
 
       {isEditing ? (
@@ -585,18 +718,26 @@ export function ActionCard({
       )}
       <AmendmentNote action={action} />
 
-      <div className="policy-note">
-        <span className="label">Policy</span>
-        {action.riskReason ?? 'Not evaluated.'}
-        {action.policyVersion && <code className="policy-version">{action.policyVersion}</code>}
+      <div className="action-governance-meta">
+        <Reversibility type={action.type} suggestion={action.compensation} />
+        <details className="small policy-details">
+          <summary className="muted">
+            Policy: {action.riskReason ?? 'Not evaluated.'}
+          </summary>
+          <p className="small muted" style={{ margin: '6px 0 0' }}>
+            {action.riskReason ?? 'Not evaluated.'}
+            {action.policyVersion && <code className="policy-version">{action.policyVersion}</code>}
+          </p>
+        </details>
       </div>
-      <Reversibility type={action.type} suggestion={action.compensation} />
 
       {action.status === 'queued' ? (
         !isEditing && (
           <DecisionForm
             action={action}
+            pull={matchedPull}
             onEdit={() => setEditing(true)}
+            onInspectRuns={onInspectRuns}
             enableShortcuts={enableShortcuts}
             reviewBlockedReason={reviewBlockedReason}
           />
@@ -604,7 +745,9 @@ export function ActionCard({
       ) : (
         action.decision && (
           <p className="decided muted small">
-            {action.status === 'rejected' ? 'Rejected' : 'Approved'} by{' '}
+            {action.status === 'rejected'
+              ? action.type === 'github.pr.merge' && action.decision.comment ? 'Changes requested' : 'Rejected'
+              : 'Approved'} by{' '}
             <ActorName actor={action.decision.by} /> <Time iso={action.decision.at} />
             {action.decision.comment && <> — “{action.decision.comment}”</>}
           </p>

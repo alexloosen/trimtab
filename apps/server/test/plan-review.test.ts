@@ -182,6 +182,8 @@ test('automated plan-review gate holds notifications and approval until reviewer
   assert.equal(beforeGate.verdict, null);
   const waiting = await gated.actions.withReviewStatus([plan]);
   assert.equal(waiting[0]?.waitingForReview, true);
+  assert.equal((await gated.cases.list()).find(item => item.id === opened.id)?.queuedCount, 0);
+  assert.equal((await gated.cases.cockpit(null)).queuedActionsCount, 0);
 
   await assert.rejects(
     gated.actions.decide(plan.id, { revision: plan.revision, approve: true, by: { type: 'human', id: 'approver' } }),
@@ -218,6 +220,8 @@ test('automated plan-review gate holds notifications and approval until reviewer
   const afterGate = await gated.planReviewGate(plan.id);
   const ready = await gated.actions.withReviewStatus([plan]);
   assert.equal(ready[0]?.waitingForReview, false);
+  assert.equal((await gated.cases.list()).find(item => item.id === opened.id)?.attention?.nextDecisionId, plan.id);
+  assert.equal((await gated.cases.cockpit(null)).queuedActionsCount, 1);
   assert.equal(afterGate.required, true);
   assert.equal(afterGate.blocked, false);
   assert.equal(afterGate.verdict, 'changes_requested');

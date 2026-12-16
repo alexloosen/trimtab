@@ -1,6 +1,11 @@
-import { defaultCatalog, DockerStagingConnector, type ConnectorCatalog, type GithubApi } from '@trimtab/connectors';
-import { DEFAULT_TENANT_ID, normalizeRepoPaths, type PlanReviewGate, type RiskTier } from '@trimtab/core';
-import type { Pool } from '@trimtab/db';
+import { defaultCatalog, DockerStagingConnector, N8nConnector, type ConnectorCatalog, type GithubApi } from '@trimtab/connectors';
+import { TicketService } from './ticket-service.ts';
+import {
+  ConflictError, DEFAULT_TENANT_ID, isMergeType, isWorkerAction, mergeCommit, normalizeRepoPaths, NotFoundError,
+  PermissionError, WORKFLOW_WRITE, type Action, type PlanReviewGate, type RiskTier,
+} from '@trimtab/core';
+import { checkWorkerTarget, getCasePipeline, listAgents, withTransaction, type Pool } from '@trimtab/db';
+import { isGranted } from '@trimtab/policy';
 import { ActionService } from './action-service.ts';
 import { ProjectAccess, type ProjectRules } from './project-access.ts';
 import { WorkflowService } from './workflow-service.ts';
@@ -99,6 +104,7 @@ export interface Services {
   /** Creating the first admin of a fresh installation (ADR 0030). */
   firstAdmin: FirstAdminService;
   cases: CaseService;
+  tickets: TicketService;
   workerCommands: WorkerCommandService;
   workflows: WorkflowService;
   workflowSteps: WorkflowStepService;
@@ -210,10 +216,25 @@ export function createServices(pool: Pool, policy: PolicySource, options: Partia
     ...(options.pipeline ?? DEFAULT_PIPELINE_OPTIONS),
     allowSimulated: !requiredRealActions.length && !catalog.connectors().some(({ connector }) =>
       !['policy', 'worker-commands'].includes(connector.id) && connector.describe().real),
+    checkRuleGrant: async (agentId: string, rule: string, event: string) => {
+      if (agentId !== 'reviewer') return null;
+      const current = await policy.current();
+      if ((event === 'pr.opened' || event === 'pr.updated') && !isGranted(current, agentId, 'pr.review')) {
+        return 'Cannot complete automated review: the active policy does not grant pr.review to reviewer. Grant pr.review under Policy.';
+      }
+      if (event === 'action.queued' && rule === 'review-proposed-plan' && !isGranted(current, agentId, 'plan.review')) {
+        return 'Cannot complete automated plan review: the active policy does not grant plan.review to reviewer. Grant plan.review under Policy.';
+      }
+      return null;
+    },
   };
   const automatedReviewEnabled = () =>
     Boolean(pipelineOptions.pipeline?.rules.some((rule) => rule.run === 'reviewer' && (rule.on === 'pr.opened' || rule.on === 'pr.updated')));
   const runs = new AgentRunService(pool, options.runner ?? DEFAULT_RUNNER_OPTIONS, async () => (await policy.current()).costBudgets, tenantId, projects);
+  const wakeReactive = () => {
+    pipeline.kick();
+    callbacks.kick();
+  };
   const planReviewPolicy = {
     automatedPlanReviewEnabled: (tier: RiskTier | null) => automatedPlanReviewEnabled(pipelineOptions.pipeline, tier),
     hasActiveReviewer: (caseId: string) => runs.hasActiveRun(caseId, 'reviewer'),
@@ -222,10 +243,70 @@ export function createServices(pool: Pool, policy: PolicySource, options: Partia
     protectedMerges: options.config?.config?.protectedMerges,
     automatedReviewEnabled,
     hasActiveReviewer: (caseId) => runs.hasActiveRun(caseId, 'reviewer'),
+    canTrimtabRevise: (pull) => pipeline.canHandleRevision(pull.caseId, pull),
+    onEvent: wakeReactive,
+    reviewerDiagnostics: async (caseId) => {
+      const [caseRuns, casePipe, currentPolicy] = await Promise.all([
+        runs.ofCase(caseId),
+        getCasePipeline(pool, caseId).catch(() => null),
+        policy.current(),
+      ]);
+      const latestRun = caseRuns.find((run) => run.agentId === 'reviewer') ?? null;
+      const reviewerTriggers = casePipe?.triggers.filter((trigger) => trigger.agentId === 'reviewer' && !trigger.proposeType) ?? [];
+      const pendingTrigger = reviewerTriggers.some((trigger) => trigger.status === 'pending');
+      const latestSkippedTrigger = reviewerTriggers.findLast((trigger) => trigger.status === 'skipped') ?? null;
+      const missingGrant = isGranted(currentPolicy, 'reviewer', 'pr.review')
+        ? null
+        : 'Cannot complete automated review: the active policy does not grant pr.review to reviewer. Grant pr.review under Policy.';
+      return {
+        pendingTrigger,
+        missingGrant,
+        latestRun: latestRun
+          ? {
+              status: latestRun.status,
+              createdAt: latestRun.createdAt,
+              finishedAt: latestRun.finishedAt,
+              result: latestRun.result,
+              error: latestRun.error,
+            }
+          : null,
+        latestSkippedTrigger: latestSkippedTrigger
+          ? { createdAt: latestSkippedTrigger.createdAt, reason: latestSkippedTrigger.reason }
+          : null,
+      };
+    },
+    proposeMerge: async (pull, by, method) => {
+      const currentPolicy = await policy.current();
+      const registered = (await listAgents(pool)).filter((agent) => agent.status === 'active');
+      const eligible = registered.filter(
+        (agent) =>
+          isGranted(currentPolicy, agent.id, 'pr.merge') &&
+          (!projects.restricted || projects.agentRepository(agent.id) === pull.repo),
+      );
+      const chosen = eligible.find((agent) => agent.id === 'release') ?? eligible[0];
+      if (!chosen) {
+        throw new PermissionError('No active agent is granted pr.merge in the active policy.');
+      }
+      return actions.proposePullMerge({
+        caseId: pull.caseId,
+        agentId: chosen.id,
+        requestedBy: by,
+        target: { repo: pull.repo, pr: pull.number, base: pull.base, headSha: pull.headSha! },
+        payload: method ? { method } : {},
+        reason: `Merge pull request #${pull.number} into ${pull.base} (queued for approval from console).`,
+      });
+    },
   });
   const { mailer, ...notificationOptions } = options.notifications ?? DEFAULT_NOTIFICATION_OPTIONS;
   const canMail = !!mailer && !consoleOnly;
+  const checkTarget = async (action: Action) => {
+    await delivery.assertAllowed(action);
+    if (isWorkerAction(action.type)) {
+      await withTransaction(pool, client => checkWorkerTarget(client, action.caseId, action.type, action.target, false));
+    }
+  };
   const execution = new ExecutionService(pool, catalog, options.execution ?? DEFAULT_EXECUTION_OPTIONS, {
+    resolveTickets: () => tickets.followUp(),
     checkDelivery: action => delivery.assertAllowed(action),
     retryNotices: async () => {
       if (consoleOnly) return;
@@ -241,8 +322,8 @@ export function createServices(pool: Pool, policy: PolicySource, options: Partia
         .list({ caseId: pullRequest.caseId, status: 'queued' })
         .then((queued) => {
           for (const candidate of queued) {
-            if (candidate.type === 'pr.merge' && candidate.target.repo === pullRequest.repo && candidate.target.pr === pullRequest.number &&
-                candidate.target.headSha === pullRequest.headSha && candidate.target.base === pullRequest.base) {
+            if (isMergeType(candidate.type) && candidate.target.repo === pullRequest.repo && candidate.target.pr === pullRequest.number &&
+                mergeCommit(candidate) === pullRequest.headSha) {
               void approvals.notifyQueued(candidate);
               void chatApprovals.notifyQueued(candidate);
             }
@@ -264,6 +345,7 @@ export function createServices(pool: Pool, policy: PolicySource, options: Partia
         })
         .catch(notificationOptions.onError);
     },
+    onSettled: wakeReactive,
   });
   // Actions and approvals depend on each other (notifications and replies), as do actions and
   // breakers (a held proposal trips one, a trip pauses the agent); the callbacks run later.
@@ -279,21 +361,27 @@ export function createServices(pool: Pool, policy: PolicySource, options: Partia
       void approvals.notifyQueued(action);
       void chatApprovals.notifyQueued(action);
     },
-    shouldNotifyQueued: async (action) => {
-      if (action.type === 'pr.merge' && typeof action.target.repo === 'string' && typeof action.target.pr === 'number') {
-        return !(await pullRequests.isReviewBlocking(action));
+    decisionHold: async (action) => {
+      try {
+        await checkTarget(action);
+      } catch (error) {
+        if (error instanceof ConflictError || error instanceof NotFoundError) return { kind: 'stale', reason: error.message };
+        throw error;
       }
+      if (isMergeType(action.type)) return pullRequests.decisionHold(action);
       if (action.type === 'plan.propose') {
-        return !(await computePlanReviewGate(pool, action, planReviewPolicy)).blocked;
+        const gate = await computePlanReviewGate(pool, action, planReviewPolicy);
+        if (gate.blocked) return { kind: 'review', reason: gate.reason ?? 'Waiting for automated plan review.' };
       }
-      return true;
+      if (action.type === WORKFLOW_WRITE && typeof action.payload.expiresAt === 'string' && Date.parse(action.payload.expiresAt) <= Date.now()) {
+        return { kind: 'expired', reason: 'Write expired. Request a fresh proposal.' };
+      }
+      return null;
     },
-    mergeBlocker: command => pullRequests.protectedMergeBlocker(command),
+    mergeBlocker: async command => (await pullRequests.decisionHold(command))?.reason ?? null,
     beforeApprove: async (action) => {
-      await delivery.assertAllowed(action);
-      if (action.type === 'pr.merge' && typeof action.target.repo === 'string' && typeof action.target.pr === 'number') {
-        await pullRequests.assertMergeAllowed(action);
-      }
+      await checkTarget(action);
+      if (isMergeType(action.type)) await pullRequests.assertMergeAllowed(action);
       if (action.type === 'plan.propose') {
         await assertPlanReviewCompleteForApproval(pool, action, planReviewPolicy);
       }
@@ -326,6 +414,7 @@ export function createServices(pool: Pool, policy: PolicySource, options: Partia
     },
     repeatTripped: (breaker, action) => breakers.repeatTripped(breaker, action),
     decided: (action) => trustRamp.decided(action),
+    onStateChanged: wakeReactive,
     acceptsCallback: (url) => callbacks.accepts(url),
     shadowMode,
   });
@@ -340,7 +429,10 @@ export function createServices(pool: Pool, policy: PolicySource, options: Partia
   });
   const switches = new SwitchService(pool, runs);
   const agents = new AgentService(pool, tenantId);
-  const cases = new CaseService(pool, options.callbacks?.sender?.origin, options.releaseFeed?.repo, projects, runs, execution);
+  const cases = new CaseService(pool, options.callbacks?.sender?.origin, options.releaseFeed?.repo, projects, runs, execution, actions);
+  const ticketConnector = catalog.connectors().map(entry => entry.connector)
+    .find((connector): connector is N8nConnector => connector instanceof N8nConnector && connector.ticketClosure);
+  const tickets: TicketService = new TicketService(pool, agents, actions, projects, ticketConnector);
   const verifications = new VerificationService(pool, projects.restricted);
   const contextPacks = new ContextPackService(pool);
   const policyChanges = new PolicyChangeService(actions, agents, cases, policyVersions);
@@ -358,12 +450,13 @@ export function createServices(pool: Pool, policy: PolicySource, options: Partia
     anchorMinutes: options.config?.anchorMinutes ?? Math.round((options.anchoring?.intervalMs ?? DEFAULT_ANCHORING_OPTIONS.intervalMs) / 60_000),
     env: options.config?.env,
   });
+  const pipeline = new PipelineService(pool, runs, switches, pipelineOptions, actions);
   return {
     tenantId,
     projects,
     agents,
     runs,
-    pipeline: new PipelineService(pool, runs, switches, pipelineOptions, actions),
+    pipeline,
     switches,
     incidents: new IncidentService(pool, switches, policyChanges),
     breakers,
@@ -372,10 +465,11 @@ export function createServices(pool: Pool, policy: PolicySource, options: Partia
     auth,
     firstAdmin: new FirstAdminService(pool, auth),
     cases,
+    tickets,
     workerCommands: new WorkerCommandService(pool, agents, actions, projects),
     workflows: new WorkflowService(pool, cases, actions, options.callbacks?.sender ?? null),
     workflowSteps: new WorkflowStepService(pool, cases, setup, actions, options.config?.config?.n8nDiscovery ?? null),
-    messages: new MessageService(pool),
+    messages: new MessageService(pool, wakeReactive),
     pullRequests,
     actions,
     policy,

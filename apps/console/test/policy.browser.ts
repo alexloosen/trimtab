@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { after, before, test } from 'node:test';
 import { evaluate, parsePolicy } from '@trimtab/policy';
-import { caseProgress, contactLost, elapsed, type Activity } from '../src/lib/case-progress.ts';
+import { caseProgress, contactLost, elapsed, runningStep, type Activity } from '../src/lib/case-progress.ts';
 import { chromium, type Browser, type Page } from 'playwright-core';
 import { preview, type PreviewServer } from 'vite';
 import { concurrentCase, discoveryExample, externalCase, externalRun, now, publishedAttempt } from './tour-data.ts';
@@ -432,7 +432,7 @@ test('approving a commit on a tracked external PR posts one review and leaves me
   Object.assign(responses, externalCase(), {
     '/cases/ticket/pull-requests': [pull],
     '/cases/ticket/actions': [{ ...decision('merge', 'github.pr.merge'), caseId: 'ticket',
-      target: { repo: pull.repo, pr: 12 }, payload: { commit: headSha } }],
+      target: { repo: pull.repo, pr: 12, branch: pull.head }, payload: { commit: headSha } }],
     '/catalog': [{ type: 'github.pr.merge', mode: 'real', connectorId: 'n8n' }],
     '/pull-requests/one/inspect': { pullRequest: pull, live: true, files: [], checks: [], commits: [] },
     '/pull-requests/one/review': { kind: 'review' },
@@ -559,6 +559,114 @@ const deploymentFailure = ['tested', 'deployed', 'failed'].map(stage => ({
 const activityPages = [
   ['home', 'Home'], ['cases', 'Cases'], ['agents', 'Agents'], ['cases/ticket', 'Add a date filter to workout history'],
 ] as const;
+
+for (const [width, colorScheme] of [[390, 'dark'], [1280, 'light'], [390, 'light'], [1280, 'dark']] as const) {
+  test(`case titles show each running step without expanding anything at ${width}px in ${colorScheme}`, async t => {
+    const page = await browser.newPage({ viewport: { width, height: 900 }, colorScheme, reducedMotion: 'no-preference' });
+    t.after(() => page.close());
+    const { responses } = await fixture(page, 'auditor');
+    const data = externalCase();
+    const running = { ...externalRun, stage: 'Editing', status: 'running', lastConfirmedAt: new Date().toISOString() };
+    const runs = [running, { ...running, id: 'check', stage: 'Verification', executionId: 'check:1' },
+      { ...running, id: 'wait', stage: 'Approval', status: 'waiting', executionId: 'wait:1' }];
+    const item = { ...data['/cases/ticket'], latestRun: null, externalRuns: runs, queuedCount: 0,
+      failedCount: 0, lastActivityAt: running.lastConfirmedAt, actionCount: 0, delivery: { separate: false, events: [] } };
+    const idle = Array.from({ length: 9 }, (_, i) => ({ ...item, id: 'idle-' + i,
+      externalRuns: i === 0 ? [{ ...running, status: 'waiting' }] : [], title: 'Inactive ' + i }));
+    Object.assign(responses, data, { '/cases': [...idle, item], '/cockpit': emptyCockpit, '/cases/ticket/external-runs': runs });
+    for (const path of ['home', 'cases', 'cases/ticket']) {
+      await page.goto(url + '/#/' + path);
+      const strip = page.locator('.case-signals').first();
+      await strip.getByText('Editing', { exact: true }).waitFor();
+      assert.match(await strip.innerText(), /Open/);
+      assert.equal(await strip.locator('.step-motion.step-spinner').count(), 2);
+      assert.match(await strip.innerText(), /Verifying/);
+      assert.ok(await strip.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+      assert.ok(await strip.evaluate(el => el.getAnimations({ subtree: true }).some(a => a instanceof CSSAnimation && a.animationName === 'turn-step')));
+      if (path === 'cases') {
+        assert.equal(await page.locator('tr.case-row-active').count(), 1);
+      }
+      if (path === 'cases/ticket') {
+        assert.equal(await page.locator('.activity-run-live').count(), 2);
+        assert.equal(await page.locator('.stage-step.stage-active .step-spinner').count(), 1);
+      }
+    }
+    await page.getByRole('tab', { name: 'Runs & Pipeline' }).click();
+    const strip = page.locator('.case-signals').first();
+    assert.ok(await strip.isVisible());
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.getByRole('button', { name: 'Play activity animations' }).waitFor();
+    await page.waitForFunction(() => document.documentElement.dataset.activityMotion === 'pause');
+    assert.equal(await strip.evaluate(el => el.getAnimations({ subtree: true }).length), 0);
+    assert.equal(await page.locator('.case-status-card').evaluate(el => el.getAnimations({ subtree: true }).length), 0);
+    await page.getByRole('button', { name: 'Play activity animations' }).first().click();
+    assert.ok(await strip.evaluate(el => el.getAnimations({ subtree: true }).length > 0));
+    await page.context().setOffline(true);
+    await strip.getByText('Last known').waitFor();
+    assert.equal(await strip.locator('.step-motion').count(), 0);
+    await page.context().setOffline(false);
+    await strip.getByText('Editing', { exact: true }).waitFor();
+    responses['/cases/ticket/external-runs'] = runs.map(run => ({ ...run, status: 'waiting' }));
+    await strip.locator('.step-motion').first().waitFor({ state: 'detached', timeout: 6500 });
+  });
+}
+
+test('a later ClickUp observation flags a closed case for attention and keeps an unlinked case separate', async t => {
+  const page = await browser.newPage({ viewport: { width: 390, height: 900 }, colorScheme: 'light' });
+  t.after(() => page.close());
+  const { responses, writes } = await fixture(page, 'auditor');
+  const item = { ...externalCase()['/cases/ticket'], latestRun: null, externalRuns: [], queuedCount: 0,
+    failedCount: 0, lastActivityAt: now.toISOString(), actionCount: 0, delivery: { separate: false, events: [] } };
+  responses['/cases'] = [{ ...item, title: 'Closed at triage', status: 'closed', externalRef: 'clickup:43',
+    ticket: { taskId: '43', listId: '14', version: 'v101', requestRevision: 2,
+      status: 'To do', terminal: false, confirmedAt: new Date(Date.now() - 600000).toISOString(), closeStatus: 'Complete' } },
+    { ...item, id: 'plain', title: 'Internal plan', externalRef: null }];
+  await page.goto(url + '/#/cases');
+  await page.getByText('Status mismatch', { exact: false }).waitFor();
+  assert.equal(await page.locator('.ticket-observation').count(), 1);
+  assert.match(await page.locator('.ticket-observation').innerText(), /To do · Last known/);
+  await page.getByRole('tab', { name: /Needs attention/ }).click();
+  await page.getByText('Closed', { exact: true }).waitFor();
+  assert.equal(await page.getByRole('link', { name: /Internal plan/ }).count(), 0);
+  assert.equal(await page.locator('.step-motion').count(), 0);
+  assert.deepEqual(writes, []);
+});
+
+test('an earlier reply can be reviewed and closed without sending the comment again', async t => {
+  const page = await browser.newPage({ viewport: { width: 390, height: 900 }, colorScheme: 'dark' });
+  t.after(() => page.close());
+  const { responses, writes } = await fixture(page, 'approver');
+  const data = externalCase();
+  const item = { ...data['/cases/ticket'], externalRef: 'clickup:43', source: 'clickup' };
+  const checked = { ...item, ticket: { taskId: '43', listId: '14', version: 'v100', requestRevision: 1,
+    status: 'To do', terminal: false, confirmedAt: now.toISOString(), closeStatus: 'Complete' } };
+  const reply = { id: 'reply', type: 'clickup.triage.reply', caseId: 'ticket', agentId: 'triage', status: 'executed',
+    target: { taskId: '43' }, payload: { kind: 'feature', comment: 'Select a date range in History.' },
+    execution: { connectorId: 'n8n', result: { commentId: '84' } }, updatedAt: now.toISOString(), createdAt: now.toISOString() };
+  Object.assign(responses, data, { '/cases/ticket': item, '/cases/ticket/ticket/check': checked,
+    '/cases/ticket/ticket/close': { status: 'approved' }, '/cases/ticket/external-runs': [], '/cases/ticket/actions': [reply] });
+  await page.goto(url + '/#/cases/ticket');
+  await page.getByText('ClickUp · Status unknown').waitFor();
+  await page.getByRole('button', { name: 'Review earlier reply' }).waitFor();
+  responses['/cases/ticket'] = checked;
+  await page.getByRole('button', { name: 'Review earlier reply' }).press('Enter');
+  await page.getByText(reply.payload.comment, { exact: true }).first().waitFor();
+  assert.deepEqual(writes, ['/cases/ticket/ticket/check']);
+  await page.getByRole('button', { name: 'Propose closure' }).click();
+  responses['/cases/ticket'] = { ...checked, status: 'closed',
+    ticket: { ...checked.ticket, status: 'Complete', terminal: true },
+    resolution: { actionId: 'close', reason: 'Already implemented · Instructions posted', at: now.toISOString() } };
+  await page.locator('.case-signals').getByText('Closed', { exact: true }).waitFor({ timeout: 6500 });
+  await page.getByText(/ClickUp · Complete/).waitFor();
+  assert.deepEqual(writes, ['/cases/ticket/ticket/check', '/cases/ticket/ticket/close']);
+  await page.getByText('Reopen case', { exact: true }).press('Enter');
+  responses['/cases/ticket/reopen'] = { ...item, requestRevision: 2 };
+  responses['/cases/ticket'] = responses['/cases/ticket/reopen'];
+  await page.getByRole('button', { name: 'Reopen for new work' }).click();
+  await page.locator('.case-signals').getByText('Open', { exact: true }).waitFor();
+  assert.equal(await page.getByRole('button', { name: 'Review earlier reply' }).count(), 0);
+  assert.equal(writes.at(-1), '/cases/ticket/reopen');
+});
 
 const emptyCockpit = {
   openIncidentsCount: 0, pausedAgents: [], activeRuns: [], recentRuns: [], spendTodayUsd: 0,
@@ -753,7 +861,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
         assert.equal(await status.getByRole('link', { name: /842/ }).getAttribute('href'),
           'https://workflows.example.org/workflow/demo/executions/842');
         assert.ok(await status.evaluate(el => el.getBoundingClientRect().right <= innerWidth && el.scrollWidth <= el.clientWidth));
-        assert.equal(await page.getByRole('button', { name: /Pause|Stop run|Start run|Restart case/ }).count(), 0);
+        assert.equal(await page.getByRole('button', { name: /Pause(?! activity animations)|Stop run|Start run|Restart case/ }).count(), 0);
         if (path === 'home') await page.getByRole('link', { name: /Triage/ }).waitFor();
       }
       assert.deepEqual(writes, []);
@@ -1674,16 +1782,19 @@ for (const colorScheme of ['light', 'dark'] as const) {
       const pull = {
         repo: 'acme/app', number: 42, id: 'one', state: 'open', head: 'agent/revised', base: 'main', headSha,
         reviewedHeadSha: 'b'.repeat(40), reviewStatus: 'pending_review', events: [], url: 'https://github.com/acme/app/pull/42',
-        reviewGate: { blocked: true, reason: 'Waiting for fresh review' },
+        createdAt: now, reviewGate: { blocked: true, reason: 'Waiting for fresh review' },
       };
       const requests: string[] = [];
       page.on('request', request => {
         if (request.url().includes('/inspect?')) requests.push(request.url());
         if (request.url().endsWith('/one/review')) assert.equal(request.postDataJSON().headSha, headSha);
       });
-      Object.assign(responses, {
-        '/actions': [{ ...decision('merge', 'pr.merge'), target: { repo: pull.repo, pr: 42, base: 'main', headSha }, waitingForReview: true }],
-        '/cases': [], '/cases/export/pull-requests': [pull], '/cases/export/verifications': [],
+      const merge = { ...decision('merge', 'pr.merge'), caseId: 'ticket',
+        target: { repo: pull.repo, pr: 42, base: 'main', headSha }, waitingForReview: true,
+        decisionHold: { kind: 'review', reason: 'Waiting for fresh review' } };
+      Object.assign(responses, externalCase(), {
+        '/actions': [merge], '/cases/ticket/actions': [merge], '/cases/ticket/pull-requests': [pull],
+        '/cases/ticket/delivery': { separate: true, events: [] },
         '/pull-requests/one/inspect': {
           pullRequest: pull, live: true, headSha, files: [{ filename: 'export.ts', status: 'modified', additions: 1, deletions: 1 }],
           checks: [{ id: '1', name: 'lint', conclusion: 'success' }, { id: '2', name: 'unit', conclusion: 'failure' }],
@@ -1692,13 +1803,18 @@ for (const colorScheme of ['light', 'dark'] as const) {
         '/pull-requests/one/review': { kind: 'comment' },
       });
       await page.goto(url + '/#/inbox');
-      await page.locator('#queue-merge').press('Enter');
+      await page.getByText('Nothing waits for you.').waitFor();
+      assert.equal(await page.locator('#queue-merge').count(), 0);
+      await page.goto(url + '/#/cases/ticket');
+      await page.locator('.case-signals').getByText('Awaiting review').first().waitFor();
+      await page.getByLabel('Release progress').getByText('Awaiting automated review').waitFor();
+      assert.equal(await page.getByRole('button', { name: 'Review decisions' }).count(), 0);
       await page.getByText('The commit changed.', { exact: false }).waitFor();
       assert.equal(await page.locator('.pr-inspector .callout').count(), 1);
       await page.getByText(/A passing trusted check is required/).waitFor();
       await page.getByText(/1 path outside scope/).waitFor();
       assert.equal(await page.locator('.pr-check-name').first().innerText(), 'unit');
-      assert.ok(await page.getByRole('button', { name: /Authorize merge/ }).isDisabled());
+      assert.equal(await page.getByRole('button', { name: /Authorize merge/ }).count(), 0);
       assert.ok(requests.every(request => request.endsWith('patches=false')));
       await Promise.all([
         page.waitForResponse(response => response.url().includes('patches=true')),
@@ -1715,6 +1831,70 @@ for (const colorScheme of ['light', 'dark'] as const) {
       await page.locator('.pr-review-form button[type=submit]').click();
       await page.getByText(/GitHub accepted a comment only/).waitFor();
       assert.deepEqual(writes, ['/pull-requests/one/review']);
+    });
+  }
+}
+
+for (const colorScheme of ['light', 'dark'] as const) {
+  for (const width of [390, 1280]) {
+    test(`return a workflow merge for revision at ${width}px in ${colorScheme}`, async t => {
+      const page = await browser.newPage({ viewport: { width, height: 850 }, colorScheme });
+      t.after(() => page.close());
+      const { responses, writes } = await fixture(page);
+      const headSha = 'a'.repeat(40);
+      const pull = { repo: 'acme/app', number: 42, id: 'one', state: 'open', head: 'agent/revised', base: 'main', headSha,
+        reviewedHeadSha: headSha, reviewStatus: 'approved', url: 'https://github.com/acme/app/pull/42',
+        createdAt: now, events: [{ id: 'earlier', kind: 'comment', author: 'alice', body: 'Comment only · Fix dates', occurredAt: now }] };
+      const merge = { ...decision('merge', 'github.pr.merge'), caseId: 'ticket',
+        target: { repo: pull.repo, pr: 42, branch: pull.head }, payload: { commit: headSha } };
+      Object.assign(responses, externalCase(), {
+        '/auth/session': { user: { id: 'alice', role: 'admin' }, tenant: { id: 'test', name: 'Test' } },
+        '/actions': [merge], '/cases/ticket/actions': [merge], '/cases/ticket/pull-requests': [pull],
+        '/cases/ticket/delivery': { separate: true, events: [] },
+        '/pull-requests/one/inspect': { pullRequest: pull, live: true, headSha, files: [], checks: [], checksOverall: 'none' },
+      });
+      await page.route('**/api/pull-requests/one/review', async route => {
+        assert.deepEqual(route.request().postDataJSON(), { verdict: 'changes_requested', body: 'Fix dates', headSha });
+        const revised = { ...pull, changesRequested: true, reviewGate: { blocked: true, reason: 'Changes requested.' } };
+        responses['/cases/ticket/pull-requests'] = [revised];
+        responses['/pull-requests/one/inspect'] = { pullRequest: revised, live: true, headSha, files: [], checks: [], checksOverall: 'none' };
+        responses['/cases/ticket/actions'] = [{ ...merge, status: 'rejected' }];
+        responses['/actions'] = [];
+        await route.fulfill({ json: { kind: 'review', routedToWorkflow: true } });
+      });
+      await page.goto(url + '/#/inbox');
+      await page.locator('#queue-merge').press('Enter');
+      await page.getByRole('button', { name: 'Authorize merge' }).waitFor();
+      assert.equal(await page.getByRole('button', { name: /Edit first/ }).count(), 0);
+      if (width === 390) {
+        await page.getByText('Leave pull request feedback').click();
+        await page.getByRole('button', { name: 'Use earlier feedback' }).click();
+        const form = page.locator('.pr-review-form');
+        assert.equal(await form.locator('textarea').inputValue(), 'Fix dates');
+        await form.getByRole('button', { name: 'Request changes' }).click();
+      } else {
+        const request = page.getByRole('button', { name: 'Request changes' });
+        assert.ok(await request.isDisabled());
+        await page.getByLabel('Decision note or requested changes').fill('Fix dates');
+        assert.ok(await page.getByRole('button', { name: /^Reject/ }).isDisabled());
+        await request.click();
+      }
+      await page.getByText('Nothing waits for you.').waitFor();
+      await page.goto(url + '/#/cases/ticket');
+      await page.locator('.case-signals').getByText('Changes requested').first().waitFor();
+      await page.getByText('Waiting for a revised commit.').first().waitFor();
+      await page.getByLabel('Release progress').getByText('Changes requested · Awaiting revision').waitFor();
+      assert.equal(await page.getByRole('button', { name: /Review decisions|Authorize merge/ }).count(), 0);
+      await page.keyboard.press('a');
+      assert.deepEqual(writes, []);
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+      const sample = externalCase();
+      responses['/cases'] = [{ ...sample['/cases/ticket'], latestRun: null, delivery: sample['/cases/ticket/delivery'],
+        failedCount: 0, queuedCount: 0, changesRequested: true, actionCount: 1, lastActivityAt: now,
+        stage: 'Merge', externalRuns: [], pipelinePaused: false }];
+      await page.goto(url + '/#/cases');
+      await page.locator('.case-signals').getByText('Changes requested').first().waitFor();
+      assert.equal(await page.getByText('Open next decision').count(), 0);
     });
   }
 }
@@ -1861,6 +2041,18 @@ test('only an unconfirmed running worker passes the contact deadline and elapsed
   assert.equal(elapsed(running.lastConfirmedAt, undefined, at + 3_720_000), '1 h 2 min');
 });
 
+test('only current work moves and a worker name alone cannot establish the editing step', () => {
+  const run = { ...externalRun, reportedAgent: 'implementer', stage: null, status: 'running',
+    lastConfirmedAt: new Date().toISOString() } as const;
+  assert.equal(runningStep(run, false)?.label, 'Running');
+  assert.equal(runningStep({ ...run, stage: 'Publishing' }, false)?.icon, 'arrow');
+  assert.equal(runningStep({ ...run, stage: 'Triage' }, false)?.icon, 'scan');
+  assert.equal(runningStep({ ...run, lastConfirmedAt: 'invalid' }, false), null);
+  assert.equal(runningStep({ ...run, superseded: true }, false), null);
+  assert.equal(runningStep({ ...run, status: 'waiting' }, false), null);
+  assert.equal(runningStep(run, true), null);
+});
+
 test('case summaries identify the next step for active, waiting and stopped work', () => {
   const item: Activity = { status: 'open', queuedCount: 0, failedCount: 0, pipelinePaused: false, latestRun: null,
     stage: 'Planning', externalRuns: [], delivery: { separate: false, events: [] } };
@@ -1946,6 +2138,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
         votes++;
         const voted = { ...item, firstApprovalBy: user.id };
         responses['/actions'] = [readOnly, voted];
+        responses['/cases/export/actions'] = [voted];
         return route.fulfill({ json: voted });
       });
       await page.goto(url + '/#/');
@@ -1954,20 +2147,16 @@ for (const colorScheme of ['light', 'dark'] as const) {
       await card.getByText(/Two people must approve/).waitFor();
       const approve = card.getByRole('button', { name: /^Approve/ });
       await approve.click();
-      await card.getByText(/alice approved this revision/).waitFor();
-      assert.equal(await approve.isDisabled(), true);
+      await page.getByText('Nothing waits for you.').waitFor();
       await page.keyboard.press('a');
       assert.equal(votes, 1);
-      if (width === 390) await page.getByRole('button', { name: 'Back to decisions' }).click();
-      await page.getByRole('heading', { name: 'Waiting for another approver' }).waitFor();
-      await page.getByRole('searchbox', { name: 'Filter queued actions' }).fill('team/beta');
       assert.equal(await page.locator('#queue-project').count(), 0);
-      await page.locator('#queue-readonly').click();
-      await card.getByText(/read-only access/).waitFor();
-      assert.equal(await approve.count(), 0);
-      await page.keyboard.press('a');
+      assert.equal(await page.locator('#queue-readonly').count(), 0);
       assert.equal(await page.locator('a[href="#/reports"], a[href="#/settings"]').count(), 0);
       await page.goto(url + '/#/cases/export');
+      await page.getByRole('heading', { name: 'Waiting for another approver' }).waitFor();
+      await card.getByText(/alice approved this revision/).waitFor();
+      assert.equal(await approve.isDisabled(), true);
       await page.getByRole('tab', { name: /Actions & Undo/ }).click();
       const rolePicker = page.getByRole('combobox', { name: 'Optional agent role to start' });
       await rolePicker.waitFor();
@@ -2045,23 +2234,23 @@ for (const width of [390, 1280]) {
       ];
       responses['/actions/plan/review-gate'] = { blocked: true, reason: 'Automated review required' };
       await page.goto(url + '/#/inbox');
-      await page.getByText('Ready for decision').waitFor();
-      await page.getByText('Waiting for review', { exact: true }).waitFor();
+      await page.getByText(auditor ? 'Read-only' : 'Ready for decision', { exact: true }).first().waitFor();
+      assert.equal(await page.locator('#queue-plan').count(), 0);
+      if (!auditor) assert.equal(await page.locator('#queue-change').count(), 0);
       const card = page.locator('.action-card');
-      for (const id of ['first', 'plan', 'change', 'custom']) {
+      for (const id of auditor ? ['first', 'change', 'custom'] : ['first', 'custom']) {
         const row = page.locator('#queue-' + id);
         await row.press('Enter');
+        await page.locator('#decision-detail:focus').waitFor();
         await card.getByText('Revision 1').waitFor();
         if (auditor) await card.getByText(/As an auditor/).waitFor();
-        if (id === 'plan') await card.getByText('Automated review required').first().waitFor();
         if (id === 'change') {
           await card.getByText(/Compared with version 1/).waitFor();
-          if (!auditor) await card.getByText(/another person must approve/).waitFor();
         }
         if (id === 'custom' || id === 'first') await card.getByText(id + '@example.com').first().waitFor();
         const approve = card.getByRole('button', { name: /^Approve/ });
         if (auditor) assert.equal(await approve.count(), 0);
-        else assert.equal(await approve.isDisabled(), ['plan', 'change'].includes(id));
+        else assert.equal(await approve.isDisabled(), false);
         if (width === 390) {
           assert.equal(await row.isVisible(), false);
           await page.getByRole('button', { name: 'Back to decisions' }).click();
@@ -2076,6 +2265,21 @@ for (const width of [390, 1280]) {
 
 for (const colorScheme of ['light', 'dark'] as const) {
   for (const width of [390, 1280]) {
+    test(`a pinned workflow write cannot be edited at ${width}px in ${colorScheme}`, async t => {
+      const page = await browser.newPage({ viewport: { width, height: 850 }, colorScheme });
+      t.after(() => page.close());
+      const { responses, writes } = await fixture(page);
+      responses['/actions'] = [decision('write', 'workflow.write')];
+      await page.goto(url + '/#/inbox');
+      await page.locator('#queue-write').press('Enter');
+      await page.locator('#decision-detail:focus').waitFor();
+      await page.getByRole('button', { name: /^Approve/ }).waitFor();
+      assert.equal(await page.getByRole('button', { name: /Edit first/ }).count(), 0);
+      await page.keyboard.press('e');
+      assert.equal(await page.locator('.decision').count(), 1);
+      assert.deepEqual(writes, []);
+    });
+
     test(`a missing guided receipt leads to the stopped workflow check at ${width}px in ${colorScheme}`, async t => {
       const page = await browser.newPage({ viewport: { width, height: 850 }, colorScheme });
       t.after(() => page.close());
@@ -2226,6 +2430,337 @@ for (const colorScheme of ['light', 'dark'] as const) {
       assert.equal(await page.locator('input[type=password]').count(), 0);
       await page.getByRole('button', { name: 'Log in' }).press('Enter');
       await page.getByRole('alert').waitFor();
+    });
+  }
+}
+
+for (const colorScheme of ['light', 'dark'] as const) {
+  for (const width of [390, 1280]) {
+    test(`stalled automated review explains why, collapses PR clutter, and keeps request changes and reject available at ${width}px in ${colorScheme}`, async t => {
+      const page = await browser.newPage({ viewport: { width, height: 850 }, colorScheme });
+      t.after(() => page.close());
+      const { responses, writes } = await fixture(page, 'admin');
+      responses['/auth/session'] = { user: { id: 'alice', role: 'admin' }, tenant: { id: 'test', name: 'Test' } };
+      const headSha = 'c'.repeat(40);
+      const stalledReason = 'The automated review ended without a verdict (succeeded): Trimtab did not expose pr_review.';
+      const pull = {
+        id: 'pr17', repo: 'acme/app', number: 17, state: 'open', head: 'agent/movement', base: 'develop', headSha,
+        reviewedHeadSha: null, reviewStatus: 'pending_review', url: 'https://github.com/acme/app/pull/17',
+        createdAt: now.toISOString(),
+        reviewGate: { required: true, blocked: true, reviewerActive: false, stalled: true, reason: stalledReason },
+        events: [{ id: 'ev1', kind: 'comment', author: 'alice', body: 'Comment only · Speed up grapple by 25%', occurredAt: now.toISOString() }],
+      };
+      const longSummary = Array.from({ length: 10 }, (_, i) => `- Bullet point ${i + 1}: adjusted movement parameter calibration across gameplay systems.`).join('\n');
+      const merge = {
+        ...decision('merge17', 'github.pr.merge'),
+        caseId: 'ticket',
+        target: { repo: pull.repo, pr: 17, branch: pull.head, taskId: 'abc123' },
+        payload: { url: pull.url, draft: true, title: 'Player movement pass', commit: headSha, summary: longSummary },
+        waitingForReview: true,
+        decisionHold: { kind: 'review', stalled: true, reason: stalledReason },
+      };
+      const files = Array.from({ length: 5 }, (_, i) => ({
+        filename: `src/file-${i + 1}.ts`, status: 'modified', additions: 10, deletions: 2, changes: 12, patch: '@@ -1 +1 @@\n-old\n+new',
+      }));
+      Object.assign(responses, externalCase(), {
+        '/cases/ticket/actions': [merge],
+        '/cases/ticket/pull-requests': [pull],
+        '/pull-requests/pr17/inspect': {
+          pullRequest: pull, live: true, title: 'Player movement pass', draft: true, headSha,
+          changedFiles: 5, additions: 50, deletions: 10, files, commits: [], checks: [], checksOverall: 'none', error: null,
+        },
+      });
+      await page.goto(url + '/#/cases/ticket');
+      await page.locator('.case-signals').getByText('Review stalled').waitFor();
+      await page.locator('.stage-rail .stage-blocked').getByText('Review').waitFor();
+      await page.getByText('Automated review ended without a verdict', { exact: true }).waitFor();
+      // Exact reviewer diagnostic appears once (inside PR card), not duplicated across summary + decision form.
+      assert.equal(await page.getByText(stalledReason, { exact: true }).count(), 1);
+
+      // File diff pills stay collapsed until the user asks to inspect the diff.
+      assert.equal(await page.locator('.pr-file-tab').count(), 0);
+      await page.getByRole('button', { name: 'Inspect diff' }).click();
+      assert.equal(await page.locator('.pr-file-tab').count(), 6);
+
+      // No duplicate Destination/Content table on github.pr.merge, and long summary starts collapsed.
+      assert.equal(await page.locator('.action-card .action-data').count(), 0);
+      await page.getByRole('button', { name: 'Show full summary' }).click();
+      await page.getByText('Bullet point 10').waitFor();
+
+      // Merge approval stays blocked, while earlier comment, Request changes, Reject and Inspect reviewer run remain usable.
+      const card = page.locator('.action-card');
+      assert.equal(await card.getByRole('button', { name: /Authorize merge/ }).count(), 0);
+      assert.equal(await card.getByRole('button', { name: 'Reject' }).isDisabled(), false);
+      await card.getByRole('button', { name: 'Use earlier comment' }).click();
+      assert.equal(await card.getByLabel('Decision note or requested changes').inputValue(), 'Speed up grapple by 25%');
+      assert.equal(await card.getByRole('button', { name: 'Request changes' }).isDisabled(), false);
+
+      // Work history sits on the left on wide viewports and above decisions on mobile.
+      const [decBox, histBox] = await Promise.all([
+        page.locator('#case-decisions').boundingBox(),
+        page.getByRole('region', { name: 'Work history' }).boundingBox(),
+      ]);
+      assert.ok(decBox && histBox);
+      if (width === 390) assert.ok(histBox.y < decBox.y);
+      else assert.ok(histBox.x < decBox.x);
+
+      await card.getByRole('button', { name: 'Inspect reviewer run' }).click();
+      await page.getByRole('heading', { name: 'Managed agent runs' }).waitFor();
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+      assert.deepEqual(writes, []);
+    });
+  }
+}
+
+test('admins can delete open and closed cases from the list and case header while auditors see no delete controls', async t => {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 850 }, colorScheme: 'dark' });
+  t.after(() => page.close());
+  const { responses, writes } = await fixture(page, 'admin');
+  const closedCase = {
+    ...externalCase()['/cases/ticket'],
+    id: 'closed-case', number: 22, title: 'Old closed test case', status: 'closed',
+    resolution: { actionId: 'close-1', reason: 'Already implemented', at: now.toISOString() },
+  };
+  const openSummary = {
+    ...externalCase()['/cases/ticket'],
+    id: 'open-case', number: 23, title: 'Old open test case', status: 'open',
+    queuedCount: 0, failedCount: 0, actionCount: 1, lastActivityAt: now.toISOString(),
+    latestRun: null, externalRuns: [], pipelinePaused: false, delivery: { separate: false, events: [] },
+  };
+  Object.assign(responses, externalCase(), {
+    '/cases': [openSummary, { ...openSummary, ...closedCase }],
+    '/cases/closed-case': closedCase,
+    '/cases/closed-case/actions': [],
+    '/cases/closed-case/messages': [],
+    '/cases/closed-case/runs': [],
+    '/cases/closed-case/external-runs': [],
+    '/cases/closed-case/pull-requests': [],
+    '/cases/closed-case/artifacts': [],
+    '/cases/closed-case/verifications': [],
+    '/cases/closed-case/history': { events: [], steps: [], outlook: [] },
+    '/cases/closed-case/pipeline': { stage: null, paused: null, triggers: [] },
+    '/cases/closed-case/delivery': { separate: false, events: [] },
+    '/cases/closed-case/rollback-plan': [],
+  });
+  await page.route('**/api/cases/*', async route => {
+    if (route.request().method() === 'DELETE') {
+      writes.push('DELETE ' + new URL(route.request().url()).pathname);
+      await route.fulfill({ json: { deleted: true } });
+      return;
+    }
+    await route.fallback();
+  });
+
+  await page.goto(url + '/#/cases');
+  await page.getByRole('button', { name: 'Delete TT-23' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Delete case' }).click();
+  await page.getByText('Case TT-23 deleted.').waitFor();
+
+  await page.goto(url + '/#/cases/closed-case');
+  await page.getByRole('button', { name: 'Delete case' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Delete case' }).click();
+  await page.getByText('Case TT-22 deleted.').waitFor();
+  assert.deepEqual(writes, ['DELETE /api/cases/open-case', 'DELETE /api/cases/closed-case']);
+
+  // Auditors must never see Delete buttons.
+  responses['/auth/session'] = { user: { id: 'auditor', role: 'auditor' }, tenant: { id: 'test', name: 'Test' } };
+  await page.goto(url + '/#/cases');
+  await page.reload();
+  await page.getByText('Old open test case').waitFor();
+  assert.equal(await page.getByRole('button', { name: /Delete/ }).count(), 0);
+  await page.goto(url + '/#/cases/closed-case');
+  await page.getByText('Old closed test case').waitFor();
+  assert.equal(await page.getByRole('button', { name: /Delete/ }).count(), 0);
+});
+
+for (const colorScheme of ['light', 'dark'] as const) {
+  for (const width of [390, 1280]) {
+    test(`unconfirmed callback surfaces recovery action and PR feedback defaults to requesting changes at ${width}px in ${colorScheme}`, async t => {
+      const page = await browser.newPage({ viewport: { width, height: 850 }, colorScheme });
+      t.after(() => page.close());
+      const { responses } = await fixture(page, 'admin');
+      const headSha = 'b'.repeat(40);
+      const pull = {
+        id: 'pr-handoff', caseId: 'ticket', repo: 'acme/app', number: 17, state: 'open',
+        head: 'agent/task17-grapple', base: 'develop', headSha, reviewedHeadSha: null,
+        reviewStatus: 'pending_review', changesRequested: true,
+        url: 'https://github.com/acme/app/pull/17', createdAt: now,
+        events: [
+          { id: 'ev-note', kind: 'comment', author: 'alice', body: 'Increase grapple speed by 25%', occurredAt: now, fromTrimtab: false },
+        ],
+      };
+      const baseCase = {
+        ...externalCase()['/cases/ticket'],
+        unconfirmedCallback: { actionId: 'merge-1', actionType: 'github.pr.merge', at: now },
+      };
+      const startedRuns: Record<string, unknown>[] = [];
+      const submittedReviews: Record<string, unknown>[] = [];
+      Object.assign(responses, externalCase(), {
+        '/auth/session': { user: { id: 'alice', role: 'admin' }, tenant: { id: 'test', name: 'Test' } },
+        '/runner': {
+          enabled: true,
+          repos: ['acme/app'],
+          roles: [{ id: 'implementer', description: 'Implements changes', workspace: true }],
+        },
+        '/cases/ticket': baseCase,
+        '/cases/ticket/actions': [],
+        '/cases/ticket/external-runs': [{
+          id: 'ext-1', reporterId: 'implementer', executionId: 'n8n:76624', attempt: 1,
+          status: 'waiting', stage: 'Merge', startedAt: now, lastConfirmedAt: now,
+        }],
+        '/cases/ticket/pull-requests': [pull],
+        '/pull-requests/pr-handoff/inspect': { pullRequest: pull, live: true, headSha, files: [], checks: [], checksOverall: 'none' },
+      });
+      await page.route('**/api/cases/ticket/runs', async route => {
+        if (route.request().method() === 'POST') {
+          startedRuns.push(route.request().postDataJSON() as Record<string, unknown>);
+          responses['/cases/ticket'] = { ...baseCase, unconfirmedCallback: undefined };
+          await route.fulfill({ json: { id: 'run-new', caseId: 'ticket', agentId: 'implementer', status: 'queued' } });
+          return;
+        }
+        await route.fallback();
+      });
+      await page.route('**/api/pull-requests/pr-handoff/review', async route => {
+        submittedReviews.push(route.request().postDataJSON() as Record<string, unknown>);
+        await route.fulfill({ json: { id: 'rev-1', kind: 'review', verdict: 'changes_requested', startedRevision: 'trimtab' } });
+      });
+
+      await page.goto(url + '/#/cases/ticket');
+      await page.locator('.case-signals').getByText('Handoff failed').waitFor();
+      await page.getByText('Workflow handoff failed — nothing is running').waitFor();
+
+      // PR feedback form defaults to Request changes (not passive Comment only) and can reuse earlier comment.
+      const form = page.locator('.pr-review-form');
+      assert.equal(await form.getByRole('combobox', { name: 'Review outcome' }).inputValue(), 'changes_requested');
+      await form.getByRole('button', { name: 'Use earlier feedback' }).click();
+      assert.equal(await form.locator('textarea').inputValue(), 'Increase grapple speed by 25%');
+      await form.getByRole('button', { name: 'Request changes' }).click();
+      await page.getByText('Changes requested. Trimtab started the implementer on this pull request.').waitFor();
+      assert.equal(submittedReviews.length, 1);
+      assert.equal(submittedReviews[0]?.verdict, 'changes_requested');
+
+      // One-click recovery button starts Trimtab's implementer with the PR feedback.
+      await page.getByRole('button', { name: 'Revise PR #17 with implementer' }).click();
+      await page.getByText('Started Trimtab implementer on PR #17.').waitFor();
+      assert.equal(startedRuns.length, 1);
+      assert.equal(startedRuns[0]?.agentId, 'implementer');
+      assert.equal(startedRuns[0]?.repo, 'acme/app');
+      assert.equal(startedRuns[0]?.pr, 17);
+      assert.equal(startedRuns[0]?.headSha, headSha);
+      assert.match(String(startedRuns[0]?.task ?? ''), /Increase grapple speed by 25%/);
+
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+    });
+  }
+}
+
+for (const colorScheme of ['light', 'dark'] as const) {
+  for (const width of [390, 1280]) {
+    test(`stalled review and reviewed PR without queued merge expose direct recovery controls at ${width}px in ${colorScheme}`, async t => {
+      const page = await browser.newPage({ viewport: { width, height: 850 }, colorScheme });
+      t.after(() => page.close());
+      const { responses } = await fixture(page, 'admin');
+      const headSha = 'd'.repeat(40);
+      const pull = {
+        id: 'pr-recover', caseId: 'ticket', repo: 'acme/app', number: 17, state: 'open',
+        head: 'agent/movement', base: 'develop', headSha, reviewedHeadSha: null,
+        reviewStatus: 'pending_review', url: 'https://github.com/acme/app/pull/17', createdAt: now,
+        reviewGate: {
+          required: true, blocked: true, reviewerActive: false, stalled: true,
+          reason: 'Cannot complete automated review: the active policy does not grant pr.review to reviewer. Grant pr.review under Policy.',
+        },
+        events: [],
+      };
+      const startedRuns: Record<string, unknown>[] = [];
+      let queuedMerges = 0;
+      Object.assign(responses, externalCase(), {
+        '/auth/session': { user: { id: 'alice', role: 'admin' }, tenant: { id: 'test', name: 'Test' } },
+        '/runner': {
+          enabled: true,
+          repos: ['acme/app'],
+          roles: [
+            { id: 'implementer', description: 'Implements changes', workspace: true },
+            { id: 'reviewer', description: 'Reviews PRs', workspace: true },
+          ],
+        },
+        '/cases/ticket/actions': [],
+        '/cases/ticket/external-runs': [],
+        '/cases/ticket/pull-requests': [pull],
+        '/pull-requests/pr-recover/inspect': { pullRequest: pull, live: true, headSha, files: [], checks: [], checksOverall: 'none' },
+      });
+      await page.route('**/api/cases/ticket/runs', async route => {
+        if (route.request().method() === 'POST') {
+          startedRuns.push(route.request().postDataJSON() as Record<string, unknown>);
+          await route.fulfill({ json: { id: 'run-rev', caseId: 'ticket', agentId: 'reviewer', status: 'queued' } });
+          return;
+        }
+        await route.fallback();
+      });
+      await page.route('**/api/pull-requests/pr-recover/merge-proposal', async route => {
+        queuedMerges += 1;
+        await route.fulfill({ status: 201, json: decision('merge-new', 'pr.merge') });
+      });
+
+      // Missing pr.review grant shows the direct access link.
+      await page.goto(url + '/#/cases/ticket');
+      await page.getByRole('link', { name: 'Grant pr.review' }).waitFor();
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+
+      // Stalled review with grant present shows Run reviewer now.
+      const stalledPull = {
+        ...pull,
+        reviewGate: { required: true, blocked: true, reviewerActive: false, stalled: true, reason: 'The automated review ended (failed) without submitting a verdict.' },
+      };
+      responses['/cases/ticket/pull-requests'] = [stalledPull];
+      responses['/pull-requests/pr-recover/inspect'] = { pullRequest: stalledPull, live: true, headSha, files: [], checks: [], checksOverall: 'none' };
+      await page.reload();
+      await page.getByRole('button', { name: 'Run reviewer now' }).click();
+      await page.getByText('Started Trimtab reviewer on PR #17.').waitFor();
+      assert.equal(startedRuns.length, 1);
+      assert.equal(startedRuns[0]?.agentId, 'reviewer');
+      assert.equal(startedRuns[0]?.pr, 17);
+      assert.equal(startedRuns[0]?.headSha, headSha);
+
+      // Automated review requesting changes shows Revise PR button and lets human override by approving this commit.
+      const autoChangesPull = {
+        ...pull,
+        reviewedHeadSha: headSha,
+        reviewStatus: 'changes_requested',
+        reviewSummary: 'Unity tests could not run in sandbox.',
+        reviewGate: {
+          required: true, blocked: true, reviewerActive: false, overridable: true,
+          reason: 'Automated review requested changes. Revise the pull request, or approve this commit to override.',
+        },
+        events: [{
+          id: 'auto-rev-1', kind: 'review', author: 'reviewer', fromTrimtab: true,
+          verdict: 'changes_requested', headSha, body: 'Run Unity tests locally.', occurredAt: now,
+        }],
+      };
+      responses['/cases/ticket/pull-requests'] = [autoChangesPull];
+      responses['/pull-requests/pr-recover/inspect'] = { pullRequest: autoChangesPull, live: true, headSha, files: [], checks: [], checksOverall: 'none' };
+      await page.reload();
+      await page.getByText('Automated review requested changes').first().waitFor();
+      await page.getByRole('button', { name: 'Revise PR #17 with implementer' }).waitFor();
+      const reviewSelect = page.locator('.pr-review-form').getByRole('combobox', { name: 'Review outcome' });
+      const approveOption = reviewSelect.locator('option[value="approve"]');
+      assert.equal(await approveOption.isDisabled(), false);
+      assert.equal(await approveOption.textContent(), 'Approve this commit (override automated review)');
+
+      // Reviewed open PR without a queued merge exposes Queue merge for approval.
+      const approvedPull = {
+        ...pull,
+        reviewedHeadSha: headSha,
+        reviewStatus: 'approved',
+        reviewGate: { required: true, blocked: false, reviewerActive: false, reason: null },
+      };
+      responses['/cases/ticket/pull-requests'] = [approvedPull];
+      responses['/pull-requests/pr-recover/inspect'] = { pullRequest: approvedPull, live: true, headSha, files: [], checks: [], checksOverall: 'none' };
+      await page.reload();
+      await page.getByText('PR #17 ready — no merge queued').waitFor();
+      await page.getByRole('button', { name: 'Queue merge for approval' }).click();
+      await page.getByText('Queued merge proposal for PR #17. Review and approve it below.').waitFor();
+      assert.equal(queuedMerges, 1);
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
     });
   }
 }

@@ -4,6 +4,7 @@ import { useState, type FormEvent } from 'react';
 import { api, type RunnerInfo } from '../api.ts';
 import { PricingFields, readPricing, WorksWith } from '../components/AgentAssignments.tsx';
 import { LiveCases } from '../components/CaseActivity.tsx';
+import { MotionPreference } from '../components/CaseSignals.tsx';
 import { ModelField } from '../components/ModelField.tsx';
 import { SecretNotice } from '../components/SecretNotice.tsx';
 import { AgentStatusBadge } from '../components/badges.tsx';
@@ -467,16 +468,17 @@ export function AgentsView() {
         title="Agents"
         subtitle="Follow current work and inspect registered agents, roles and permissions."
         actions={
-          isAdmin && (
-            <div className="row" style={{ gap: 8 }}>
+          <div className="row" style={{ gap: 8 }}>
+            <MotionPreference />
+            {isAdmin && <>
               <button type="button" className="button" disabled={!runner || !agentsRes.data || !!agentsRes.error || !!runnerRes.error} onClick={() => setAssignAllOpen(true)}>
                 Set model for all
               </button>
               <button type="button" className="button primary" onClick={() => setAddOpen(true)}>
                 <PlusIcon size={14} /> Add agent
               </button>
-            </div>
-          )
+            </>}
+          </div>
         }
       />
 

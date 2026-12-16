@@ -1,24 +1,40 @@
 import type { CaseDelivery, CaseSummary, ManagedRunSummary } from '@trimtab/core';
 import { caseReference, RUNTIME_NAMES } from '@trimtab/core/domain';
 import { ApiError } from '../api.ts';
-import { activeCount, attentionPriority, caseProgress, overlap, type Activity } from '../lib/case-progress.ts';
+import { activeCount, attentionPriority, caseProgress, elapsed, overlap, runningFirst, runningStep, type Activity } from '../lib/case-progress.ts';
 import type { Resource } from '../lib/resource.ts';
 import { useOnline } from '../lib/resource.ts';
 import { ExternalActivity } from './ExternalActivity.tsx';
 import { Time } from './values.tsx';
+import { CaseSignals, StepIcon, TicketStatus } from './CaseSignals.tsx';
 
-function ManagedActivity({ run, stale }: { run: ManagedRunSummary; stale: boolean }) {
+function ManagedActivity({ run, stale, onInspectRuns }: { run: ManagedRunSummary; stale: boolean; onInspectRuns?: () => void }) {
   const queued = run.status === 'queued';
   const missing = run.runnerState === 'unconfirmed';
   const stopping = run.runnerState === 'stopping';
+  const step = runningStep(run, stale);
+  const live = Boolean(step);
   const confirmed = run.startedAt ?? run.createdAt;
+  const runtimeLabel = [run.runtime && RUNTIME_NAMES[run.runtime], run.model].filter(Boolean).join(' · ');
   return (
-    <div className="activity-run">
-      <div className="row">
-        <span className={queued || missing || stopping ? 'badge status-queued' : 'badge status-executing'}>
-          {stale && 'Last known · '}{queued ? 'Queued' : missing ? 'Run unconfirmed' : stopping ? 'Stopping' : 'Running'}
-        </span>
-        <strong>{run.agentId}{run.stage ? ' · ' + run.stage : queued && ' · Waiting for worker'}</strong>
+    <div className={live ? 'activity-run activity-run-live' : 'activity-run'}>
+      {live && <div className="activity-live-bar" aria-hidden="true" />}
+      <div className="row-between" style={{ gap: 8, flexWrap: 'wrap' }}>
+        <div className="row">
+          <span className={queued || missing || stopping ? 'badge status-queued' : 'badge status-executing'}>
+            <StepIcon step={step} size={live ? 16 : 15} />
+            {stale && 'Last known · '}{queued ? 'Queued' : missing ? 'Run unconfirmed' : stopping ? 'Stopping' : 'Running'}
+          </span>
+          <strong className={live ? 'activity-worker-name' : undefined}>
+            {run.agentId}{run.stage ? ' · ' + run.stage : queued && ' · Waiting for worker'}
+          </strong>
+          {live && runtimeLabel && <span className="muted small">{runtimeLabel}</span>}
+        </div>
+        {live && onInspectRuns && (
+          <button type="button" className="link-button small" onClick={onInspectRuns}>
+            Live output →
+          </button>
+        )}
       </div>
       <details className="activity-origin small">
         <summary>Managed by Trimtab
@@ -26,10 +42,10 @@ function ManagedActivity({ run, stale }: { run: ManagedRunSummary; stale: boolea
         </summary>
         {run.trigger && <p>A Trimtab pipeline rule requested this run. Pausing the pipeline affects future starts.</p>}
         <p>Check Runs &amp; Pipeline on the case for stop controls. Stopping this run leaves external work and proposed actions in place.</p>
-        {(run.runtime || run.model) && <p className="muted">Requested runtime · {[run.runtime && RUNTIME_NAMES[run.runtime],
-          run.model].filter(Boolean).join(' · ')}</p>}
+        {runtimeLabel && <p className="muted">Requested runtime · {runtimeLabel}</p>}
       </details>
       <div className="row small activity-times">
+        {live && <span>{elapsed(confirmed)} elapsed</span>}
         <span>{queued ? 'Queued' : 'Started'} <Time iso={confirmed} /></span>
       </div>
       {missing && <div className="muted small">No active controller found. Check the worker before retrying.</div>}
@@ -88,24 +104,52 @@ function TicketAttention({ item, stale }: { item: Activity; stale: boolean }) {
 }
 
 /** Decisions, runs and release evidence are independent and can all be current at once. */
-export function CaseActivity({ item, stale = false, onRecovery }: {
+export function CaseActivity({ item, stale = false, onRecovery, onInspectRuns, hideRoutineHints = false }: {
   item: Activity;
   stale?: boolean;
   onRecovery?: () => void;
+  onInspectRuns?: () => void;
+  hideRoutineHints?: boolean;
 }) {
   const { external, managed, decision, stage, hints } = caseProgress(item);
   const online = useOnline();
+  const visibleHints = hideRoutineHints
+    ? hints.filter(hint =>
+        hint.startsWith('Pipeline paused') ||
+        hint.startsWith('New starts paused') ||
+        hint.startsWith('Check ClickUp') ||
+        hint.startsWith('Review the linked ticket') ||
+        hint.startsWith('Closure unconfirmed') ||
+        hint.startsWith('Already implemented') ||
+        hint.startsWith('Ticket closure') ||
+        hint.startsWith('Closing ticket') ||
+        hint.startsWith('Waiting for a revised commit') ||
+        hint.startsWith('Check the waiting execution') ||
+        hint.includes('stopped ('),
+      )
+    : hints;
+  const hasRuns = external.length > 0 || Boolean(managed);
+  const hasRelease = Boolean(item.delivery && (item.delivery.merged || item.delivery.events.length > 0));
+  const hasAttention = Boolean(
+    overlap(item) ||
+    item.attention?.failedChecks ||
+    (item.attention?.cost?.attempts && item.attention.cost.attempts > 0) ||
+    item.attention?.nextDecisionId,
+  );
+  if (!hasRuns && !hasRelease && !hasAttention && !visibleHints.length && !decision && (!stage || hideRoutineHints)) {
+    return null;
+  }
   return (
     <div className="case-activity">
       <TicketAttention item={item} stale={stale || !online} />
-      {(external.length > 0 || managed) && <div className="activity-runs">
+      {hasRuns && <div className="activity-runs">
         <ExternalActivity runs={external} stale={stale} />
-        {managed && <ManagedActivity key={managed.id} run={managed} stale={stale || !online} />}
+        {managed && <ManagedActivity key={managed.id} run={managed} stale={stale || !online} onInspectRuns={onInspectRuns} />}
       </div>}
       {item.delivery && <ReleaseStatus delivery={item.delivery} onRecovery={onRecovery} />}
-      {stage && !stale && <strong>{stage}</strong>}
+      {stage && !stale && !hideRoutineHints && <strong>{stage}</strong>}
       {decision && <div className="small"><strong>{decision}</strong></div>}
-      {!stale && hints.map(hint => <p key={hint}>{hint}</p>)}
+      {!stale && visibleHints.map(hint => <p key={hint}>{hint}</p>)}
     </div>
   );
 }
@@ -127,9 +171,11 @@ function ActivityList({ cases, title, stale }: { cases: CaseSummary[]; title: st
       {cases.length === 0 && <p className="muted small">No open runs.</p>}
       {cases.map(item => (
         <div className="activity-case stack-sm" key={item.id}>
+          <CaseSignals item={item} stale={stale} />
           <a href={`#/cases/${item.id}`}><code>{caseReference(item.number)}</code> · {item.title}</a>
           {(item.repository || item.externalRef) && <span className="muted small">
             {[item.repository, item.externalRef].filter(Boolean).join(' · ')}</span>}
+          <TicketStatus item={item} />
           <CaseActivity item={item} stale={stale} />
         </div>
       ))}
@@ -156,6 +202,7 @@ export function LiveCases({ resource, showBlockers = false }: { resource: Resour
   const stale = !!resource.error;
   const priority = (a: CaseSummary, b: CaseSummary) => attentionPriority(b) - attentionPriority(a);
   active.sort(priority);
+  if (!stale) runningFirst(active);
   blocked.sort(priority);
   return (
     <div className="stack activity-panels">

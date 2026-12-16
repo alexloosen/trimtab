@@ -49,6 +49,159 @@
   }
 }
 
+.case-status-card {
+  padding: 14px 18px;
+}
+
+.case-status-head {
+  gap: 8px 12px;
+  flex-wrap: wrap;
+}
+
+.stage-rail {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.stage-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 9px 2px 6px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+
+.stage-step.stage-done {
+  color: var(--ok);
+  background: var(--ok-soft);
+  border-color: color-mix(in srgb, var(--ok) 32%, transparent);
+}
+
+.stage-step.stage-current {
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 42%, transparent);
+}
+
+.stage-step.stage-active {
+  border-color: color-mix(in srgb, var(--accent) 62%, transparent);
+}
+
+.stage-step.stage-blocked {
+  color: var(--warn);
+  background: var(--warn-soft);
+  border-color: color-mix(in srgb, var(--warn) 45%, transparent);
+}
+
+.stage-dot {
+  display: inline-grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  font-size: 10px;
+  font-weight: 700;
+  background: color-mix(in srgb, currentColor 16%, transparent);
+}
+
+.stage-upcoming .stage-dot {
+  width: 6px;
+  height: 6px;
+  background: var(--border-strong);
+}
+
+.case-takeaway {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 14px;
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  border-left: 3px solid var(--border-strong);
+  background: var(--surface-2);
+}
+
+.case-takeaway-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1 1 240px;
+}
+
+.case-takeaway.tone-action {
+  border-left-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.case-takeaway.tone-blocked {
+  border-left-color: var(--warn);
+  background: var(--warn-soft);
+}
+
+.case-takeaway.tone-working {
+  border-left-color: var(--accent);
+}
+
+.case-takeaway.tone-done {
+  border-left-color: var(--ok);
+  background: var(--ok-soft);
+}
+
+.case-takeaway-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 14px;
+  line-height: 1.35;
+}
+
+.case-takeaway-detail {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.case-controls-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.case-controls-footer:empty {
+  display: none;
+}
+
+.case-controls-footer .workflow-roles {
+  border-top: 0;
+  padding-top: 0;
+  margin-left: auto;
+}
+
+.case-controls-footer .workflow-roles[open] {
+  flex-basis: 100%;
+  margin-left: 0;
+}
+
+.case-row-delete {
+  margin-top: 6px;
+  padding-inline: 6px;
+}
+
 .work-history h2 {
   margin-bottom: 12px;
 }
@@ -273,6 +426,41 @@
   border-radius: var(--radius-sm);
 }
 
+.activity-run.activity-run-live,
+.card.message.run-card-live {
+  position: relative;
+  overflow: hidden;
+  padding-top: 13px;
+  background: color-mix(in srgb, var(--accent-soft) 72%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--accent) 48%, transparent);
+  border-left: 4px solid var(--accent);
+  box-shadow: 0 2px 12px color-mix(in srgb, var(--accent) 12%, transparent);
+}
+
+.activity-live-bar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.activity-live-bar::after {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 34%;
+  background: linear-gradient(90deg, transparent, var(--accent), transparent);
+}
+
+.activity-worker-name {
+  font-size: 14.5px;
+  color: var(--text);
+}
+
 .activity-times {
   column-gap: 16px;
   font-variant-numeric: tabular-nums;
@@ -309,9 +497,25 @@
   display: block;
 }
 
+.cases-table tbody tr.case-row-active {
+  background: color-mix(in srgb, var(--accent-soft) 45%, var(--surface));
+}
+
+.cases-table tbody tr.case-row-active td:first-child {
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
 @media (max-width: 800px) {
   .cases-table, .cases-table tbody, .cases-table tr, .cases-table td {
     display: block;
+  }
+
+  .cases-table tbody tr.case-row-active {
+    box-shadow: inset 3px 0 0 var(--accent);
+  }
+
+  .cases-table tbody tr.case-row-active td:first-child {
+    box-shadow: none;
   }
 
   .cases-table thead {
@@ -333,7 +537,13 @@
 
   .cases-table td:last-child {
     display: flex;
+    align-items: center;
     justify-content: space-between;
+    gap: 8px;
+  }
+
+  .cases-table .case-row-delete {
+    margin-top: 0;
   }
 }
 
@@ -373,9 +583,56 @@
   gap: 6px 10px;
 }
 
+.action-title {
+  font-size: 15px;
+  font-weight: 700;
+}
+
 .action-type {
-  font-size: 14px;
-  font-weight: 650;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.reason-prose,
+.field-prose {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+.expandable-text {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+
+.triage-preview,
+.merge-summary {
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+}
+
+.triage-comment .mail-body,
+.merge-summary .mail-body {
+  padding: 0;
+}
+
+.action-governance-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.policy-details summary {
+  color: var(--muted);
+}
+
+.decision-guide {
+  margin: 0;
 }
 
 .action-case {
@@ -1796,12 +2053,11 @@ a.cockpit-stat:hover {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
-  padding: 10px 12px;
-  margin-bottom: 16px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--surface-2);
+  gap: 6px 8px;
+  padding: 0;
+  margin: -10px 0 12px;
+  border: 0;
+  background: transparent;
 }
 
 .trace-chip {

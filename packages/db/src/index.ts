@@ -2,6 +2,7 @@ export * from './pool.ts';
 export * from './migrate.ts';
 export * from './audit-store.ts';
 export * from './case-history-store.ts';
+export * from './case-resolution-store.ts';
 export * from './case-action-store.ts';
 export * from './case-artifact-store.ts';
 export * from './agent-store.ts';

@@ -193,6 +193,26 @@ const OPEN_CASE_BODY = {
 export const caseRoutes: FastifyPluginAsync = async (api) => {
   const read = { onRequest: requireRole('auditor', 'case') };
 
+  api.post<{ Params: IdParams }>('/cases/:id/ticket/check', {
+    onRequest: requireRole('approver', 'case'), schema: { params: ID_PARAMS },
+  }, request => servicesOf(request).tickets.refresh(request.params.id, actorOf(humanOf(request).user)));
+
+  api.post<{ Params: IdParams; Body: { replyId: string; version: string } }>('/cases/:id/ticket/close', {
+    onRequest: requireRole('approver', 'case'),
+    schema: { params: ID_PARAMS, body: {
+      type: 'object', additionalProperties: false, required: ['replyId', 'version'],
+      properties: { replyId: { type: 'string', format: 'uuid' }, version: { type: 'string', pattern: '^v[0-9]{1,20}$' } },
+    } },
+  }, request => servicesOf(request).tickets.review(request.params.id, request.body.replyId, request.body.version, actorOf(humanOf(request).user)));
+
+  api.post<{ Params: IdParams; Body: { actionId: string } }>('/cases/:id/reopen', {
+    onRequest: requireRole('approver', 'case'),
+    schema: { params: ID_PARAMS, body: {
+      type: 'object', additionalProperties: false, required: ['actionId'],
+      properties: { actionId: { type: 'string', format: 'uuid' } },
+    } },
+  }, request => servicesOf(request).tickets.reopen(request.params.id, request.body.actionId, actorOf(humanOf(request).user)));
+
   api.get<{ Params: IdParams }>('/cases/:id/history', { ...read, schema: { params: ID_PARAMS } },
     request => servicesOf(request).cases.history(request.params.id));
 
@@ -512,6 +532,31 @@ export const caseRoutes: FastifyPluginAsync = async (api) => {
         by: { type: 'human', id: user.id },
       });
       return reply.code(201).send(event);
+    },
+  );
+
+  api.post<{ Params: IdParams; Body: { method?: 'merge' | 'squash' | 'rebase' } }>(
+    '/pull-requests/:id/merge-proposal',
+    {
+      onRequest: requireRole('approver', 'pullRequest'),
+      schema: {
+        params: ID_PARAMS,
+        body: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            method: { enum: ['merge', 'squash', 'rebase'] },
+          },
+        },
+      },
+    },
+    async (request, reply) => {
+      const { user } = humanOf(request);
+      const action = await servicesOf(request).pullRequests.proposeMerge(request.params.id, {
+        method: request.body?.method,
+        by: actorOf(user),
+      });
+      return reply.code(201).send(action);
     },
   );
 };

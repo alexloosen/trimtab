@@ -2,7 +2,7 @@ import type { Actor } from './domain.ts';
 import type { StepOutlook, StepSource } from './external-runs.ts';
 
 export const CASE_HISTORY_KINDS = [
-  'case.opened', 'case.restarted', 'case.note', 'pipeline.paused', 'pipeline.resumed',
+  'case.opened', 'case.closed', 'case.reopened', 'case.restarted', 'case.note', 'pipeline.paused', 'pipeline.resumed',
   'agent.run_started', 'agent.run_finished', 'external_run.reported', 'external_run.reconciled',
   'external_step.held', 'external_step.resumed', 'action.proposed',
   'worker_command.requested', 'worker_command.acknowledged', 'worker_command.confirmed', 'worker_command.declined',

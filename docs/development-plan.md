@@ -87,7 +87,7 @@ For a change, select **Clarifier → Send email → Require approval**. If the c
 - [x] **12.3 Bind plan reviews and decisions to revisions.** Add a revision to queued actions, review references and decision requests. Verify it inside the locked decision transaction. On material amendment, invalidate old decisions and notifications across console, mail and chat and trigger fresh plan review. Query by plan and revision instead of scanning the first 500 actions. Make old links require refresh when their revision is unknown.
   - **Pass** — Start with a failing Postgres test. Amend a reviewed plan in another session. Old decisions fail, a new review is requested exactly once and the previous record remains readable, including on a case with over 500 actions.
 
-- [x] **12.4 Give decisions one consistent view.** Share `ActionCard`, `AmendForm`, `SchemaFields` and `PolicyDiff` across Inbox and Cases. Present the proposed effect, target, reason, material changes, required evidence and blocking conditions before action buttons. Keep full content available. Group decisions ready now separately from those waiting on a reviewer. Preserve keyboard navigation and selection by ID during refresh.
+- [x] **12.4 Give decisions one consistent view.** Share `ActionCard`, `AmendForm`, `SchemaFields` and `PolicyDiff` across Inbox and Cases. Present the proposed effect, target, reason, material changes, required evidence and blocking conditions before action buttons. Keep full content available. Show ready decisions in Inbox and review waits on their cases. Preserve keyboard navigation and selection by ID during refresh.
   - **Pass** — Review mail, a plan, a policy change and a custom action. An incoming item never moves approval to a different target. A phone opens one decision with a clear way back. Read-only and self-approval restrictions are explained.
 
 - [x] **12.5 Make progress and recovery understandable.** In `AgentRuns`, `CasePipelineSection`, `Timeline` and `UndoSection`, show current activity, last useful result and next step. Expand live output and individual events on request. Preview rollback in order with separate restored, compensated and manual outcomes. Show what restarting cancels or skips.
@@ -291,6 +291,50 @@ This work follows [Phase 17](#phase-17--live-workflow-cockpit-and-no-code-n8n-se
 - [x] **D1 Compare one workflow end to end.** Replay the same synthetic ticket through the current n8n route and an isolated direct route. Compare setup and maintenance effort, visibility, time to intervene, recovery after interruption and duplicate prevention.
   - **Evaluated · 2026-12-15** — [ADR 0064](decisions/0064-implementation-scheduler.md) keeps n8n as the only implementation scheduler. The [paired replay](workers.md#rehearse-the-implementation-workflow) and a separate check with the existing export and bridge exercised the same three revisions. Both routes preserved the approval gate and prevented duplicate delivery. The direct client remains a test fixture. No switch or live write was made.
   - **Pass** — Record an ADR for that workflow with the evidence, trade-offs and decision. Any proposed switch preserves case history, claims, approvals and audit evidence, names a single active scheduler and includes a tested rollback. Retaining n8n is a valid outcome.
+
+### Phase E
+
+**Decision readiness follow-up · 2026-12-16.** [ADR 0066](decisions/0066-decision-readiness.md) covers review waits, revision requests and stale decisions. The [regression tests](../apps/server/test/decision-readiness.test.ts) exercise a waiting merge, signed revision callback, fresh commit, duplicate proposal and a late block before execution. The console keeps held work visible on its case.
+
+**Case status and live steps · Implemented 2026-12-16.** Find each running step directly on the case list. When triage explains an existing feature, see whether the request is resolved in both places. The remaining participant and installation checks are recorded below.
+
+**Baseline.** Cases already stored `open` or `closed`, but the console put closure in a hint and the case service had no close transition. One `clickup.triage.reply` path grouped existing features, intended behavior and vague requests together. A successful reply proves only that action ran. A tag such as `agent-checked` says nothing about the ticket's status.
+
+Use a synthetic request for an export feature that already exists. Keep case state, ticket state and current work separate.
+
+| What happened | Beside the case title | Beside the ticket link | Current activity or result |
+| --- | --- | --- | --- |
+| Triage needs details | Open | ClickUp · To do | Waiting for requester |
+| Instructions posted, close awaiting approval | Open | ClickUp · To do | Review closure · Already implemented |
+| Close response lost | Open | ClickUp · Unconfirmed | Check ticket before retrying |
+| Closure verified | Closed | ClickUp · Complete | Already implemented · Instructions posted |
+| A later observation shows the ticket reopened | Closed | ClickUp · To do | Status mismatch · Review reopening |
+
+- [x] **E1 Put status where people scan.** Share one indicator across Home, Cases and the case header on every tab. Put a blue outlined circle and **Open** or a green circled check and **Closed** before the title, visible even with a long title on a phone. Keep the opened date secondary. Show the observed status and confirmation time at the ticket link. Mark missing or stale evidence explicitly. Flag disagreement in **Needs attention** and link to the next safe action. Keep the resolution reason, time and actor in Work history.
+  - **Checked · 2026-12-16** — [Desktop](images/case-status-light.png) and [phone](images/case-status-phone-dark.png) views, both themes, keyboard review of an earlier answer and a change to Closed without reloading. The status check is explicit and the last observation is timestamped. Viewing a case never polls the provider.
+  - **Source** — Return the latest authorized ticket observation in the case summary and detail. Bind it to the linked ticket and revision. Start with **Status unknown** for a link alone. Have the integration read back status after a write and on reconciliation, including for closed tickets that no longer appear in the work queue. Keep provider credentials and calls out of the browser.
+  - **Pass** — Test open and idle, closed, unlinked, unknown and conflicting states. Refresh the case detail alongside [live activity](reference.md#case-activity) so a second session sees a change without reloading. A completed run, a merged PR or an empty queue alone leaves the case open.
+
+- [ ] **E2 Draw the eye to running work.** Put one small animated icon and a short verb on the first line of a running case. Repeat it beside each live step in Current activity and Runs & Pipeline. Show a count for parallel runs and identify each separately inside the case. Keep earlier steps still.
+  - **Implemented · 2026-12-16** — The browser regression places one active case among ten, checks both running steps before any interaction and observes a transition to waiting. Tested reduced motion, local playback, light and dark at 390 and 1280 pixels. The timed participant check remains open.
+
+  | Confirmed activity | Suggested 16 px icon and motion |
+  | --- | --- |
+  | Triaging or reviewing | Blue magnifier sweeps gently |
+  | Planning or editing | Blue pencil draws a short stroke |
+  | Verifying | Blue checks light in sequence |
+  | Publishing or closing | Blue arrow moves along its shaft |
+  | Other running work | Blue rotating arc with the reported stage or “Workflow running” |
+
+  - **Evidence** — In `case-progress.ts`, separate running from the broader active counts used for duplicate prevention. Animate a tracked running managed job or a current running external attempt with fresh confirmation. Label workflow-only reports as such. Keep queued, waiting, stopping, unconfirmed, superseded and finished steps still. Stop motion on stale or offline data and at the [60-second external contact deadline](reference.md#case-activity). A hold on new starts leaves a confirmed running step visible.
+  - **Accessibility** — Use static amber clocks for waits, pause bars for holds, red alerts for failures and a broken link for lost contact. Respect reduced motion by default. Offer a local play or pause preference without changing system settings. Keep the active step highlighted with shape and text even when still. Announce state changes only and avoid layout shifts.
+  - **Pass** — Test transitions without reload, including two workers where one waits. Check the motion preference in both themes at phone and desktop widths. Ask a participant to find the running case among ten and name the step within five seconds without opening history.
+
+- [ ] **E3 Close requests already satisfied at triage.** Give the worker a structured **Already implemented** outcome with instructions and no automatic follow-up assignment. Keep clarification, ambiguous replies and implementation candidates open. Never classify historical comments by text. Let an authorized operator review an earlier reply and propose closure without resending it.
+  - **Implemented and rehearsed · 2026-12-16** — [ADR 0065](decisions/0065-case-resolution.md) places verification in the ticket service and commits closure with execution in the same transaction. The [disposable database tests](../apps/server/test/case-resolution.test.ts) and separate worker replay cover the synthetic path. [Installation qualification](reference.md#answered-feature-requests) on a real isolated list remains open.
+  - **Ticket** — After a confirmed real reply, propose a separate close for the same project, ticket and request revision. Show the reason and configured terminal status for that list (for example, **Complete**). Use the existing policy, required approvals and real executor. Preserve [delivery gates](reference.md#release-evidence). An unavailable mapping, blocked action or simulation leaves the case open with a reason.
+  - **Case** — Verify the actual terminal status at the source. In `CaseService`, close only after checking under lock that the revision still matches and no work, decisions or effects remain outstanding. Record the authenticated actor, reason, evidence and action reference with the transition in one audited transaction. Keep the policy version on the decision. Block new managed starts and step grants on a closed case. A deliberate reopen preserves identity and history and requires a fresh revision for new implementation work.
+  - **Pass** — Rehearse with disposable Postgres and a synthetic ClickUp executor. Cover denied access, stale targets, a racing start, rejection, failed close and a lost response after a successful write. Read back before retrying. Replaying a receipt after restart yields one reply, one ticket transition and one case closure. A late receipt cannot close a reopened request. Verify the audit chain. Qualify the actual worker, policy and list mapping separately before rollout.
 
 ## Completion and handover
 

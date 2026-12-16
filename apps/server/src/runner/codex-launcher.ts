@@ -10,13 +10,32 @@ import { rewriteMcpUrlForContainer, runInContainerSandbox } from './container-sa
 /** Where Codex keeps its login (ADR 0028). Its API key comes from Trimtab (ADR 0032). */
 const CODEX_VARIABLES = ['OPENAI_BASE_URL', 'CODEX_HOME'];
 
+function codexHomeOf(env: NodeJS.ProcessEnv): string {
+  return env.CODEX_HOME ?? join(homedir(), '.codex');
+}
+
 /** Whether `codex login` was run for the account the server runs as. */
 function hasCodexLogin(env: NodeJS.ProcessEnv): boolean {
-  return existsSync(join(env.CODEX_HOME ?? join(homedir(), '.codex'), 'auth.json'));
+  return existsSync(join(codexHomeOf(env), 'auth.json'));
+}
+
+/**
+ * On Windows, `--ignore-user-config` drops `[windows] sandbox` from `config.toml`, which causes
+ * Codex to downgrade `--sandbox workspace-write` to read-only and refuse shell commands under
+ * `approval_policy="never"`. Prefer the provisioned elevated backend when present, otherwise fall
+ * back to the unelevated restricted token backend.
+ */
+export function windowsSandboxMode(env: NodeJS.ProcessEnv = process.env): 'elevated' | 'unelevated' {
+  return existsSync(join(codexHomeOf(env), '.sandbox', 'setup_marker.json')) ? 'elevated' : 'unelevated';
 }
 
 /** A TOML string for a `-c key=value` override. */
 const toml = (value: string) => JSON.stringify(value);
+
+export interface CodexArgumentOptions {
+  platform?: NodeJS.Platform;
+  windowsSandbox?: 'elevated' | 'unelevated';
+}
 
 /**
  * Codex's command line for a run (ADR 0028). `--ignore-user-config` leaves out the server user's
@@ -26,7 +45,10 @@ const toml = (value: string) => JSON.stringify(value);
  * Claude Code's: within its sandbox it may run any command. Approvals are off, since nobody is there
  * to answer them; what leaves the machine goes through Trimtab's tools.
  */
-export function codexArguments(spec: LaunchSpec): string[] {
+export function codexArguments(spec: LaunchSpec, options: CodexArgumentOptions = {}): string[] {
+  const writable = spec.role.workspace && (spec.role.tools.length === 0 || spec.role.tools.includes('Edit') || spec.role.tools.includes('Write'));
+  const platform = options.platform ?? process.platform;
+  const nativeWindows = platform === 'win32' && !spec.sandbox;
   return [
     'exec',
     '--json',
@@ -36,9 +58,8 @@ export function codexArguments(spec: LaunchSpec): string[] {
     '--cd',
     spec.workDir,
     '--sandbox',
-    spec.role.workspace && (spec.role.tools.length === 0 || spec.role.tools.includes('Edit') || spec.role.tools.includes('Write'))
-      ? 'workspace-write'
-      : 'read-only',
+    writable ? 'workspace-write' : 'read-only',
+    ...(nativeWindows ? ['-c', `windows.sandbox=${toml(options.windowsSandbox ?? 'unelevated')}`] : []),
     ...(spec.model ? ['--model', spec.model] : []),
     '-c',
     `approval_policy=${toml('never')}`,
@@ -109,7 +130,10 @@ export class CodexLauncher implements AgentLauncher {
       : spec;
     const processRun = {
       command: this.#settings.command,
-      args: [...this.#settings.commandArgs, ...codexArguments(effectiveSpec)],
+      args: [
+        ...this.#settings.commandArgs,
+        ...codexArguments(effectiveSpec, { windowsSandbox: windowsSandboxMode(this.#env) }),
+      ],
       cwd: spec.workDir,
       // codex exec reads CODEX_API_KEY; OPENAI_API_KEY for what it calls besides.
       env: agentEnvironment(

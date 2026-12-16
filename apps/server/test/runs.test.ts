@@ -264,7 +264,8 @@ test("roles that write code work in a worktree on the case's branch, and their c
     const branch = done.workspace?.branch ?? '';
     assert.match(branch, /^agent\/tt-\d+$/);
     assert.deepEqual([done.status, done.result], ['succeeded', branch]);
-    assert.match(coder.launches[0]?.prompt ?? '', /git rev-parse HEAD/);
+    assert.match(coder.launches[0]?.prompt ?? '', /git_commit/);
+    assert.match(coder.launches[0]?.prompt ?? '', /git_push/);
 
     const second = await services.runs.start({ caseId, agentId: 'implementer', task: 'Address the review.', by: TEST_SETUP });
     await services.runs.settled();
@@ -396,6 +397,88 @@ test('read-only workspace roles auto-clone the repository on first use without c
     await noGithub.runs.settled();
     assert.equal((await noGithub.runs.get(noWs.id)).status, 'succeeded');
     assert.equal((await noGithub.runs.get(noWs.id)).workspace, null);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a writable host run commits workspace edits through the git_commit MCP tool while external agents never see it', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'trimtab-git-commit-mcp-'));
+  const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+  try {
+    const remote = join(dir, 'remote', 'acme', 'game.git');
+    mkdirSync(remote, { recursive: true });
+    git(remote, 'init', '--bare', '--quiet', '--initial-branch=develop');
+    const seed = join(dir, 'seed');
+    mkdirSync(seed, { recursive: true });
+    git(seed, 'init', '--quiet', '--initial-branch=develop');
+    writeFileSync(join(seed, 'Grapple.cs'), 'public float Speed = 10f;\n');
+    git(seed, 'add', '.');
+    git(seed, '-c', 'user.name=Setup', '-c', 'user.email=setup@test', 'commit', '-q', '-m', 'Initial');
+    git(seed, 'push', '-q', remote, 'develop');
+
+    // External agent token must never see git_commit.
+    const externalToken = await api.registerAgent('implementer');
+    const externalTools = (
+      await context.app.inject({
+        method: 'POST',
+        url: '/mcp',
+        headers: { authorization: `Bearer ${externalToken}`, accept: 'application/json, text/event-stream' },
+        payload: { jsonrpc: '2.0', id: 1, method: 'tools/list' },
+      })
+    ).json().result.tools as { name: string }[];
+    assert.equal(externalTools.some((t) => t.name === 'git_commit'), false);
+
+    // Writable host run sees git_commit via MCP and gets the committed SHA.
+    const coderRole = role('implementer', { workspace: true, tools: ['Read', 'Edit', 'Write', 'Bash'] });
+    const workspace = new GitWorkspace({ token: 'unused', workspaceDir: join(dir, 'workspaces'), gitUrl: join(dir, 'remote').replaceAll('\\', '/') });
+    const mcpLauncher = new ScriptedLauncher();
+    const { buildApp } = await import('../src/app.ts');
+    let appServices!: ReturnType<typeof createServices>;
+    const app = buildApp({
+      pool: context.pool,
+      policy: fixedPolicy(context.policy),
+      runner: { ...RUNNER, launchers: [mcpLauncher], roles: new Map([['implementer', coderRole]]), workspace, repos: ['acme/game'], runsDir: join(dir, 'runs') },
+      runBackgroundJobs: false,
+      onReady: async (services) => {
+        appServices = services;
+      },
+    });
+    await app.ready();
+    try {
+      let committedSha = '';
+      mcpLauncher.script = async (spec) => {
+        const callMcp = async (method: string, params?: Record<string, unknown>) =>
+          (
+            await app.inject({
+              method: 'POST',
+              url: '/mcp',
+              headers: { authorization: `Bearer ${spec.token}`, accept: 'application/json, text/event-stream' },
+              payload: { jsonrpc: '2.0', id: 1, method, ...(params ? { params } : {}) },
+            })
+          ).json().result;
+        const tools = (await callMcp('tools/list')).tools as { name: string }[];
+        assert.equal(tools.some((t) => t.name === 'git_commit'), true);
+
+        writeFileSync(join(spec.workDir, 'Grapple.cs'), 'public float Speed = 12.5f;\n');
+        const res = await callMcp('tools/call', {
+          name: 'git_commit',
+          arguments: { caseId, message: 'Increase grapple speed by 25%', paths: ['Grapple.cs'] },
+        });
+        assert.equal(res.isError, undefined, res.content?.[0]?.text);
+        committedSha = String(res.structuredContent?.commit ?? '');
+        assert.match(committedSha, /^[0-9a-f]{40}$/);
+        return { result: `Committed ${committedSha}` };
+      };
+      const started = await appServices.runs.start({ caseId, agentId: 'implementer', repo: 'acme/game', task: 'Tune grapple.', by: TEST_SETUP });
+      await appServices.runs.settled();
+      const done = await appServices.runs.get(started.id);
+      assert.equal(done.status, 'succeeded', done.error ?? '');
+      assert.match(committedSha, /^[0-9a-f]{40}$/);
+      assert.equal(git(workspace.workingCopyOf('acme/game'), 'cat-file', '-t', committedSha), 'commit');
+    } finally {
+      await app.close();
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

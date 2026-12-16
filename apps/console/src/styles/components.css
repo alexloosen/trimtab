@@ -1200,7 +1200,7 @@ dialog.overlay-backdrop::backdrop {
 }
 
 .pr-review-form select {
-  max-width: 24rem;
+  max-width: min(30rem, 100%);
 }
 
 /* Live agent output stream & human steering */

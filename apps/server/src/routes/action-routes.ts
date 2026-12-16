@@ -35,6 +35,7 @@ const PROPOSE_ACTION_BODY = {
 } as const;
 
 interface ActionsQuerystring {
+  readyOnly?: boolean;
   status?: ActionStatus;
   caseId?: string;
   limit: number;
@@ -45,6 +46,7 @@ const ACTIONS_QUERYSTRING = {
   additionalProperties: false,
   properties: {
     status: { type: 'string', enum: [...ACTION_STATUSES] },
+    readyOnly: { type: 'boolean' },
     caseId: UUID,
     limit: { type: 'integer', minimum: 1, maximum: 1000, default: 200 },
   },
@@ -85,9 +87,17 @@ const AMEND_BODY = {
 export const actionRoutes: FastifyPluginAsync = async (api) => {
   const read = { onRequest: requireRole('auditor', 'action') };
 
-  api.get<{ Querystring: ActionsQuerystring }>('/actions', { onRequest: requireRole('auditor', 'work'), schema: { querystring: ACTIONS_QUERYSTRING } }, async (request) =>
-    servicesOf(request).actions.withReviewStatus(await servicesOf(request).actions.list(request.query, visibleRepositories(request))),
-  );
+  api.get<{ Querystring: ActionsQuerystring }>('/actions', {
+    onRequest: requireRole('auditor', 'work'), schema: { querystring: ACTIONS_QUERYSTRING },
+  }, async request => {
+    const { actions } = servicesOf(request);
+    const repositories = visibleRepositories(request);
+    const { readyOnly, caseId, status, limit } = request.query;
+    if (!readyOnly) return actions.withReviewStatus(await actions.list(request.query, repositories));
+    if (status && status !== 'queued') return [];
+    const queue = await actions.queue(repositories, caseId);
+    return queue.filter(action => !action.decisionHold).slice(0, limit);
+  });
 
   api.post<{ Body: ProposeActionBody }>(
     '/actions',

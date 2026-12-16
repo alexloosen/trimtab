@@ -170,6 +170,30 @@ export function actorOf(user: Pick<User, 'id'>): Actor {
 export const CASE_STATUSES = ['open', 'closed'] as const;
 export type CaseStatus = (typeof CASE_STATUSES)[number];
 
+export const TRIAGE_REPLY = 'clickup.triage.reply';
+export const TRIAGE_CLOSE = 'clickup.triage.close';
+export const CLOSE_WEBHOOK = '/webhook/trimtab-clickup-close';
+
+export interface TicketSnapshot {
+  taskId: string;
+  listId: string;
+  requestRevision: number;
+  version: string;
+  status: string;
+  terminal: boolean;
+  closeStatus: string | null;
+}
+
+export interface TicketObservation extends TicketSnapshot {
+  confirmedAt: string;
+}
+
+export interface UnconfirmedCallback {
+  actionId: string;
+  actionType: string;
+  at: string;
+}
+
 /** One run through a pipeline, e.g. one customer request. Actions, artifacts and approvals hang off it. */
 export interface Case {
   id: string;
@@ -184,6 +208,13 @@ export interface Case {
   /** Where people find that, e.g. the ticket's page. */
   url: string | null;
   status: CaseStatus;
+  ticket?: TicketObservation;
+  ticketIssue?: string;
+  /** Latest workflow callback that failed delivery and has not been superseded by newer work. */
+  unconfirmedCallback?: UnconfirmedCallback;
+  resolution?: { actionId: string; reason: string; at: string };
+  /** After reopening, earlier receipts cannot authorize work on this revision. */
+  requestRevision?: number;
   createdAt: string;
 }
 
@@ -222,10 +253,18 @@ export interface PullRequestReviewGate {
   required: boolean;
   blocked: boolean;
   reviewerActive: boolean;
+  /** True when the last automated review run or trigger ended without recording a verdict. */
+  stalled?: boolean;
+  /** True when only automated review requested changes and a human approver may override it by approving this commit. */
+  overridable?: boolean;
   reason: string | null;
 }
 
 export interface PullRequest {
+  /** A verified execution receipt may arrive before the watcher updates state. */
+  mergeConfirmed?: boolean;
+  /** A change request on this commit survives a later automated approval. */
+  changesRequested?: boolean;
   id: string;
   caseId: string;
   /** `owner/name`. */
@@ -263,8 +302,11 @@ export interface PullRequestEvent {
   occurredAt: string;
   /** Posted by Trimtab for an agent's `pr.comment` or `pr.review`. */
   fromTrimtab: boolean;
-  /** Structured review verdict when `kind === 'review'` (`approved`, `changes_requested`, `commented`, `dismissed`). */
+  /** A change request keeps its intent even when GitHub only accepted a comment. */
   verdict?: string | null;
+  routedToWorkflow?: boolean;
+  /** Set when a change request triggers immediate revision handling in Trimtab or an external workflow. */
+  startedRevision?: 'trimtab' | 'workflow';
   /** Head commit SHA when the event was recorded, if known. */
   headSha?: string | null;
 }
@@ -393,6 +435,9 @@ export interface CaseDelivery {
 }
 
 export interface CaseSummary extends Case {
+  changesRequested?: boolean;
+  decisionHolds?: DecisionHold[];
+  ticketClose?: { status: ActionStatus; updatedAt: string; uncertain: boolean };
   attention?: {
     nextDecisionId: string | null;
     failedChecks: number;
@@ -463,6 +508,23 @@ export const ACTION_STATUSES = [
 ] as const;
 export type ActionStatus = (typeof ACTION_STATUSES)[number];
 
+export interface DecisionHold {
+  kind: 'review' | 'changes_requested' | 'stale' | 'expired' | 'blocked';
+  reason: string;
+  /** True when an automated review hold is no longer making progress and needs intervention. */
+  stalled?: boolean;
+}
+
+export function isMergeType(type: string) {
+  return type === 'pr.merge' || type === 'github.pr.merge';
+}
+
+/** The workflow executor pins the source branch and commit, the GitHub connector pins base and commit. */
+export function mergeCommit(action: Pick<Action, 'type' | 'target' | 'payload'>) {
+  const sha = action.type === 'github.pr.merge' ? action.payload.commit : action.target.headSha;
+  return typeof sha === 'string' && sha ? sha : null;
+}
+
 /** Anything an agent wants to do outside itself. Only the gateway turns an action into an effect. */
 export interface Action {
   /** Current routing on case detail reads. Historical execution receipts remain separate. */
@@ -473,6 +535,7 @@ export interface Action {
   firstApprovalBy?: string | null;
   /** Included for queued plans and merges in decision lists. */
   waitingForReview?: boolean;
+  decisionHold?: DecisionHold;
   /** Material version shown to the reviewer. Incremented on each amendment. */
   revision: number;
   id: string;

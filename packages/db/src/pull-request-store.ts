@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import {
+  ConflictError,
   NotFoundError,
   redactSensitiveText,
   type Actor,
@@ -11,10 +12,14 @@ import {
   type PullRequestWithEvents,
 } from '@trimtab/core';
 import { appendAudit } from './audit-store.ts';
+import { confirmedMerge } from './release-status.ts';
+import { decideInTransaction } from './case-action-store.ts';
 import { enqueueMail } from './followup-store.ts';
-import { withTransaction, type Pool } from './pool.ts';
+import { withTransaction, type Pool, type PoolClient } from './pool.ts';
 
 interface PullRequestRow {
+  merge_confirmed?: boolean;
+  changes_requested?: boolean;
   id: string;
   case_id: string;
   repo: string;
@@ -49,6 +54,7 @@ interface PullRequestEventRow {
 
 function toPullRequest(row: PullRequestRow): PullRequest {
   return {
+    ...(row.changes_requested && { changesRequested: true }),
     id: row.id,
     caseId: row.case_id,
     repo: row.repo,
@@ -57,6 +63,7 @@ function toPullRequest(row: PullRequestRow): PullRequest {
     head: row.head,
     base: row.base,
     state: row.state,
+    ...(row.merge_confirmed && { mergeConfirmed: true }),
     headSha: row.head_sha,
     reviewStatus: row.review_status,
     reviewedHeadSha: row.reviewed_head_sha,
@@ -138,6 +145,8 @@ export async function listOpenPullRequests(pool: Pool): Promise<PullRequest[]> {
 
 /** An event as the watcher sees it on GitHub. */
 export interface ObservedPullRequestEvent {
+  workflowMergeId?: string;
+  instructions?: string;
   /** Unique per pull request, e.g. `comment:123`. */
   externalId: string;
   kind: PullRequestEventKind;
@@ -153,6 +162,44 @@ export interface ObservedPullRequestEvent {
   fromTrimtab?: boolean;
   /** For such comments: the pr.comment / pr.review action, which names the agent. */
   actionId?: string;
+  /** Human approval on the same commit explicitly overriding automated reviewer change requests. */
+  overrideAutomatedReview?: boolean;
+  overrideSummary?: string;
+}
+
+const matchingProposals = `SELECT id, type, revision, status FROM actions
+   WHERE case_id=$1 AND target->>'repo'=$2 AND target->>'pr'=$3 AND status IN ('queued','approved','executing')
+     AND ((type='pr.merge' AND target->>'base'=$4 AND target->>'headSha'=$5)
+       OR (type='github.pr.merge' AND target->>'branch'=$6 AND payload->>'commit'=$5))
+   ORDER BY created_at, id`;
+
+function mergeValues(pull: PullRequest) {
+  return [pull.caseId, pull.repo, String(pull.number), pull.base, pull.headSha, pull.head];
+}
+
+export async function workflowMergeForReview(pool: Pool, pull: PullRequest) {
+  const { rows } = await pool.query<{ id: string; type: string; status: string }>(matchingProposals, mergeValues(pull));
+  if (rows.some(row => row.status !== 'queued')) throw new ConflictError('Merge already authorized. Check its outcome first.');
+  return rows.find(row => row.type === 'github.pr.merge')?.id;
+}
+
+/** The rejection is also the workflow's handoff. Never send the same revision to two workers. */
+async function returnForChanges(client: PoolClient, pull: PullRequest, event: ObservedPullRequestEvent, by: Actor) {
+  const current = await client.query(
+    "SELECT 1 FROM pull_requests WHERE id=$1 AND state='open' AND head_sha=$2 FOR UPDATE", [pull.id, event.headSha]);
+  if (!current.rowCount) throw new ConflictError('Refresh and review the current commit.');
+  const { rows } = await client.query<{ id: string; type: string; revision: number; status: string }>(
+    matchingProposals + ' FOR UPDATE', mergeValues(pull));
+  if (event.workflowMergeId && !rows.some(row => row.id === event.workflowMergeId && row.status === 'queued')) {
+    throw new ConflictError('The workflow decision changed. Refresh the case.');
+  }
+  for (const row of rows) {
+    if (row.status !== 'queued') continue;
+    const instructions = row.type !== 'github.pr.merge' || row.id === event.workflowMergeId;
+    await decideInTransaction(client, row.id, {
+      revision: row.revision, by, approve: false, comment: instructions ? redactSensitiveText(event.instructions ?? event.body) : null,
+    });
+  }
 }
 
 /**
@@ -169,6 +216,7 @@ export async function recordPullRequestEvents(
   return withTransaction(pool, async (client) => {
     const stored: PullRequestEvent[] = [];
     for (const event of events) {
+      if (by.type === 'human' && event.verdict === 'changes_requested') await returnForChanges(client, pull, event, by);
       const inserted = await client.query<PullRequestEventRow>(
         `INSERT INTO pull_request_events (id, pull_request_id, external_id, kind, author, body, url, occurred_at, from_trimtab, verdict, head_sha)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
@@ -193,6 +241,21 @@ export async function recordPullRequestEvents(
       if (event.kind === 'merged' || event.kind === 'closed') {
         await client.query(`UPDATE pull_requests SET state = $2, updated_at = now() WHERE id = $1`, [pull.id, event.kind]);
       }
+      if (by.type === 'human' && event.overrideAutomatedReview && event.verdict === 'approved' && event.headSha) {
+        await client.query(
+          `UPDATE pull_requests
+           SET review_status = 'approved',
+               reviewed_head_sha = $2,
+               reviewed_by = $3,
+               reviewed_at = now(),
+               review_summary = $4,
+               updated_at = now()
+           WHERE id = $1 AND state = 'open' AND head_sha = $2
+             AND review_status = 'changes_requested'
+             AND NOT EXISTS (SELECT 1 FROM pull_request_changes WHERE id = $1)`,
+          [pull.id, event.headSha, by.id, redactSensitiveText(event.overrideSummary ?? `Approved by ${by.id} (overriding automated review)`)],
+        );
+      }
       await appendAudit(client, {
         actor: by,
         eventType: `pull_request.${event.kind}`,
@@ -209,6 +272,8 @@ export async function recordPullRequestEvents(
           ...(event.headSha ? { headSha: event.headSha } : {}),
           ...(event.fromTrimtab ? { fromTrimtab: true } : {}),
           ...(event.actionId ? { actionId: event.actionId } : {}),
+          ...(event.workflowMergeId && { workflowMergeId: event.workflowMergeId }),
+          ...(event.overrideAutomatedReview && { overrideAutomatedReview: true }),
         },
       });
       stored.push(toEvent(row));
@@ -349,9 +414,12 @@ export async function syncOpenPullRequestsForPush(
   return updated;
 }
 
-/** Finds a tracked pull request by `(repo, number)`, or null if untracked. */
+// A real execution receipt can precede the watcher's next poll. Keep polling until it records the event.
+const withFeedback = `SELECT p.*, ${confirmedMerge} AS merge_confirmed,
+  EXISTS(SELECT 1 FROM pull_request_changes WHERE id=p.id) AS changes_requested FROM pull_requests p`;
+
 export async function findPullRequestByNumber(pool: Pool, repo: string, number: number): Promise<PullRequest | null> {
-  const result = await pool.query<PullRequestRow>('SELECT * FROM pull_requests WHERE repo = $1 AND number = $2', [repo, number]);
+  const result = await pool.query<PullRequestRow>(withFeedback + ' WHERE repo = $1 AND number = $2', [repo, number]);
   return result.rows[0] ? toPullRequest(result.rows[0]) : null;
 }
 
@@ -365,7 +433,7 @@ export async function openPullsForWorkspace(pool: Pool, caseId: string, repo: st
 
 /** A case's pull requests with their events, oldest first. */
 export async function listPullRequestsOfCase(pool: Pool, caseId: string): Promise<PullRequestWithEvents[]> {
-  const pulls = await pool.query<PullRequestRow>('SELECT * FROM pull_requests WHERE case_id = $1 ORDER BY created_at, id', [caseId]);
+  const pulls = await pool.query<PullRequestRow>(withFeedback + ' WHERE case_id = $1 ORDER BY created_at, id', [caseId]);
   if (pulls.rowCount === 0) return [];
   const events = await pool.query<PullRequestEventRow>(
     'SELECT * FROM pull_request_events WHERE pull_request_id = ANY($1::uuid[]) ORDER BY occurred_at, created_at, id',
@@ -379,7 +447,7 @@ export async function listPullRequestsOfCase(pool: Pool, caseId: string): Promis
 
 /** One tracked pull request with its recorded events. Throws NotFoundError if unknown. */
 export async function getPullRequest(pool: Pool, id: string): Promise<PullRequestWithEvents> {
-  const result = await pool.query<PullRequestRow>('SELECT * FROM pull_requests WHERE id = $1', [id]);
+  const result = await pool.query<PullRequestRow>(withFeedback + ' WHERE id = $1', [id]);
   const row = result.rows[0];
   if (!row) throw new NotFoundError('Pull request', id);
   const events = await pool.query<PullRequestEventRow>(

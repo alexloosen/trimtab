@@ -3,7 +3,8 @@ import { isExternalRunActive } from '@trimtab/core/domain';
 import { useState } from 'react';
 import { api } from '../api.ts';
 import { useOnline } from '../lib/resource.ts';
-import { contactLost, elapsed } from '../lib/case-progress.ts';
+import { contactLost, elapsed, runningStep } from '../lib/case-progress.ts';
+import { StepIcon } from './CaseSignals.tsx';
 import { Time } from './values.tsx';
 import { VerificationEvidence } from './VerificationEvidence.tsx';
 import { reportedStart, StepSource } from './StepSource.tsx';
@@ -40,8 +41,9 @@ function AttemptDetails({ run, evidence }: { run: ExternalRun; evidence: Evidenc
       )}
       {actions.map(action => (
         <details key={action.id} className="small">
-          <summary><strong>{action.type}</strong> · {action.status}</summary>
+          <summary><strong>{action.type}</strong> · {action.decisionHold?.reason ?? action.status}</summary>
           <p>{action.reason}</p>
+          {action.decision?.comment && <p>Decision note · {action.decision.comment}</p>}
           {action.execution?.connectorId && <p>Executor · {action.execution.connectorId}</p>}
           <p className="muted">Action <code>{action.id}</code></p>
         </details>
@@ -115,6 +117,7 @@ function Report({ run, evidence }: { run: ExternalRun; evidence: Evidence }) {
       <div className="row-between">
         <div className="row">
           <span className={`badge ${lost ? 'status-queued' : badges[run.status]}`}>
+            <StepIcon step={runningStep(run, stale)} />
             {stale && 'Last known · '}{lost ? 'Contact lost' : run.status[0]?.toUpperCase() + run.status.slice(1)}
           </span>
           <strong>{run.reportedAgent ?? 'Workflow'}{run.stage && ` · ${run.stage}`}</strong>
@@ -169,13 +172,22 @@ function RunOrigin({ run }: { run: ExternalRunSummary }) {
 function CurrentReport({ run, stale }: { run: ExternalRunSummary; stale: boolean }) {
   const active = isExternalRunActive(run.status);
   const lost = !stale && contactLost(run);
+  const step = runningStep(run, stale);
+  const live = Boolean(step);
   const ticking = active && !lost && !stale;
   const label = lost ? 'Contact lost' : run.status.charAt(0).toUpperCase() + run.status.slice(1);
+  const runtimeLabel = [run.details?.runtime, run.details?.model].filter(Boolean).join(' · ');
   return (
-    <div className="activity-run">
+    <div className={live ? 'activity-run activity-run-live' : 'activity-run'}>
+      {live && <div className="activity-live-bar" aria-hidden="true" />}
       <div className="row">
-        <span className={`badge ${lost ? 'status-queued' : badges[run.status]}`}>{stale && 'Last known · '}{label}</span>
-        <strong>{run.reportedAgent ?? 'Workflow'}{run.stage && ` · ${run.stage}`}</strong>
+        <span className={`badge ${lost ? 'status-queued' : badges[run.status]}`}>
+          <StepIcon step={step} size={live ? 16 : 15} />{stale && 'Last known · '}{label}
+        </span>
+        <strong className={live ? 'activity-worker-name' : undefined}>
+          {run.reportedAgent ?? 'Workflow'}{run.stage && ` · ${run.stage}`}
+        </strong>
+        {live && runtimeLabel && <span className="muted small">{runtimeLabel}</span>}
         {!run.reportedAgent && active && <span>Agent status unknown</span>}
       </div>
       <RunOrigin run={run} />

@@ -5,8 +5,11 @@ import { requireSafeFields } from './data-boundary.ts';
 import { GithubApiError, type GithubApi, type GithubCheckRun, type GithubCommitStatus, type GithubPullFile } from '@trimtab/connectors';
 import {
   ConflictError,
+  isRunActive,
+  mergeCommit,
   ValidationError,
   type Action,
+  type DecisionHold,
   type Actor,
   type PullRequest,
   type PullRequestCheck,
@@ -17,8 +20,10 @@ import {
   type PullRequestReviewGate,
   type PullRequestReviewVerdict,
   type PullRequestWithEvents,
+  type RunStatus,
 } from '@trimtab/core';
 import {
+  existingMergeForPull,
   findPullRequestByNumber,
   getCase,
   getPullRequest,
@@ -27,6 +32,7 @@ import {
   listPullRequestsOfCase,
   recordPullRequestEvents,
   syncPullRequestHead,
+  workflowMergeForReview,
   type ObservedPullRequestEvent,
   type Pool,
 } from '@trimtab/db';
@@ -113,12 +119,38 @@ export interface SubmitReviewCommand {
   by: Actor;
 }
 
+type Merge = Pick<Action, 'caseId' | 'type' | 'target' | 'payload'>;
+
+export interface ReviewerDiagnostics {
+  pendingTrigger: boolean;
+  missingGrant?: string | null;
+  latestRun: {
+    status: RunStatus;
+    createdAt: string;
+    finishedAt: string | null;
+    result: string | null;
+    error: string | null;
+  } | null;
+  latestSkippedTrigger: {
+    createdAt: string;
+    reason: string | null;
+  } | null;
+}
+
 export interface ReviewGatePolicy {
   protectedMerges?: ReadonlyMap<string, MergeProtection>;
   /** Whether this tenant requires automated review before human PR approval / pr.merge. */
   automatedReviewEnabled: () => boolean;
   /** Whether a `reviewer` agent run is currently queued or running on the case. */
   hasActiveReviewer: (caseId: string) => Promise<boolean>;
+  /** Optional diagnostics to distinguish an ended/skipped review from one still waiting to start. */
+  reviewerDiagnostics?: (caseId: string) => Promise<ReviewerDiagnostics>;
+  /** Whether Trimtab's own pipeline and managed implementer can immediately revise this PR. */
+  canTrimtabRevise?: (pull: PullRequest) => Promise<boolean>;
+  /** Queues a governed `pr.merge` proposal for an open, reviewed pull request. */
+  proposeMerge?: (pull: PullRequest, by: Actor, method?: 'merge' | 'squash' | 'rebase') => Promise<Action>;
+  /** Fired after PR reviews, comments, or head updates are recorded so reactive loops wake immediately. */
+  onEvent?: () => void;
 }
 
 const NO_REVIEW_GATE: ReviewGatePolicy = {
@@ -142,6 +174,22 @@ export class PullRequestService {
   async reviewGateFor(pull: PullRequest): Promise<PullRequestReviewGate> {
     const reviewerActive = pull.state === 'open' ? await this.#reviewGate.hasActiveReviewer(pull.caseId) : false;
     const required = this.#reviewGate.automatedReviewEnabled() || reviewerActive;
+    if (pull.state === 'open' && pull.changesRequested) {
+      return { required, blocked: true, reviewerActive,
+        reason: 'Changes requested. Wait for a revised commit and fresh review.' };
+    }
+    if (pull.state === 'open' && pull.reviewStatus === 'changes_requested') {
+      const sameCommit = Boolean(pull.headSha && pull.reviewedHeadSha === pull.headSha);
+      return {
+        required,
+        blocked: true,
+        reviewerActive,
+        ...(sameCommit ? { overridable: true } : {}),
+        reason: sameCommit
+          ? 'Automated review requested changes. Revise the pull request, or approve this commit to override.'
+          : 'Changes requested. Wait for a revised commit and fresh review.',
+      };
+    }
     if (!required || pull.state !== 'open') {
       return { required, blocked: false, reviewerActive, reason: null };
     }
@@ -153,80 +201,110 @@ export class PullRequestService {
         reason: 'Automated review is currently running for this pull request. Wait for the reviewer to finish before approving or merging.',
       };
     }
-    const staleHead = pull.headSha !== null && pull.reviewedHeadSha !== pull.headSha;
+    const staleHead = !pull.headSha || pull.reviewedHeadSha !== pull.headSha;
     if (pull.reviewStatus === 'pending_review' || staleHead) {
+      const diag = await this.#reviewGate.reviewerDiagnostics?.(pull.caseId);
+      if (diag && !diag.pendingTrigger) {
+        const pullCreated = Date.parse(pull.createdAt);
+        const run = diag.latestRun;
+        const runAt = run ? Date.parse(run.finishedAt ?? run.createdAt) : NaN;
+        if (run && !isRunActive(run.status) && Number.isFinite(runAt) && runAt >= pullCreated) {
+          const detail = (run.error ?? run.result ?? '').replace(/\s+/g, ' ').trim();
+          const snippet = detail ? (detail.length > 220 ? detail.slice(0, 217) + '…' : detail) : null;
+          return {
+            required: true,
+            blocked: true,
+            reviewerActive: false,
+            stalled: true,
+            reason: snippet
+              ? `The automated review ended without a verdict (${run.status}): ${snippet}`
+              : `The automated review ended (${run.status}) without submitting a verdict for the current commit.`,
+          };
+        }
+        const skipped = diag.latestSkippedTrigger;
+        const skippedAt = skipped ? Date.parse(skipped.createdAt) : NaN;
+        if (skipped && Number.isFinite(skippedAt) && skippedAt >= pullCreated) {
+          const detail = (skipped.reason ?? '').replace(/\s+/g, ' ').trim();
+          return {
+            required: true,
+            blocked: true,
+            reviewerActive: false,
+            stalled: true,
+            reason: detail
+              ? `The automated review was skipped: ${detail}`
+              : 'The automated review was skipped and did not submit a verdict for the current commit.',
+          };
+        }
+      }
+      if (diag?.missingGrant) {
+        return {
+          required: true,
+          blocked: true,
+          reviewerActive: false,
+          stalled: true,
+          reason: diag.missingGrant,
+        };
+      }
       return {
         required: true,
         blocked: true,
         reviewerActive: false,
-        reason: 'Waiting for automated review of the latest commit before human approval or merge.',
-      };
-    }
-    if (pull.reviewStatus === 'changes_requested') {
-      return {
-        required: true,
-        blocked: false,
-        reviewerActive: false,
-        reason: 'Automated review requested changes on the latest commit.',
+        reason: 'Waiting for automated review. No verdict is recorded for the current commit.',
       };
     }
     return { required: true, blocked: false, reviewerActive: false, reason: null };
   }
 
-  /** All decision channels and the executor use the same pinned revision. */
-  async assertMergeAllowed(action: Pick<Action, 'caseId' | 'target'>): Promise<void> {
-    const { repo, pr, base, headSha } = action.target;
-    const stale = 'Merge target changed or is unverified. Request a fresh review of the current base and commit.';
-    if (typeof repo !== 'string' || typeof pr !== 'number' || typeof base !== 'string' || typeof headSha !== 'string') {
-      throw new ConflictError(stale);
-    }
+  /** Both merge connectors must be bound to the reviewed revision, including on an old decision link. */
+  async mergeHold(action: Merge, live = false): Promise<DecisionHold | null> {
+    const { repo, pr, branch } = action.target;
+    const headSha = mergeCommit(action);
+    const workflow = action.type === 'github.pr.merge';
+    const stale: DecisionHold = { kind: 'stale', reason: 'Merge target changed or is unverified. Request a fresh review of the current base and commit.' };
+    if (typeof repo !== 'string' || typeof pr !== 'number' || !headSha ||
+        (workflow ? typeof branch !== 'string' : typeof action.target.base !== 'string')) return stale;
     const pull = await findPullRequestByNumber(this.#pool, repo, pr);
     const protection = this.#reviewGate.protectedMerges?.get(repo.toLowerCase());
-    if (protection && !this.#githubApi) throw new ConflictError('Protected merges require live GitHub evidence.');
-    if (!pull && !this.#githubApi && !this.#reviewGate.automatedReviewEnabled()) return;
-    if (!pull || pull.caseId !== action.caseId || pull.state !== 'open' || pull.base !== base || pull.headSha !== headSha) {
-      throw new ConflictError(stale);
+    if (protection && !this.#githubApi) return { kind: 'blocked', reason: 'Protected merges require live GitHub evidence.' };
+    if (!pull && !this.#githubApi && !this.#reviewGate.automatedReviewEnabled()) return null;
+    if (pull?.mergeConfirmed || pull?.state === 'merged') {
+      return { kind: 'stale', reason: 'This pull request was already merged.' };
     }
+    if (!pull || pull.caseId !== action.caseId || pull.state !== 'open' ||
+        (workflow ? pull.head !== branch : pull.base !== action.target.base) || pull.headSha !== headSha) return stale;
     const gate = await this.reviewGateFor(pull);
-    if (gate.blocked) throw new ConflictError(gate.reason ?? 'Waiting for automated review to finish');
-    if (pull.reviewStatus === 'changes_requested') throw new ConflictError('Changes requested. Resolve them and request a fresh review.');
-    if (this.#githubApi) {
+    if (gate.blocked) return {
+      kind: pull.changesRequested || pull.reviewStatus === 'changes_requested' ? 'changes_requested' : 'review',
+      reason: gate.reason ?? 'Waiting for automated review to finish',
+      ...(gate.stalled && { stalled: true }),
+    };
+    if (this.#githubApi && (live || protection)) {
       const current = await this.#githubApi.getPull(repo, pr);
-      if (current.head.sha !== headSha || current.base.ref !== base || (!current.merged && current.state !== 'open')) {
-        throw new ConflictError(stale);
-      }
+      if (current.head.sha !== headSha || current.base.ref !== pull.base || current.merged || current.state !== 'open') return stale;
       if (protection) {
         const [runs, reviews] = await Promise.all([
           this.#githubApi.listCheckRuns(repo, headSha),
           this.#githubApi.listReviews(repo, pr),
         ]);
         const reason = mergeBlocker(protection, headSha, current.user?.login, runs, reviews);
-        if (reason) throw new ConflictError(reason);
+        if (reason) return { kind: 'blocked', reason };
       }
     }
+    return null;
   }
 
-  async protectedMergeBlocker(action: Pick<Action, 'caseId' | 'target'>): Promise<string | null> {
-    const repo = action.target.repo;
-    if (typeof repo !== 'string' || !this.#reviewGate.protectedMerges?.has(repo.toLowerCase())) return null;
+  async assertMergeAllowed(action: Merge) {
+    const hold = await this.mergeHold(action, true);
+    if (hold) throw new ConflictError(hold.reason);
+  }
+
+  async decisionHold(action: Merge): Promise<DecisionHold | null> {
     try {
-      await this.assertMergeAllowed(action);
-      return null;
+      return await this.mergeHold(action);
     } catch (error) {
-      if (error instanceof ConflictError) return error.message;
-      if (error instanceof GithubApiError) return 'Cannot verify protected merge evidence on GitHub.';
+      if (error instanceof GithubApiError) return { kind: 'blocked', reason: 'Cannot verify protected merge evidence on GitHub.' };
       throw error;
     }
-  }
-
-  /** Returns whether notifications for a `pr.merge` action should be held until automated review finishes. */
-  async isReviewBlocking(action: Action): Promise<boolean> {
-    const { repo, pr, base, headSha } = action.target;
-    if (typeof repo !== 'string' || typeof pr !== 'number' || !base || !headSha) return true;
-    const pull = await findPullRequestByNumber(this.#pool, repo, pr);
-    if (!pull) return !!this.#githubApi || !!this.#reviewGate.protectedMerges?.has(repo.toLowerCase());
-    return pull.caseId !== action.caseId || pull.state !== 'open' || pull.headSha !== headSha || pull.base !== base ||
-      pull.reviewStatus === 'changes_requested' || (await this.reviewGateFor(pull)).blocked;
   }
 
   /**
@@ -239,8 +317,8 @@ export class PullRequestService {
   ): Promise<{ headSha: string | null; reviewerApproved: boolean | undefined; touchedPaths: string[] }> {
     const pull = await findPullRequestByNumber(this.#pool, repo, number);
     if (!pull) return { headSha: null, reviewerApproved: undefined, touchedPaths: [] };
-    const staleHead = pull.headSha !== null && pull.reviewedHeadSha !== pull.headSha;
-    const reviewerApproved =
+    const staleHead = !pull.headSha || pull.reviewedHeadSha !== pull.headSha;
+    const reviewerApproved = pull.changesRequested ? false :
       pull.reviewStatus === 'approved' && !staleHead
         ? true
         : pull.reviewStatus === 'changes_requested' && !staleHead
@@ -259,15 +337,22 @@ export class PullRequestService {
   }
 
   /** Updates a tracked open PR's latest `head_sha` when GitHub reports a newer commit. */
-  syncHead(pullId: string, headSha: string): Promise<boolean> {
-    return syncPullRequestHead(this.#pool, pullId, headSha, GITHUB_INGRESS);
+  async syncHead(pullId: string, headSha: string): Promise<boolean> {
+    const updated = await syncPullRequestHead(this.#pool, pullId, headSha, GITHUB_INGRESS);
+    if (updated) this.#reviewGate.onEvent?.();
+    return updated;
   }
 
   /** Throws NotFoundError for an unknown case. */
   async ofCase(caseId: string): Promise<PullRequestWithEvents[]> {
     await getCase(this.#pool, caseId);
     const pulls = await listPullRequestsOfCase(this.#pool, caseId);
-    return Promise.all(pulls.map(async (pull) => ({ ...pull, reviewGate: await this.reviewGateFor(pull) })));
+    return Promise.all(pulls.map(pull => this.#forDisplay(pull)));
+  }
+
+  async #forDisplay(pull: PullRequestWithEvents): Promise<PullRequestWithEvents> {
+    const current = pull.mergeConfirmed ? { ...pull, state: 'merged' as const } : pull;
+    return { ...current, reviewGate: await this.reviewGateFor(current) };
   }
 
   /** The pull requests still worth watching. */
@@ -276,8 +361,10 @@ export class PullRequestService {
   }
 
   /** Files what the watcher saw; returns only what was new. */
-  record(pull: PullRequest, events: readonly ObservedPullRequestEvent[]): Promise<PullRequestEvent[]> {
-    return recordPullRequestEvents(this.#pool, pull, events, GITHUB_INGRESS);
+  async record(pull: PullRequest, events: readonly ObservedPullRequestEvent[]): Promise<PullRequestEvent[]> {
+    const stored = await recordPullRequestEvents(this.#pool, pull, events, GITHUB_INGRESS);
+    if (stored.length > 0) this.#reviewGate.onEvent?.();
+    return stored;
   }
 
   /**
@@ -288,7 +375,7 @@ export class PullRequestService {
     let pullRequest = await getPullRequest(this.#pool, pullRequestId);
     if (!this.#githubApi) {
       return {
-        pullRequest: { ...pullRequest, reviewGate: await this.reviewGateFor(pullRequest) },
+        pullRequest: await this.#forDisplay(pullRequest),
         live: false,
         title: null,
         body: null,
@@ -313,8 +400,8 @@ export class PullRequestService {
         this.#githubApi.listPullCommits(pullRequest.repo, pullRequest.number),
       ]);
       const headSha = pull.head.sha;
-      if (headSha && pullRequest.state === 'open' && pullRequest.headSha !== headSha) {
-        await syncPullRequestHead(this.#pool, pullRequest.id, headSha, GITHUB_INGRESS);
+      if (headSha && pullRequest.state === 'open' && !pullRequest.mergeConfirmed && pullRequest.headSha !== headSha) {
+        await this.syncHead(pullRequest.id, headSha);
         pullRequest = await getPullRequest(this.#pool, pullRequestId);
       }
       const [checkRuns, combinedStatus] = await Promise.all([
@@ -348,7 +435,7 @@ export class PullRequestService {
       const changedFiles = pull.changed_files ?? files.length;
 
       return {
-        pullRequest: { ...pullRequest, reviewGate: await this.reviewGateFor(pullRequest) },
+        pullRequest: await this.#forDisplay(pullRequest),
         live: true,
         ...(protection ? { protection: { blocker } } : {}),
         ...(plan && paths.length ? { planScope: { revision: plan.revision, outside } } : {}),
@@ -368,7 +455,7 @@ export class PullRequestService {
       };
     } catch (error) {
       return {
-        pullRequest: { ...pullRequest, reviewGate: await this.reviewGateFor(pullRequest) },
+        pullRequest: await this.#forDisplay(pullRequest),
         live: false,
         title: null,
         body: null,
@@ -394,11 +481,14 @@ export class PullRequestService {
   async submitReview(pullRequestId: string, command: SubmitReviewCommand): Promise<PullRequestEvent> {
     requireSafeFields(command.body);
     const pull = await getPullRequest(this.#pool, pullRequestId);
+    if (pull.state !== 'open' || pull.mergeConfirmed) throw new ConflictError('This pull request is no longer open.');
+    let overrideAutomatedReview = false;
     if (command.verdict === 'approve') {
       const gate = await this.reviewGateFor(pull);
-      if (gate.blocked) {
+      if (gate.blocked && !(gate.overridable && command.by.type === 'human')) {
         throw new ConflictError(gate.reason ?? 'Waiting for automated review to finish before approving');
       }
+      overrideAutomatedReview = Boolean(gate.overridable && command.by.type === 'human');
     }
     if (command.verdict !== 'comment' && (!command.headSha || command.headSha !== pull.headSha)) {
       throw new ConflictError('Refresh and review the current commit before submitting a verdict.');
@@ -408,13 +498,20 @@ export class PullRequestService {
       throw new ValidationError('Write a comment explaining your review or requested changes');
     }
 
+    const changes = command.verdict === 'changes_requested';
+    const pendingWorkflowMerge = changes ? await workflowMergeForReview(this.#pool, pull) : undefined;
+    const trimtabRevise = changes ? ((await this.#reviewGate.canTrimtabRevise?.(pull)) ?? false) : false;
+    // When Trimtab's managed implementer handles revisions directly, cancel any pending workflow
+    // merge without revision instructions so n8n exits cleanly instead of scheduling a duplicate run.
+    const workflowMergeId = trimtabRevise ? undefined : pendingWorkflowMerge;
     const label = VERDICT_LABEL[command.verdict];
     const displayBody = trimmedBody ? `${label}: ${trimmedBody}` : label;
     const githubBody = trimmedBody || label;
     let externalId = `console-review:${randomUUID()}`;
     let url: string | null = pull.url;
 
-    if (this.#githubApi) {
+    // The rejection callback posts feedback and requests revision. A second GitHub review would duplicate it.
+    if (this.#githubApi && !workflowMergeId) {
       try {
         if (command.verdict !== 'comment') {
           const live = await this.#githubApi.getPull(pull.repo, pull.number);
@@ -444,6 +541,7 @@ export class PullRequestService {
 
     const kind = command.verdict === 'comment' || externalId.startsWith('comment:') ? 'comment' : 'review';
     const verdict = command.verdict === 'approve' ? 'approved' : command.verdict === 'changes_requested' ? 'changes_requested' : 'commented';
+    const recordVerdict = kind === 'review' || changes || overrideAutomatedReview;
     const [stored] = await recordPullRequestEvents(
       this.#pool,
       pull,
@@ -452,14 +550,47 @@ export class PullRequestService {
           externalId,
           kind,
           author: command.by.id,
-          body: kind === 'review' ? displayBody : command.verdict === 'comment' ? trimmedBody : 'Comment only · ' + githubBody,
+          body: recordVerdict ? displayBody : command.verdict === 'comment' ? trimmedBody : 'Comment only · ' + githubBody,
           url,
           occurredAt: new Date(),
-          ...(kind === 'review' ? { verdict, headSha: pull.headSha } : {}),
+          ...(recordVerdict ? { verdict, headSha: pull.headSha } : {}),
+          ...(changes && { instructions: trimmedBody, workflowMergeId }),
+          ...(overrideAutomatedReview && {
+            overrideAutomatedReview: true,
+            overrideSummary: trimmedBody
+              ? `Approved by ${command.by.id}: ${trimmedBody}`
+              : `Approved by ${command.by.id} (overriding automated review)`,
+          }),
         },
       ],
       command.by,
     );
-    return stored!;
+    if (!stored) throw new ConflictError('This review was already recorded. Refresh the case.');
+    this.#reviewGate.onEvent?.();
+    if (workflowMergeId) return { ...stored, routedToWorkflow: true, startedRevision: 'workflow' };
+    if (changes && trimtabRevise) return { ...stored, startedRevision: 'trimtab' };
+    return stored;
+  }
+
+  /**
+   * Queues a governed `pr.merge` proposal for an open, reviewed pull request when no merge action
+   * is currently waiting (e.g., after an earlier workflow rejection or paused pipeline).
+   */
+  async proposeMerge(
+    pullRequestId: string,
+    command: { method?: 'merge' | 'squash' | 'rebase'; by: Actor },
+  ): Promise<Action> {
+    if (!this.#reviewGate.proposeMerge) {
+      throw new ConflictError('Merge proposals are unavailable on this server.');
+    }
+    const pull = await getPullRequest(this.#pool, pullRequestId);
+    if (pull.state !== 'open' || pull.mergeConfirmed) throw new ConflictError('This pull request is no longer open.');
+    if (!pull.headSha) throw new ConflictError('The current commit is unknown. Refresh the pull request first.');
+    const target = { repo: pull.repo, pr: pull.number, base: pull.base, headSha: pull.headSha };
+    const hold = await this.mergeHold({ caseId: pull.caseId, type: 'pr.merge', target, payload: {} }, true);
+    if (hold) throw new ConflictError(hold.reason);
+    const existing = await existingMergeForPull(this.#pool, pull.caseId, target);
+    if (existing) throw new ConflictError('A merge proposal for this commit is already open or completed.');
+    return this.#reviewGate.proposeMerge(pull, command.by, command.method);
   }
 }

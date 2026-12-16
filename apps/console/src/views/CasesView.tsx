@@ -1,14 +1,17 @@
+import type { CaseSummary } from '@trimtab/core';
 import { ActivityNotice, CaseActivity } from '../components/CaseActivity.tsx';
+import { CaseSignals, MotionPreference, TicketStatus } from '../components/CaseSignals.tsx';
 import { caseReference } from '@trimtab/core/domain';
 import { useState, type FormEvent } from 'react';
 import { api, type RunnerInfo } from '../api.ts';
 import { Empty, PageHeader } from '../components/page.tsx';
 import { Drawer } from '../components/ui/Drawer.tsx';
-import { PlusIcon, SearchIcon } from '../components/ui/Icons.tsx';
+import { PlusIcon, SearchIcon, TrashIcon } from '../components/ui/Icons.tsx';
+import { ConfirmDialog } from '../components/ui/Modal.tsx';
 import { Disclosure, Tabs } from '../components/ui/Primitives.tsx';
 import { useToast } from '../components/ui/Toast.tsx';
 import { Time } from '../components/values.tsx';
-import { attentionPriority, hasPause } from '../lib/case-progress.ts';
+import { attentionPriority, hasPause, runningFirst, runningSteps } from '../lib/case-progress.ts';
 import { useRefresh } from '../lib/refresh.ts';
 import { useResource } from '../lib/resource.ts';
 import { can, canWork, useSession } from '../lib/session.ts';
@@ -203,7 +206,7 @@ function NewCaseDrawer({
   );
 }
 
-/** All cases, most recently active first, with search and status filters. */
+/** Keep confirmed work in sight even when many idle cases are newer. */
 export function CasesView({ create = false }: { create?: boolean }) {
   const { version, bump } = useRefresh();
   const { user } = useSession();
@@ -213,6 +216,8 @@ export function CasesView({ create = false }: { create?: boolean }) {
   const [filter, setFilter] = useState<CaseFilter>(() => history.state?.filter ?? 'all');
   const [query, setQuery] = useState<string>(() => history.state?.query ?? '');
   const [drawerOpen, setDrawerOpen] = useState(create);
+  const [deleteTarget, setDeleteTarget] = useState<CaseSummary | null>(null);
+  const [deleting, setDeleting] = useState(false);
   const cases = casesRes.data ?? [];
   const waitingCount = cases.filter((c) => c.queuedCount > 0).length;
   const pausedCount = cases.filter(hasPause).length;
@@ -226,6 +231,7 @@ export function CasesView({ create = false }: { create?: boolean }) {
     if (!trimmed) return true;
     return (
       c.title.toLowerCase().includes(trimmed) ||
+      c.status.includes(trimmed) || c.ticket?.status.toLowerCase().includes(trimmed) ||
       c.repository?.includes(trimmed) ||
       caseReference(c.number).toLowerCase().includes(trimmed) ||
       (c.externalRef?.toLowerCase().includes(trimmed) ?? false) ||
@@ -238,6 +244,7 @@ export function CasesView({ create = false }: { create?: boolean }) {
   });
 
   if (filter === 'attention') visible.sort((a, b) => attentionPriority(b) - attentionPriority(a));
+  else if (filter === 'all' && !casesRes.error) runningFirst(visible);
 
   function handleCreated(caseId: string, startedRole: string | null, runError?: string, reused?: boolean) {
     setDrawerOpen(false);
@@ -249,18 +256,33 @@ export function CasesView({ create = false }: { create?: boolean }) {
     window.location.hash = `#/cases/${caseId}`;
   }
 
+  async function confirmDelete() {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    try {
+      await api.deleteCase(deleteTarget.id);
+      toast.success(`Case ${caseReference(deleteTarget.number)} deleted.`);
+      setDeleteTarget(null);
+      bump();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : String(e));
+    } finally {
+      setDeleting(false);
+    }
+  }
+
   return (
     <>
       <PageHeader
         title="Cases"
         subtitle="One case per request or workflow, collecting every message, agent run, pull request, and governed action."
         actions={
-          mayCreate ? (
+          <div className="row"><MotionPreference />{mayCreate && (
             <button type="button" className="button primary" onClick={() => setDrawerOpen(true)}>
               <PlusIcon size={15} />
               New case
             </button>
-          ) : undefined
+          )}</div>
         }
       />
 
@@ -320,9 +342,12 @@ export function CasesView({ create = false }: { create?: boolean }) {
               </tr>
             </thead>
             <tbody>
-              {visible.map((c) => (
-                <tr key={c.id}>
+              {visible.map((c) => {
+                const active = !casesRes.error && runningSteps(c, false).length > 0;
+                return (
+                <tr key={c.id} className={active ? 'case-row-active' : undefined}>
                   <td>
+                    <CaseSignals item={c} stale={!!casesRes.error} />
                     <a href={`#/cases/${c.id}`}>
                       <code className="muted" style={{ marginRight: 8 }}>
                         {caseReference(c.number)}
@@ -330,6 +355,7 @@ export function CasesView({ create = false }: { create?: boolean }) {
                       {c.title}
                     </a>
                     <p className="muted small">{[c.repository, c.source, c.externalRef].filter(Boolean).join(' · ')}</p>
+                    <TicketStatus item={c} />
                   </td>
                   <td>
                     <CaseActivity item={c} stale={!!casesRes.error} />
@@ -337,9 +363,22 @@ export function CasesView({ create = false }: { create?: boolean }) {
                   <td className="muted small">
                     <Time iso={c.lastActivityAt} />
                     <span>{c.actionCount} {c.actionCount === 1 ? 'action' : 'actions'}</span>
+                    {canWork(user, 'admin', c.repository) && (
+                      <button
+                        type="button"
+                        className="button small ghost danger case-row-delete"
+                        aria-label={`Delete ${caseReference(c.number)}`}
+                        title={`Delete ${caseReference(c.number)}`}
+                        onClick={() => setDeleteTarget(c)}
+                      >
+                        <TrashIcon size={13} />
+                        Delete
+                      </button>
+                    )}
                   </td>
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
         </div>
@@ -353,6 +392,21 @@ export function CasesView({ create = false }: { create?: boolean }) {
           onClose={() => {
             setDrawerOpen(false);
             if (create) history.replaceState(null, '', '#/cases');
+          }}
+        />
+      )}
+
+      {deleteTarget && (
+        <ConfirmDialog
+          open={Boolean(deleteTarget)}
+          title={`Delete ${caseReference(deleteTarget.number)}?`}
+          message={`Remove "${deleteTarget.title}" along with its messages, actions and run records? Managed runs stop first. External workflows keep running. The audit log remains intact and records case.deleted.`}
+          confirmLabel="Delete case"
+          danger
+          busy={deleting}
+          onConfirm={() => void confirmDelete()}
+          onCancel={() => {
+            if (!deleting) setDeleteTarget(null);
           }}
         />
       )}

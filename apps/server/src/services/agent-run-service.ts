@@ -1,7 +1,7 @@
 import { mkdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import type { GitWorkspace } from '@trimtab/connectors';
+import type { GitWorkspace, WorktreeCommitResult } from '@trimtab/connectors';
 import type { ProposeActionCommand } from './action-service.ts';
 import type { ProjectAccess } from './project-access.ts';
 import {
@@ -10,6 +10,7 @@ import {
   DEFAULT_TENANT_ID,
   isModelName,
   isRunActive,
+  NotFoundError,
   PermissionError,
   publishedModelPricing,
   redactSensitiveText,
@@ -26,18 +27,21 @@ import {
   type FinishedRunStatus,
   type ModelPricing,
   type PipelineTrigger,
+  type PullRequest,
   type RunOutputChunk,
   type RuntimeAccess,
   type RuntimeModelCatalog,
   type SandboxMode,
 } from '@trimtab/core';
 import {
+  actionTypesProposedByRun,
   activeContextPacksForRepo,
   assignAgent,
   claimNextQueuedRun,
   createRun,
   ensureAgents,
   finishRun,
+  getAgent,
   getAssignment,
   getCase,
   getRun,
@@ -190,6 +194,7 @@ function promptFor(
   role: RoleDefinition,
   baseBranch: string | null,
   contextPacks: readonly ContextPack[] = [],
+  useCommitTool = false,
 ): string {
   const lines = [
     `Trimtab case ${caseReference(caseOfRun.number)} (case id ${caseOfRun.id}): "${caseOfRun.title}"`,
@@ -209,15 +214,27 @@ function promptFor(
   if (run.workspace) {
     const baseInfo = baseBranch ? ` (default branch: ${baseBranch})` : '';
     const pull = run.workspace.pull;
-    if (pull) lines.push(`Checked out PR #${pull.pr} into ${pull.base} at ${pull.headSha}. Use that exact commit for pr_review.`);
-    if (run.isolated && roleWritesCode(role)) lines.push('Propose only draft PRs from the assigned case branch into the default branch.');
+    const commitStep = useCommitTool
+      ? 'Commit your changes with Trimtab’s `git_commit` tool (do not write to `.git` directly), then propose `git_push` with ' +
+        `repo ${run.workspace.repo}, branch ${run.workspace.branch} and the returned commit SHA.`
+      : `Commit your changes with git add and git commit, then propose git_push with repo ${run.workspace.repo}, ` +
+        `branch ${run.workspace.branch} and the full SHA from git rev-parse HEAD.`;
     if (roleWritesCode(role)) {
-      lines.push(
-        `Your working directory is a git worktree of ${run.workspace.repo} on branch ${run.workspace.branch}${baseInfo}. ` +
-          `Commit your changes there with git add and git commit, then propose git_push with repo ${run.workspace.repo}, ` +
-          `branch ${run.workspace.branch} and the full SHA from git rev-parse HEAD. Uncommitted changes are lost when the run ends.`,
-      );
+      if (pull) {
+        lines.push(
+          `You are revising PR #${pull.pr} of ${run.workspace.repo} on branch ${run.workspace.branch} (base ${pull.base}, starting at ${pull.headSha}). ` +
+            `Read the review feedback with case_pull_requests and inspect git diff origin/${pull.base}...HEAD. ` +
+            `${commitStep} Post a concise pr_comment summarizing what you changed; do not open a second PR. Uncommitted changes are lost when the run ends.`,
+        );
+      } else {
+        if (run.isolated) lines.push('Propose only draft PRs from the assigned case branch into the default branch.');
+        lines.push(
+          `Your working directory is a git worktree of ${run.workspace.repo} on branch ${run.workspace.branch}${baseInfo}. ` +
+            `${commitStep} Uncommitted changes are lost when the run ends.`,
+        );
+      }
     } else {
+      if (pull) lines.push(`Checked out PR #${pull.pr} into ${pull.base} at ${pull.headSha}. Compare against origin/${pull.base} (git diff origin/${pull.base}...HEAD) and use that exact commit for pr_review.`);
       lines.push(
         `Your working directory is a read-only git worktree of ${run.workspace.repo}${baseInfo}. ` +
           'Inspect the repository files there; do not modify files or push code.',
@@ -248,6 +265,7 @@ export class AgentRunService {
   readonly #options: RunnerOptions;
   readonly #active = new Map<string, AbortController>();
   readonly #checkouts = new Map<string, { run: AgentRun; base: string; writable: boolean; defaultBranch: string }>();
+  readonly #hostWorktrees = new Map<string, { run: AgentRun; workDir: string; author: { name: string; email: string } }>();
   readonly #inFlight = new Set<Promise<void>>();
   readonly #outputs = new Map<string, RunOutputState>();
   #stopping = false;
@@ -344,6 +362,32 @@ export class AgentRunService {
   async hasActiveRun(caseId: string, agentId: string): Promise<boolean> {
     const runs = await listRunsOfCase(this.#pool, caseId);
     return runs.some((run) => run.agentId === agentId && isRunActive(run.status));
+  }
+
+  /** Whether Trimtab's managed `implementer` can check out and push revisions to this PR directly. */
+  async canRevisePull(pull: Pick<PullRequest, 'caseId' | 'repo' | 'head'>): Promise<boolean> {
+    if (!this.enabled || !this.#options.workspace || !this.#options.repos.includes(pull.repo)) return false;
+    const role = this.#options.roles.get('implementer');
+    if (!role || !role.workspace || !roleWritesCode(role)) return false;
+    if (!pull.head.startsWith('agent/')) return false;
+    const assignment = this.#effective((await getAssignment(this.#pool, role.id)) ?? role);
+    if (!this.#launcherFor(assignment.runtime)) return false;
+    if (this.requiresIsolation) {
+      const caseOfRun = await getCase(this.#pool, pull.caseId).catch(() => null);
+      if (!caseOfRun || pull.head !== `agent/${caseReference(caseOfRun.number).toLowerCase()}`) return false;
+    }
+    try {
+      await this.#projects?.checkRun(pull.caseId, role.id, pull.repo);
+    } catch {
+      return false;
+    }
+    try {
+      const agent = await getAgent(this.#pool, role.id);
+      if (agent.status !== 'active') return false;
+    } catch (error) {
+      if (!(error instanceof NotFoundError)) throw error;
+    }
+    return true;
   }
 
   /**
@@ -505,7 +549,7 @@ export class AgentRunService {
   /** Queues a run of the agent's role on the case and starts it if a slot is free. */
   async start(command: StartRunCommand): Promise<AgentRun> {
     const isolated = this.requiresIsolation;
-    const requested = command.repo ?? (isolated ? command.pull?.repo : undefined);
+    const requested = command.repo ?? command.pull?.repo;
     await this.#projects?.checkRun(command.caseId, command.agentId, requested);
     if (!this.enabled && isolated) throw new ValidationError('Check the isolated network, model proxy and supported runtimes before starting a job');
     if (!this.enabled) throw new ValidationError('Agent runs are off: set TRIMTAB_RUNNER (e.g. claude-code) to let Trimtab start agents');
@@ -527,12 +571,13 @@ export class AgentRunService {
     await this.#assertAllowance(role.id);
     const sandboxMode = this.#sandboxModeFor(role);
     let workspace: AgentRun['workspace'] = role.workspace ? this.#workspaceFor(role, caseOfRun, caseOfRun.repository ?? requested) : null;
-    if (command.pr !== undefined && (!isolated || !workspace)) throw new ValidationError('Selecting a PR requires an isolated repository workspace');
+    if (command.pr !== undefined && !workspace) throw new ValidationError('Selecting a PR requires a configured repository workspace');
     if (command.headSha && command.pr === undefined) throw new ValidationError('A PR number is required with a head SHA');
     if (isolated && role.workspace && command.pull !== undefined && !workspace) {
       throw new ValidationError('PR jobs require a configured repository workspace');
     }
     if (isolated && workspace) workspace = await this.#pinPull(command, workspace, role);
+    else if (workspace) workspace = await this.#resolveHostPull(command, workspace, role);
     const activePacks = await activeContextPacksForRepo(this.#pool, caseOfRun.repository ?? workspace?.repo ?? null);
     const contextVersions = activePacks.map((pack) => ({
       name: pack.name,
@@ -700,6 +745,88 @@ export class AgentRunService {
     return { ...workspace, pull: { pr: pull.number, base: pull.base, headSha: pull.headSha } };
   }
 
+  /** Whether this live run can commit changes in its host worktree via the `git_commit` MCP tool. */
+  canCommitWorkspace(runId: string): boolean {
+    const controller = this.#active.get(runId);
+    return Boolean(this.#options.workspace && this.#hostWorktrees.has(runId) && controller && !controller.signal.aborted);
+  }
+
+  /**
+   * Commits changes in an active host worktree from Trimtab's process so sandboxed coding agents
+   * never need direct write access to `.git`. Nothing leaves the machine until `git_push` runs.
+   */
+  async commitWorkspace(
+    runId: string,
+    command: { message: string; paths?: readonly string[] },
+  ): Promise<WorktreeCommitResult & { repo: string; branch: string }> {
+    const controller = this.#active.get(runId);
+    const entry = this.#hostWorktrees.get(runId);
+    if (!this.#options.workspace || !entry || !entry.run.workspace || !controller || controller.signal.aborted) {
+      throw new ValidationError('This run has no active writable host workspace');
+    }
+    const message = command.message.trim();
+    if (!message || message.length > 4000) {
+      throw new ValidationError('Commit message must be between 1 and 4000 characters');
+    }
+    try {
+      const committed = await this.#options.workspace.commitWorktree(entry.workDir, {
+        message,
+        author: entry.author,
+        paths: command.paths,
+      });
+      return { ...committed, repo: entry.run.workspace.repo, branch: entry.run.workspace.branch };
+    } catch (error) {
+      throw new ValidationError(error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  /**
+   * For host-mode runs on cases with an open PR, pin the actual PR commit and (for writable roles
+   * revising an `agent/*` branch) switch the workspace branch to the PR's head branch so revisions
+   * push directly onto the open pull request instead of creating a stray `agent/tt-N` branch.
+   */
+  async #resolveHostPull(
+    command: Pick<StartRunCommand, 'caseId' | 'pull' | 'pr' | 'headSha'>,
+    workspace: NonNullable<AgentRun['workspace']>,
+    role: RoleDefinition,
+  ): Promise<NonNullable<AgentRun['workspace']>> {
+    const triggered = command.pull;
+    const writable = roleWritesCode(role);
+    const open = await openPullsForWorkspace(this.#pool, command.caseId, workspace.repo);
+    const requestedPr = triggered && triggered.repo === workspace.repo ? triggered.pr : command.pr;
+    const requestedSha = triggered && triggered.repo === workspace.repo ? triggered.headSha : command.headSha;
+    if (!writable) {
+      if (triggered && triggered.repo === workspace.repo) {
+        return { ...workspace, pull: { pr: triggered.pr, base: triggered.base, headSha: triggered.headSha } };
+      }
+      if (role.id !== 'reviewer' && requestedPr === undefined) return workspace;
+      const pull = requestedPr !== undefined
+        ? open.find((candidate) => candidate.number === requestedPr)
+        : open.length === 1 ? open[0] : undefined;
+      if (!pull) {
+        if (requestedPr !== undefined) throw new ValidationError('The PR changed, closed or has no recorded revision. Request a fresh run.');
+        return workspace;
+      }
+      if (!pull.headSha || (requestedSha && requestedSha !== pull.headSha)) {
+        if (requestedPr !== undefined || requestedSha) throw new ValidationError('The PR changed, closed or has no recorded revision. Request a fresh run.');
+        return workspace;
+      }
+      return { ...workspace, pull: { pr: pull.number, base: pull.base, headSha: pull.headSha } };
+    }
+    const pull = requestedPr !== undefined
+      ? open.find((candidate) => candidate.number === requestedPr)
+      : open.length === 1 ? open[0] : undefined;
+    if (!pull) {
+      if (requestedPr !== undefined) throw new ValidationError('The PR changed, closed or has no recorded revision. Request a fresh run.');
+      return workspace;
+    }
+    if (!pull.headSha || (triggered && (triggered.headSha !== pull.headSha || triggered.base !== pull.base)) || (requestedSha && requestedSha !== pull.headSha)) {
+      throw new ValidationError('The PR changed, closed or has no recorded revision. Request a fresh run.');
+    }
+    if (pull.head !== workspace.branch && !pull.head.startsWith('agent/')) return workspace;
+    return { ...workspace, branch: pull.head, pull: { pr: pull.number, base: pull.base, headSha: pull.headSha } };
+  }
+
   /** A run token can submit only the revision observed in its own live checkout. */
   async prepareProposal(command: ProposeActionCommand): Promise<void> {
     const { runId, type, target, payload } = command;
@@ -784,10 +911,11 @@ export class AgentRunService {
     let launched: LaunchResult | null = null;
     let failure: string | null = null;
     let pricing: ModelPricing | null = null;
+    let role: RoleDefinition | undefined;
     try {
       // Queued runs may have survived a restart with different deployment grants.
       await this.#projects?.checkRun(run.caseId, run.agentId, run.workspace?.repo);
-      const role = this.#options.roles.get(run.agentId);
+      role = this.#options.roles.get(run.agentId);
       if (!role) throw new Error(`Role ${run.agentId} is no longer defined`);
       // What it was requested with; runs from before runtimes were recorded ran on Claude Code.
       const runtime = run.runtime ?? 'claude-code';
@@ -807,15 +935,20 @@ export class AgentRunService {
         'status',
         `Starting ${run.agentId} on ${RUNTIME_NAMES[runtime]}${run.model ? ` (${run.model})` : ''}${sandbox ? ` in container (${sandbox.image})` : ''}…\n`,
       );
+      const author = { name: `${run.agentId} (Trimtab agent)`, email: `${run.agentId}@agents.trimtab.invalid` };
+      const useCommitTool = Boolean(!run.isolated && !sandbox && run.workspace && roleWritesCode(role) && this.#options.workspace);
+      if (useCommitTool) {
+        this.#hostWorktrees.set(run.id, { run, workDir, author });
+      }
       launched = await launcher.launch({
         runId: run.id,
         role,
         model: run.model,
-        prompt: promptFor(await getCase(this.#pool, run.caseId), run, role, baseBranch, contextPacks),
+        prompt: promptFor(await getCase(this.#pool, run.caseId), run, role, baseBranch, contextPacks, useCommitTool),
         mcpUrl: this.#options.mcpUrl,
         token,
         workDir,
-        author: { name: `${run.agentId} (Trimtab agent)`, email: `${run.agentId}@agents.trimtab.invalid` },
+        author,
         signal: controller.signal,
         maxBudgetUsd,
         onOutput: (stream, chunk) => this.#pushOutput(run.id, stream, chunk),
@@ -825,11 +958,28 @@ export class AgentRunService {
       failure = error instanceof Error ? error.message : String(error);
     } finally {
       this.#checkouts.delete(run.id);
+      this.#hostWorktrees.delete(run.id);
       clearTimeout(timer);
     }
 
     const aborted = controller.signal.aborted ? (controller.signal.reason as AbortReason) : null;
-    const status: FinishedRunStatus = aborted ? STATUS_FOR_ABORT[aborted] : launched?.ok ? 'succeeded' : 'failed';
+    let status: FinishedRunStatus = aborted ? STATUS_FOR_ABORT[aborted] : launched?.ok ? 'succeeded' : 'failed';
+    let missingOutcome: string | null = null;
+    if (status === 'succeeded' && run.workspace?.pull && role) {
+      const proposedTypes = await actionTypesProposedByRun(this.#pool, run.id).catch((): string[] => []);
+      if (roleWritesCode(role) && proposedTypes.length === 0) {
+        status = 'failed';
+        missingOutcome = `${run.agentId} finished without pushing a commit or proposing any action for PR #${run.workspace.pull.pr}.`;
+      } else if (
+        !roleWritesCode(role) &&
+        run.trigger &&
+        (run.trigger.rule === 'review-pull-request' || run.trigger.rule === 'review-updated-pull-request') &&
+        !proposedTypes.includes('pr.review')
+      ) {
+        status = 'failed';
+        missingOutcome = `${run.agentId} finished without submitting a structured pr.review verdict for PR #${run.workspace.pull.pr}.`;
+      }
+    }
     this.#pushOutput(run.id, 'status', `Run finished: ${status.replace('_', ' ')}\n`);
     this.#finishOutput(run.id, status);
     // Cleaned up first, so a run recorded as ended has left nothing behind.
@@ -839,7 +989,7 @@ export class AgentRunService {
       await finishRun(this.#pool, run.id, {
         status,
         result: launched?.result ?? null,
-        error: aborted === 'timeout' ? `No result after ${this.#options.timeoutMinutes} minutes` : (failure ?? launched?.error ?? null),
+        error: aborted === 'timeout' ? `No result after ${this.#options.timeoutMinutes} minutes` : (failure ?? missingOutcome ?? launched?.error ?? null),
         sessionId: launched?.sessionId ?? null,
         ...costOf(launched, pricing),
         turns: launched?.turns ?? null,
@@ -872,6 +1022,10 @@ export class AgentRunService {
         const defaultBranch = await this.#options.workspace.defaultBranchOf(repo);
         this.#checkouts.set(run.id, { run, base, writable: !readOnly, defaultBranch });
         return defaultBranch;
+      }
+      if (run.workspace.pull) {
+        await this.#options.workspace.addPullWorktree(run.workspace.repo, workDir, run.workspace.pull, { readOnly, branch: run.workspace.branch });
+        return run.workspace.pull.base;
       }
       await this.#options.workspace.addWorktree(run.workspace.repo, workDir, run.workspace.branch, { readOnly });
       return this.#options.workspace.defaultBranchOf(run.workspace.repo).catch(() => null);

@@ -1,0 +1,77 @@
+.case-signals {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  align-items: center;
+  margin-bottom: 6px;
+  max-width: 100%;
+}
+.case-state {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  gap: 5px;
+  padding: 3px 7px;
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 650;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.case-state.working {
+  border: 1px solid color-mix(in srgb, var(--accent) 42%, transparent);
+}
+.case-state svg,
+.step-motion,
+.spinner-motion {
+  flex: none;
+  vertical-align: middle;
+  overflow: visible;
+}
+.step-motion,
+.spinner-motion {
+  color: var(--accent);
+  margin-right: 4px;
+  transform-origin: 50% 50%;
+}
+.case-state .step-motion,
+.stage-step .spinner-motion,
+.badge .step-motion,
+.badge .spinner-motion {
+  margin: 0;
+}
+.case-state.closed { color: var(--ok); background: var(--ok-soft); }
+.case-state.pending { color: var(--warn); background: var(--warn-soft); }
+.case-state.problem { color: var(--danger); background: var(--danger-soft); }
+.ticket-observation { display: block; color: var(--text-secondary); overflow-wrap: anywhere; }
+.ticket-observation strong { color: var(--warn); }
+
+@keyframes turn-step {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@keyframes working-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 28%, transparent); }
+  50% { box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 0%, transparent); }
+}
+
+@keyframes live-bar-glide {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(350%); }
+}
+
+[data-activity-motion='play'] .step-spinner {
+  animation: turn-step 0.9s linear infinite;
+  will-change: transform;
+}
+
+[data-activity-motion='play'] .case-state.working {
+  animation: working-pulse 2.2s ease-in-out infinite;
+}
+
+[data-activity-motion='play'] .activity-live-bar::after {
+  animation: live-bar-glide 1.8s ease-in-out infinite;
+}

@@ -131,7 +131,9 @@ The maintainer confirmed successful pairing and sign-in with an existing account
 
 ## Project access · 2026-12-14
 
-[Four Chrome checks](../apps/console/test/policy.browser.ts) used a synthetic approver with read-only access to a second project. At 390 and 1280 pixels in light and dark themes, Inbox selected the actionable request first. After the first vote it showed who had voted and moved the request to **Waiting for another approver**. The first reviewer could not vote again by button or keyboard. Searching for the second repository revealed a read-only card with no approval control.
+[Four Chrome checks](../apps/console/test/policy.browser.ts) used a synthetic approver with read-only access to a second project. At 390 and 1280 pixels in light and dark themes, only the actionable request appeared in Inbox. The first vote removed it. The case showed the vote and **Waiting for another approver**. The first reviewer could not vote again by button or keyboard.
+
+The [decision readiness example](reference.md#decision-readiness) shows a running review, a change request and a ready decision on one screen. A [signed-in Chrome test](../apps/console/test/activity.integration.ts) checked the transition on disposable Postgres. It opened Inbox during review, recorded an automated verdict, ended the reviewer run and requested a change through the console. It checked the empty inbox, the case label, the recorded rejection and the audit chain. The test did not contact GitHub.
 
 The case page offered only the assigned agent, and the new-case picker offered only the writable repository. Reports and Settings stayed out of navigation. The form fit each viewport without horizontal scrolling.
 

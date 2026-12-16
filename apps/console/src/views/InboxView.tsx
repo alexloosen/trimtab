@@ -10,7 +10,7 @@ import { Disclosure, Tabs } from '../components/ui/Primitives.tsx';
 import { ActorName, Time } from '../components/values.tsx';
 import { useRefresh } from '../lib/refresh.ts';
 import { useResource, type Resource } from '../lib/resource.ts';
-import { decisionGroup, decisionGroups, useSession } from '../lib/session.ts';
+import { canAmendProposal, canWork, decisionGroup, decisionGroups, useSession } from '../lib/session.ts';
 
 type TierFilter = 'all' | 'T3' | 'T2';
 
@@ -127,6 +127,7 @@ export function InboxView({ queue }: { queue: Resource<Action[]> }) {
   if (selection === undefined && visible[0]) select(visible[0]);
   const selectedIndex = visible.findIndex(item => item.id === selection?.id && item.revision === selection.revision);
   const selected = visible[selectedIndex];
+  const mayDecide = selected && canWork(user, 'approver', selected.repository);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -156,7 +157,7 @@ export function InboxView({ queue }: { queue: Resource<Action[]> }) {
     <>
       <PageHeader
         title="Decision Inbox"
-        subtitle="Actions held back by policy for human judgment — review context, diffs, and decide without leaving Trimtab."
+        subtitle="Decisions ready for human review. Follow automated reviews and requested revisions in Cases."
       />
 
       {queue.error && <ErrorNote error={queue.error} />}
@@ -204,7 +205,7 @@ export function InboxView({ queue }: { queue: Resource<Action[]> }) {
 
       {queue.data?.length === 0 && (
         <Empty title="Nothing waits for you.">
-          Reads and internal, reversible actions run on their own. Anything visible outside or hard to undo lands here.
+          Decisions appear here when the required checks pass. <a href="#/cases">Follow work in Cases</a>.
         </Empty>
       )}
 
@@ -277,15 +278,15 @@ export function InboxView({ queue }: { queue: Resource<Action[]> }) {
             <span>
               <kbd className="kbd-hint">J</kbd>/<kbd className="kbd-hint">K</kbd> navigate
             </span>
-            <span>
+            {mayDecide && <span>
               <kbd className="kbd-hint">A</kbd> approve
-            </span>
-            <span>
+            </span>}
+            {mayDecide && <span>
               <kbd className="kbd-hint">R</kbd> reject
-            </span>
-            <span>
+            </span>}
+            {mayDecide && canAmendProposal(selected) && <span>
               <kbd className="kbd-hint">E</kbd> edit
-            </span>
+            </span>}
             <span>
               <kbd className="kbd-hint">O</kbd> open case
             </span>

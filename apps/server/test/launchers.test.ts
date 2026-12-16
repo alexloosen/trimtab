@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import type { LaunchSpec } from '../src/runner/agent-launcher.ts';
 import { agentEnvironment, resolveProgram } from '../src/runner/agent-process.ts';
 import { ClaudeCodeLauncher, claudeArguments } from '../src/runner/claude-code-launcher.ts';
-import { CodexLauncher, codexArguments } from '../src/runner/codex-launcher.ts';
+import { CodexLauncher, codexArguments, windowsSandboxMode } from '../src/runner/codex-launcher.ts';
 import { GeminiLauncher, geminiSettings } from '../src/runner/gemini-launcher.ts';
 import { parseRole } from '../src/runner/roles.ts';
 import { testRole as role } from './scripted-launcher.ts';
@@ -107,7 +107,7 @@ test('Codex runs sandboxed with Trimtab as its only MCP server, and reports toke
     outputTokens: 300,
   });
   const what = seen();
-  assert.deepEqual(what.args, codexArguments(spec({ role: coder, model: 'gpt-5-codex' })));
+  assert.deepEqual(what.args, codexArguments(spec({ role: coder, model: 'gpt-5-codex' }), { windowsSandbox: windowsSandboxMode() }));
   assert.equal(what.args[0], 'exec');
   for (const flag of ['--json', '--ignore-user-config', '--ephemeral']) assert.ok(what.args.includes(flag), flag);
   assert.equal(what.args[what.args.indexOf('--sandbox') + 1], 'workspace-write', 'a role that writes code may write its worktree');
@@ -120,12 +120,40 @@ test('Codex runs sandboxed with Trimtab as its only MCP server, and reports toke
   assert.ok(what.prompt.endsWith(spec().prompt));
   assertKeepsSecrets(what);
 
+  const winElevated = codexArguments(spec({ role: coder }), { platform: 'win32', windowsSandbox: 'elevated' });
+  assert.ok(winElevated.includes('windows.sandbox="elevated"'), 'Windows host runs re-enable the Windows sandbox dropped by --ignore-user-config');
+  const winUnelevated = codexArguments(spec({ role: coder }), { platform: 'win32', windowsSandbox: 'unelevated' });
+  assert.ok(winUnelevated.includes('windows.sandbox="unelevated"'), 'Windows host runs fall back to the unelevated sandbox when elevated is not provisioned');
+  const linuxArgs = codexArguments(spec({ role: coder }), { platform: 'linux', windowsSandbox: 'elevated' });
+  assert.equal(linuxArgs.some((arg) => arg.startsWith('windows.sandbox=')), false, 'non-Windows platforms omit windows.sandbox');
+  const containerArgs = codexArguments(
+    spec({
+      role: coder,
+      sandbox: { dockerCommand: 'docker', image: 'img', cpus: 2, memory: '2g', pidsLimit: 256, network: null, mcpHostAlias: 'host.docker.internal' },
+    }),
+    { platform: 'win32', windowsSandbox: 'elevated' },
+  );
+  assert.equal(containerArgs.some((arg) => arg.startsWith('windows.sandbox=')), false, 'Linux container sandboxes omit windows.sandbox');
+
   const readOnly = codexArguments(spec());
   assert.equal(readOnly[readOnly.indexOf('--sandbox') + 1], 'read-only', 'every other role only reads');
 
   const planner = role('planner', { workspace: true, tools: ['Read', 'Glob', 'Grep'] });
   const readOnlyWorkspace = codexArguments(spec({ role: planner }));
   assert.equal(readOnlyWorkspace[readOnlyWorkspace.indexOf('--sandbox') + 1], 'read-only', 'read-only workspace roles stay read-only in Codex');
+  assert.equal(what.env.GIT_OPTIONAL_LOCKS, '0', 'git skips optional index locks in sandboxed worktrees');
+  assert.equal(what.env.GIT_LFS_SKIP_SMUDGE, '1', 'workspace roles skip LFS smudge/clean filters so read-only sandboxes can inspect LFS repos');
+  assert.equal(what.env.GIT_CONFIG_COUNT, '4');
+
+  const sandboxHome = mkdtempSync(join(tmpdir(), 'trimtab-codex-sandbox-'));
+  try {
+    assert.equal(windowsSandboxMode({ CODEX_HOME: sandboxHome }), 'unelevated');
+    mkdirSync(join(sandboxHome, '.sandbox'), { recursive: true });
+    writeFileSync(join(sandboxHome, '.sandbox', 'setup_marker.json'), '{}');
+    assert.equal(windowsSandboxMode({ CODEX_HOME: sandboxHome }), 'elevated');
+  } finally {
+    rmSync(sandboxHome, { recursive: true, force: true });
+  }
 
   const failed = await new CodexLauncher(program('codex-fail')).launch(spec());
   assert.deepEqual([failed.ok, failed.error], [false, 'stream disconnected']);
@@ -192,6 +220,7 @@ test('agent processes inherit only system variables and what their runtime authe
     'GIT_AUTHOR_NAME',
     'GIT_COMMITTER_EMAIL',
     'GIT_COMMITTER_NAME',
+    'GIT_OPTIONAL_LOCKS',
     'OPENAI_API_KEY',
     'Path',
     'TRIMTAB_RUN_TOKEN',

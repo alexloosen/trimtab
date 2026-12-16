@@ -3,7 +3,9 @@ import { githubBranchUrl, githubCommitUrl, githubRepoUrl, isRunActive } from '@t
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { api, type RunnerInfo } from '../api.ts';
 import { useRefresh } from '../lib/refresh.ts';
-import { useResource } from '../lib/resource.ts';
+import { useOnline, useResource } from '../lib/resource.ts';
+import { runningStep } from '../lib/case-progress.ts';
+import { StepIcon } from './CaseSignals.tsx';
 import { WorksWith } from './AgentAssignments.tsx';
 import { ConfirmDialog } from './ui/Modal.tsx';
 import { useToast } from './ui/Toast.tsx';
@@ -115,7 +117,10 @@ function CollapsibleRunResult({ text }: { text: string }) {
   );
 }
 
-function RunCard({ run, mayDecide, defaultCollapsed = false }: { run: AgentRun; mayDecide: boolean; defaultCollapsed?: boolean }) {
+function RunCard({ run, mayDecide, defaultCollapsed = false, stale }: {
+  run: AgentRun; mayDecide: boolean; defaultCollapsed?: boolean; stale: boolean;
+}) {
+  const online = useOnline();
   const { bump } = useRefresh();
   const toast = useToast();
   const [confirmOpen, setConfirmOpen] = useState(false);
@@ -141,11 +146,16 @@ function RunCard({ run, mayDecide, defaultCollapsed = false }: { run: AgentRun; 
     }
   }
 
+  const liveStep = runningStep(run, stale || !online);
+
   return (
-    <article className="card message">
+    <article className={liveStep ? 'card message run-card-live' : 'card message'}>
+      {liveStep && <div className="activity-live-bar" aria-hidden="true" />}
       <header className="message-head">
         {run.runnerState === 'unconfirmed' ? <span className="badge status-queued">Run unconfirmed</span>
-          : <span className={`badge status ${STATUS_CLASSES[run.status]}`}>{run.runnerState === 'stopping' ? 'Stopping' : run.status.replace('_', ' ')}</span>}
+          : <span className={`badge status ${STATUS_CLASSES[run.status]}`}>
+            <StepIcon step={liveStep} />{run.runnerState === 'stopping' ? 'Stopping' : run.status.replace('_', ' ')}
+          </span>}
         <strong>{run.agentId}</strong>
         {run.runtime && (
           <span className="muted small">
@@ -378,6 +388,7 @@ export function AgentRuns({
   mayDecide,
   warning,
   historical,
+  stale = false,
 }: {
   caseId: string;
   pulls?: PullRequest[];
@@ -386,6 +397,7 @@ export function AgentRuns({
   mayDecide: boolean;
   warning?: string;
   historical: boolean;
+  stale?: boolean;
 }) {
   const { bump } = useRefresh();
   const latest = runs.find(run => isRunActive(run.status)) ?? runs[0];
@@ -415,6 +427,7 @@ export function AgentRuns({
         <RunCard
           key={run.id}
           run={run}
+          stale={stale}
           mayDecide={mayDecide}
           defaultCollapsed={index > 0}
         />

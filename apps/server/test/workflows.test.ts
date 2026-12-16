@@ -171,6 +171,9 @@ test('rejection, timeout and server-side expiry prevent writes even when a clien
     const action = (await w.post('propose', { runId: start.externalRunId })).json();
     clock.mock.restore();
     assert.equal(action.status, 'queued');
+    const inbox = await api.inject({ method: 'GET', url: '/api/actions?status=queued&readyOnly=true' }, 'approver');
+    assert.equal(inbox.statusCode, 200, inbox.body);
+    assert.equal(inbox.json().length, execution === 10 ? 1 : 0);
     if (execution === 10) assert.equal((await admin('/api/actions/' + action.actionId + '/reject', { revision: 1 })).statusCode, 200);
     else assert.equal((await admin('/api/actions/' + action.actionId + '/approve', { revision: 1 })).statusCode, 409);
     await services.execution.drain();

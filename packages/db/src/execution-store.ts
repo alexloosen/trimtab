@@ -1,10 +1,11 @@
 import {
   assertTransition, ConflictError, DOCKER_STAGING, evidenceHash, EXECUTOR, NotFoundError, redactSensitiveData, redactSensitiveText,
-  type Action, type Actor, type JsonObject, type OutboxEntry,
+  TRIAGE_CLOSE, type Action, type Actor, type JsonObject, type OutboxEntry,
 } from '@trimtab/core';
 import { workflowReceipt } from './workflow-store.ts';
 import { toAction, type ActionRow } from './action-row.ts';
 import { appendAudit } from './audit-store.ts';
+import { closeAnsweredCase } from './case-resolution-store.ts';
 import { recordDockerDelivery } from './delivery-store.ts';
 import { enqueueFollowup } from './followup-store.ts';
 import { withTransaction, type Pool, type PoolClient } from './pool.ts';
@@ -127,6 +128,9 @@ async function recordSuccess(client: PoolClient, row: ActionRow, result: JsonObj
     payload: { ...attemptDetails(action), resultSha256: evidenceHash(action.execution?.result ?? {}), mode, reconciled },
   });
   if (mode === 'real' && action.execution?.connectorId === DOCKER_STAGING) await recordDockerDelivery(client, action, result);
+  if (mode === 'real' && action.type === TRIAGE_CLOSE && action.execution?.connectorId === 'n8n') {
+    await closeAnsweredCase(client, action, result);
+  }
   if (action.target.repo || result.repo || result.url || result.ticketUrl || result.commits) {
     await enqueueFollowup(client, action, { kind: 'artifacts', recipient: '' });
   }

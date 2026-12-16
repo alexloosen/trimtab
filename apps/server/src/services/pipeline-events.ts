@@ -67,10 +67,15 @@ export async function pipelineEventOf(pool: Pool, entry: AuditEntry, allowSimula
     case 'agent.run_finished':
       return event('run.finished', { agent: text(payload.agentId), status: text(payload.status) });
     case 'pull_request.comment': {
+      if (payload.verdict === 'changes_requested') {
+        return event('pr.reviewed', { repo: text(payload.repo), author: text(payload.author), verdict: payload.verdict });
+      }
       const agent = typeof payload.actionId === 'string' ? (await getAction(pool, payload.actionId)).agentId : '';
       return event('pr.commented', { repo: text(payload.repo), author: text(payload.author), fromTrimtab: payload.fromTrimtab === true, agent });
     }
     case 'pull_request.review':
+      // The workflow that owns this merge receives the revision through its decision callback.
+      if (payload.workflowMergeId) return null;
       return event('pr.reviewed', {
         repo: text(payload.repo),
         author: text(payload.author),

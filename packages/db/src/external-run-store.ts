@@ -6,6 +6,7 @@ import {
   type StepOutlook, type WorkerControl,
 } from '@trimtab/core';
 import { appendAudit } from './audit-store.ts';
+import { assertCaseAvailable } from './case-resolution-store.ts';
 import { externalRunOrigin } from './external-run-origin.ts';
 import { activeWorkerCommand, closeUnconfirmedStop, workerControl } from './worker-command-store.ts';
 import { reconcileGuidedWrite } from './execution-store.ts';
@@ -120,6 +121,7 @@ export async function recordExternalRun(pool: Pool, caseId: string, reporterId: 
     if (!acceptsExternalReport(previous, report)) {
       return { recorded: false, id: previous?.attempt === report.attempt ? previous.id : null, ...(command && { command }) };
     }
+    if (isExternalRunActive(report.status) && previous?.attempt !== report.attempt) await assertCaseAvailable(client, caseId);
     // Whichever acquires the attempt first wins. A late stop cannot follow the job into the proposal stage.
     if (report.handoff && !command) {
       if (!previous || previous.attempt !== report.attempt || report.status !== 'running' ||
@@ -245,9 +247,11 @@ export async function stepOutlook(pool: Pool, caseId: string): Promise<StepOutlo
 export async function selectExternalStep(pool: Pool, reporterId: string, request: StepSelection, repository?: string) {
   const { step, candidates } = request;
   const { rows } = await pool.query<{
-    external_ref: string; case_id: string; held: boolean; owner: Grant | null;
+    external_ref: string; case_id: string; held: boolean; owner: Grant | null; resolution_revision: number;
   }>(
-    `SELECT c.external_ref, c.id AS case_id, COALESCE(s.held, false) AS held, row_to_json(g) AS owner
+    `SELECT c.external_ref, c.id AS case_id, c.resolution_revision, row_to_json(g) AS owner,
+       (COALESCE(s.held, false) OR c.status='closed' OR EXISTS (SELECT 1 FROM actions WHERE case_id=c.id
+          AND type='clickup.triage.close' AND (status IN ('queued','approved','executing') OR reconciliation='required'))) AS held
      FROM cases c
      LEFT JOIN external_step_controls s ON s.case_id = c.id AND s.step = $3
      LEFT JOIN LATERAL (
@@ -261,7 +265,7 @@ export async function selectExternalStep(pool: Pool, reporterId: string, request
   const cases = new Map(rows.map(row => [row.external_ref, row]));
   for (const [index, candidate] of candidates.entries()) {
     const row = cases.get(candidate.externalRef);
-    if (row?.held) continue;
+    if (row?.held || (row && candidate.requestRevision < row.resolution_revision)) continue;
     if (!row?.owner) return index;
     const { requestRevision } = candidate;
     if (requestRevision <= row.owner.request_revision || row.owner.reporter_id !== reporterId) continue;
@@ -350,7 +354,10 @@ export async function claimExternalStep(
       'SELECT 1 FROM external_step_controls WHERE case_id = $1 AND step = $2 AND held', [caseId, step],
     )).rowCount !== 0;
     const outcome = held ? 'needs_reconciliation' : eligible;
-    if (outcome === 'start') await assertCanStart(client, reporterId);
+    if (outcome === 'start') {
+      await assertCaseAvailable(client, caseId, requestRevision);
+      await assertCanStart(client, reporterId);
+    }
     const report: ExternalRunReport = {
       executionId, attempt, sequence: 1, ...(workflowId && { details: { workflowId } }),
       ...(outcome === 'start' ? { status: 'running', stage: binding ? 'Workflow started' : 'Preparing worker' }

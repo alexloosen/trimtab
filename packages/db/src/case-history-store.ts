@@ -31,6 +31,7 @@ export async function listCaseHistory(pool: Pool, id: string): Promise<CaseHisto
                      AND event_type = 'pull_request.' || e.kind
                      AND encode(sha256(convert_to(e.body, 'UTF8')), 'hex') = payload->>'bodySha256'
                    LIMIT 1)
+                WHEN event_type IN ('case.closed', 'case.reopened') THEN payload->>'reason'
                 WHEN actor_type = 'human' THEN COALESCE(payload->>'comment', payload->>'reason', payload->>'evidence')
               END AS comment,
               COALESCE(payload->>'step', payload->'claim'->>'step') AS step,

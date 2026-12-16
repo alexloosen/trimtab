@@ -8,6 +8,7 @@ import {
   NotFoundError,
   PermissionError,
   POLICY_ENGINE,
+  TRIAGE_CLOSE,
   redactSensitiveText,
   stricterTier,
   type Action,
@@ -24,6 +25,7 @@ import {
 } from '@trimtab/core';
 import { toAction, type ActionRow } from './action-row.ts';
 import { appendAudit } from './audit-store.ts';
+import { assertCaseAvailable, checkCloseTarget } from './case-resolution-store.ts';
 import { enqueueNotices, type NoticeTargets } from './followup-store.ts';
 import { assertExternalRunOwner } from './external-run-store.ts';
 import { externalRunOrigin } from './external-run-origin.ts';
@@ -42,8 +44,29 @@ interface CaseRow {
   external_ref: string | null;
   url: string | null;
   status: CaseStatus;
+  ticket_observation: Case['ticket'] | null;
+  ticket_issue: string | null;
+  unconfirmed_callback?: Case['unconfirmedCallback'] | null;
+  resolution: Case['resolution'] | null;
+  resolution_revision: number;
   created_at: Date;
 }
+
+const UNCONFIRMED_CALLBACK_SQL = `(SELECT json_build_object('actionId', cb.subject_id, 'actionType', coalesce(a.type, 'action'), 'at', cb.occurred_at)
+  FROM audit_entries cb
+  LEFT JOIN actions a ON a.id::text = cb.subject_id
+  WHERE cb.case_id = c.id
+    AND cb.event_type = 'callback.unconfirmed'
+    AND c.status = 'open'
+    AND NOT EXISTS (
+      SELECT 1 FROM audit_entries later
+      WHERE later.case_id = c.id AND later.seq > cb.seq
+        AND (
+          (later.event_type = 'callback.sent' AND later.subject_id = cb.subject_id)
+          OR later.event_type IN ('pull_request.updated', 'pull_request.merged', 'pull_request.closed', 'agent.run_requested', 'agent.run_started')
+        )
+    )
+  ORDER BY cb.seq DESC LIMIT 1)`;
 
 function toCase(row: CaseRow): Case {
   return {
@@ -55,6 +78,16 @@ function toCase(row: CaseRow): Case {
     externalRef: row.external_ref,
     url: row.url,
     status: row.status,
+    ...(row.ticket_observation && { ticket: row.ticket_observation }),
+    ...(row.ticket_issue && { ticketIssue: row.ticket_issue }),
+    ...(row.unconfirmed_callback && {
+      unconfirmedCallback: {
+        ...row.unconfirmed_callback,
+        at: new Date(row.unconfirmed_callback.at).toISOString(),
+      },
+    }),
+    ...(row.resolution && { resolution: row.resolution }),
+    ...(row.resolution_revision > 1 && { requestRevision: row.resolution_revision }),
     createdAt: row.created_at.toISOString(),
   };
 }
@@ -151,7 +184,10 @@ export async function findCaseByNumber(pool: Pool | PoolClient, number: number):
 }
 
 export async function getCase(pool: Pool | PoolClient, id: string): Promise<Case> {
-  const result = await pool.query<CaseRow>('SELECT * FROM cases WHERE id = $1', [id]);
+  const result = await pool.query<CaseRow>(
+    `SELECT c.*, ${UNCONFIRMED_CALLBACK_SQL} AS unconfirmed_callback FROM cases c WHERE c.id = $1`,
+    [id],
+  );
   const row = result.rows[0];
   if (!row) throw new NotFoundError('Case', id);
   return toCase(row);
@@ -177,8 +213,13 @@ export async function updateCaseLink(
     const nextRef = input.externalRef !== undefined ? (input.externalRef?.trim() || null) : current.external_ref;
     if (nextRef !== current.external_ref && current.external_ref) await assertNoClaims(client, id);
     const nextUrl = input.url !== undefined ? (input.url?.trim() || null) : current.url;
+    await assertCaseAvailable(client, id);
     const updated = await client.query<CaseRow>(
-      'UPDATE cases SET external_ref = $2, url = $3 WHERE id = $1 RETURNING *',
+      `UPDATE cases SET external_ref = $2, url = $3,
+        ticket_observation=CASE WHEN external_ref IS NOT DISTINCT FROM $2 THEN ticket_observation END,
+        ticket_issue=CASE WHEN external_ref IS NOT DISTINCT FROM $2 THEN ticket_issue END,
+        revision_started_at=CASE WHEN external_ref IS DISTINCT FROM $2 THEN clock_timestamp() ELSE revision_started_at END
+        WHERE id = $1 RETURNING *`,
       [id, nextRef, nextUrl],
     );
     const result = toCase(updated.rows[0]!);
@@ -215,7 +256,9 @@ export async function restartCase(
 ): Promise<RestartCaseResult> {
   const clearQueued = options.clearQueued !== false;
   return withTransaction(pool, async (client) => {
+    await client.query('SELECT id FROM cases WHERE id = $1 FOR UPDATE', [id]);
     const found = await getCase(client, id);
+    await assertCaseAvailable(client, id);
 
     await client.query(
       'UPDATE cases SET pipeline_paused_at = NULL, pipeline_paused_by_type = NULL, pipeline_paused_by_id = NULL WHERE id = $1',
@@ -296,6 +339,14 @@ export async function deleteCase(pool: Pool, id: string, by: Actor): Promise<Del
   return withTransaction(pool, async (client) => {
     await client.query('SELECT id FROM cases WHERE id = $1 FOR UPDATE', [id]);
     const found = await getCase(client, id);
+    const pendingClosure = await client.query(
+      `SELECT 1 FROM actions WHERE case_id = $1 AND type = $2
+         AND (status IN ('queued', 'approved', 'executing') OR reconciliation = 'required') LIMIT 1`,
+      [id, TRIAGE_CLOSE],
+    );
+    if (pendingClosure.rowCount) {
+      throw new ConflictError('A ticket closure is still in flight or unconfirmed for this case.');
+    }
     const policyLink = await client.query(
       `SELECT 1 FROM policy_versions pv JOIN actions a ON a.id = pv.action_id WHERE a.case_id = $1 LIMIT 1`,
       [id],
@@ -336,6 +387,8 @@ export async function deleteCase(pool: Pool, id: string, by: Actor): Promise<Del
 }
 
 interface CaseSummaryRow extends CaseRow, ReleaseRow {
+  changes_requested: boolean;
+  ticket_close: CaseSummary['ticketClose'] | null;
   attention: NonNullable<CaseSummary['attention']>;
   action_count: string;
   failed_count: string;
@@ -355,7 +408,7 @@ export async function listCases(pool: Pool, limit = 100, releaseRepo?: string, r
        SELECT c.id, count(a.id) AS action_count,
               count(a.id) FILTER (WHERE a.status = 'failed') AS failed_count,
               count(a.id) FILTER (WHERE a.status = 'queued') AS queued_count,
-              greatest(c.created_at, max(a.updated_at),
+              greatest(c.created_at, c.revision_started_at, max(a.updated_at),
                 (SELECT max(last_confirmed_at) FROM external_run_activity WHERE case_id = c.id AND NOT superseded AND status <> 'skipped'),
                 (SELECT coalesce(finished_at, started_at, created_at) FROM agent_runs
                    WHERE case_id = c.id ORDER BY created_at DESC, id LIMIT 1),
@@ -377,7 +430,14 @@ export async function listCases(pool: Pool, limit = 100, releaseRepo?: string, r
           ) checks WHERE checks.status = 'failed') AS failed_checks
        FROM activity
      )
-     SELECT c.*, ranked.action_count, ranked.failed_count, ranked.queued_count, ranked.last_activity_at,
+     SELECT c.*, ${UNCONFIRMED_CALLBACK_SQL} AS unconfirmed_callback,
+       ranked.action_count, ranked.failed_count, ranked.queued_count, ranked.last_activity_at,
+       (EXISTS (SELECT 1 FROM pull_request_changes WHERE case_id=c.id) OR
+        EXISTS (SELECT 1 FROM pull_requests WHERE case_id=c.id AND state='open' AND review_status='changes_requested')) AS changes_requested,
+       (SELECT json_build_object('status', status, 'updatedAt', updated_at,
+          'uncertain', coalesce(reconciliation='required', false)) FROM actions
+          WHERE case_id=c.id AND type='clickup.triage.close' AND created_at>=c.revision_started_at
+          ORDER BY created_at DESC LIMIT 1) AS ticket_close,
        json_build_object('failedChecks', ranked.failed_checks,
          'nextDecisionId', (SELECT id FROM actions WHERE case_id = c.id AND status = 'queued' ORDER BY created_at, id LIMIT 1),
          'cost', (SELECT json_build_object('usd', COALESCE(sum(cost), 0), 'measured', count(cost),
@@ -415,6 +475,7 @@ export async function listCases(pool: Pool, limit = 100, releaseRepo?: string, r
        ${releaseFields}
      FROM ranked JOIN cases c ON c.id = ranked.id
      WHERE ranked.position <= $1
+        OR c.ticket_issue IS NOT NULL OR ((c.ticket_observation->>'terminal')::boolean <> (c.status='closed'))
         OR ranked.queued_count > 0
         OR (c.status <> 'closed' AND (ranked.failed_checks > 0 OR ranked.failed_count > 0))
         OR c.pipeline_paused_at IS NOT NULL
@@ -426,6 +487,8 @@ export async function listCases(pool: Pool, limit = 100, releaseRepo?: string, r
   );
   return result.rows.map((row) => ({
     ...toCase(row),
+    ...(row.changes_requested && { changesRequested: true }),
+    ...(row.ticket_close && { ticketClose: row.ticket_close }),
     attention: row.attention,
     actionCount: Number(row.action_count),
     latestRun: row.latest_run && {
@@ -455,8 +518,28 @@ export async function existingMerge(pool: Pool, triggerId: string, caseId: strin
     `SELECT id FROM actions WHERE proposal_trigger_id = $1 OR
       (case_id = $2 AND type = 'pr.merge' AND status IN ('queued', 'approved', 'executing', 'executed')
        AND target->>'repo' = $3 AND target->>'pr' = $4 AND target->>'base' = $5 AND target->>'headSha' = $6)
+      OR (case_id=$2 AND type='github.pr.merge' AND status IN ('queued','approved','executing','executed')
+        AND target->>'repo'=$3 AND target->>'pr'=$4 AND payload->>'commit'=$6)
      LIMIT 1`,
     [triggerId, caseId, target.repo, target.pr, target.base, target.headSha],
+  );
+  return result.rows[0]?.id ?? null;
+}
+
+/** Whether a merge for this exact PR commit is already queued, authorized, running, or completed. */
+export async function existingMergeForPull(
+  pool: Pool,
+  caseId: string,
+  target: { repo: string; pr: number; base: string; headSha: string },
+): Promise<string | null> {
+  const result = await pool.query<{ id: string }>(
+    `SELECT id FROM actions WHERE
+      (case_id = $1 AND type = 'pr.merge' AND status IN ('queued', 'approved', 'executing', 'executed')
+       AND target->>'repo' = $2 AND target->>'pr' = $3 AND target->>'base' = $4 AND target->>'headSha' = $5)
+      OR (case_id = $1 AND type = 'github.pr.merge' AND status IN ('queued', 'approved', 'executing', 'executed')
+       AND target->>'repo' = $2 AND target->>'pr' = $3 AND payload->>'commit' = $5)
+     LIMIT 1`,
+    [caseId, target.repo, String(target.pr), target.base, target.headSha],
   );
   return result.rows[0]?.id ?? null;
 }
@@ -619,7 +702,8 @@ export async function proposeAction(
   rating: (client: PoolClient) => Promise<ProposalRating>,
 ): Promise<ProposalResult> {
   return withTransaction(pool, async (client) => {
-    const parent = await client.query('SELECT 1 FROM cases WHERE id = $1 FOR SHARE', [input.caseId]);
+    const parent = await client.query(input.type === TRIAGE_CLOSE ? 'SELECT 1 FROM cases WHERE id = $1 FOR UPDATE'
+      : 'SELECT 1 FROM cases WHERE id = $1 FOR SHARE', [input.caseId]);
     if (parent.rowCount === 0) throw new NotFoundError('Case', input.caseId);
     // Checked inside the transaction, so pausing an agent takes effect even for proposals already in flight.
     const agent = await client.query<{ status: string }>('SELECT status FROM agents WHERE id = $1 FOR SHARE', [input.agentId]);
@@ -627,6 +711,8 @@ export async function proposeAction(
     if (agent.rows[0].status !== 'active') throw new PermissionError(`Agent ${input.agentId} is ${agent.rows[0].status}`);
     const prior = await earlierProposal(client, input);
     if (prior) return { action: prior, tripped: null, replayed: true };
+    if (input.type === TRIAGE_CLOSE) await checkCloseTarget(client, input.caseId, input.target, input.requestedBy?.type === 'system');
+    else await assertCaseAvailable(client, input.caseId);
     if (input.type === 'plan.review') {
       const plan = await client.query(
         `SELECT 1 FROM actions WHERE id = $1 AND case_id = $2 AND type = 'plan.propose'
@@ -882,83 +968,86 @@ async function assertFourEyes(client: PoolClient, actionId: string, by: Actor): 
 }
 
 export async function decideAction(pool: Pool, id: string, input: DecideActionInput): Promise<Action> {
-  return withTransaction(pool, async (client) => {
-    const current = await client.query<ActionRow>('SELECT * FROM actions WHERE id = $1 FOR UPDATE', [id]);
-    const row = current.rows[0];
-    if (!row) throw new NotFoundError('Action', id);
-    const to: ActionStatus = input.approve ? 'approved' : 'rejected';
-    if (row.status !== 'queued') throw new ConflictError(`Action ${id} is ${row.status}, not queued`);
-    if (input.channel === 'slack' || input.channel === 'teams') {
-      // Recheck under lock. An unlink, downgrade or deactivation may have raced the callback.
-      const verified = await client.query(
-        `SELECT id FROM users WHERE id=$1 AND status='active' AND role IN ('admin','approver') AND
-         CASE WHEN $2='slack' THEN verified_slack_id=$3 ELSE lower(verified_teams_id)=lower($3) END FOR SHARE`,
-        [input.by.id, input.channel, input.viaExternalUserId],
-      );
-      if (input.by.type !== 'human' || !verified.rowCount) throw new PermissionError('Chat approval identity is no longer authorized');
-    }
-    if (input.revision !== row.revision) {
-      throw new ConflictError('Decision revision missing or stale. Refresh and review the current action.');
-    }
-    if (input.approve && row.type === 'workflow.write' &&
-        !(await client.query('SELECT 1 WHERE clock_timestamp() < $1::timestamptz', [row.payload.expiresAt])).rowCount) {
-      throw new ConflictError('This workflow approval has timed out.');
-    }
-    assertTransition(row.status, to);
-    const needsTwo = row.requires_two || input.requiresTwo;
-    if (input.approve && (row.risk_tier === 'T3' || needsTwo)) await assertFourEyes(client, id, input.by);
-    if (input.approve && needsTwo) {
-      if (input.by.type !== 'human' || !input.mayApprove) throw new PermissionError('Two authorized people must approve this revision');
-      const voters = await client.query<{ id: string; role: Role }>(
-        "SELECT id, role FROM users WHERE id IN ($1, $2) AND status = 'active' ORDER BY id FOR SHARE",
-        [input.by.id, row.first_approval_by],
-      );
-      const eligible = voters.rows.filter(user => input.mayApprove?.(user.id, user.role)).map(user => user.id);
-      if (!eligible.includes(input.by.id)) throw new PermissionError('You cannot approve this revision');
-      if (row.first_approval_by === input.by.id) throw new ConflictError('Another person must provide the second approval');
-      if (!row.first_approval_by || !eligible.includes(row.first_approval_by)) {
-        const vote = await client.query<ActionRow>(
-          'UPDATE actions SET requires_two = true, first_approval_by = $2, updated_at = now() WHERE id = $1 RETURNING *',
-          [id, input.by.id],
-        );
-        const recorded = vote.rows[0];
-        if (!recorded) throw new NotFoundError('Action', id);
-        await appendAudit(client, {
-          actor: input.by, eventType: 'action.approval_recorded', subject: { type: 'action', id },
-          caseId: row.case_id, policyVersion: row.policy_version,
-          payload: { revision: row.revision, comment: input.comment ?? null, replaced: row.first_approval_by },
-        });
-        return toAction(recorded);
-      }
-    }
+  return withTransaction(pool, client => decideInTransaction(client, id, input));
+}
 
-    const updated = await client.query<ActionRow>(
-      `UPDATE actions
-       SET status = $2, decided_by_type = $3, decided_by_id = $4, decided_at = now(),
-           decision_comment = $5, updated_at = now()
-       WHERE id = $1
-       RETURNING *`,
-      [id, to, input.by.type, input.by.id, input.comment ?? null],
+/** A review that returns a proposal for changes must settle it in the same transaction. */
+export async function decideInTransaction(client: PoolClient, id: string, input: DecideActionInput): Promise<Action> {
+  const current = await client.query<ActionRow>('SELECT * FROM actions WHERE id = $1 FOR UPDATE', [id]);
+  const row = current.rows[0];
+  if (!row) throw new NotFoundError('Action', id);
+  const to: ActionStatus = input.approve ? 'approved' : 'rejected';
+  if (row.status !== 'queued') throw new ConflictError(`Action ${id} is ${row.status}, not queued`);
+  if (input.channel === 'slack' || input.channel === 'teams') {
+    // Recheck under lock. An unlink, downgrade or deactivation may have raced the callback.
+    const verified = await client.query(
+      `SELECT id FROM users WHERE id=$1 AND status='active' AND role IN ('admin','approver') AND
+       CASE WHEN $2='slack' THEN verified_slack_id=$3 ELSE lower(verified_teams_id)=lower($3) END FOR SHARE`,
+      [input.by.id, input.channel, input.viaExternalUserId],
     );
-    const action = toAction(updated.rows[0]!);
-    await appendAudit(client, {
-      actor: input.by,
-      eventType: input.approve ? 'action.approved' : 'action.rejected',
-      subject: { type: 'action', id },
-      caseId: action.caseId,
-      policyVersion: action.policyVersion,
-      payload: {
-        revision: action.revision,
-        comment: action.decision?.comment ?? null,
-        tier: action.riskTier,
-        channel: input.channel ?? 'console',
-        ...(row.first_approval_by && { firstApprovalBy: row.first_approval_by }),
-        ...(input.viaMessageId ? { viaMessageId: input.viaMessageId } : {}),
-        ...(input.viaExternalUserId ? { viaExternalUserId: input.viaExternalUserId } : {}),
-      },
-    });
-    return action;
+    if (input.by.type !== 'human' || !verified.rowCount) throw new PermissionError('Chat approval identity is no longer authorized');
+  }
+  if (input.revision !== row.revision) {
+    throw new ConflictError('Decision revision missing or stale. Refresh and review the current action.');
+  }
+  if (input.approve && row.type === 'workflow.write' &&
+      !(await client.query('SELECT 1 WHERE clock_timestamp() < $1::timestamptz', [row.payload.expiresAt])).rowCount) {
+    throw new ConflictError('This workflow approval has timed out.');
+  }
+  assertTransition(row.status, to);
+  const needsTwo = row.requires_two || input.requiresTwo;
+  if (input.approve && (row.risk_tier === 'T3' || needsTwo)) await assertFourEyes(client, id, input.by);
+  if (input.approve && needsTwo) {
+    if (input.by.type !== 'human' || !input.mayApprove) throw new PermissionError('Two authorized people must approve this revision');
+    const voters = await client.query<{ id: string; role: Role }>(
+      "SELECT id, role FROM users WHERE id IN ($1, $2) AND status = 'active' ORDER BY id FOR SHARE",
+      [input.by.id, row.first_approval_by],
+    );
+    const eligible = voters.rows.filter(user => input.mayApprove?.(user.id, user.role)).map(user => user.id);
+    if (!eligible.includes(input.by.id)) throw new PermissionError('You cannot approve this revision');
+    if (row.first_approval_by === input.by.id) throw new ConflictError('Another person must provide the second approval');
+    if (!row.first_approval_by || !eligible.includes(row.first_approval_by)) {
+      const vote = await client.query<ActionRow>(
+        'UPDATE actions SET requires_two = true, first_approval_by = $2, updated_at = now() WHERE id = $1 RETURNING *',
+        [id, input.by.id],
+      );
+      const recorded = vote.rows[0];
+      if (!recorded) throw new NotFoundError('Action', id);
+      await appendAudit(client, {
+        actor: input.by, eventType: 'action.approval_recorded', subject: { type: 'action', id },
+        caseId: row.case_id, policyVersion: row.policy_version,
+        payload: { revision: row.revision, comment: input.comment ?? null, replaced: row.first_approval_by },
+      });
+      return toAction(recorded);
+    }
+  }
+
+  const updated = await client.query<ActionRow>(
+    `UPDATE actions
+     SET status = $2, decided_by_type = $3, decided_by_id = $4, decided_at = now(),
+         decision_comment = $5, updated_at = now()
+     WHERE id = $1
+     RETURNING *`,
+    [id, to, input.by.type, input.by.id, input.comment ?? null],
+  );
+  const action = toAction(updated.rows[0]!);
+  await appendAudit(client, {
+    actor: input.by,
+    eventType: input.approve ? 'action.approved' : 'action.rejected',
+    subject: { type: 'action', id },
+    caseId: action.caseId,
+    policyVersion: action.policyVersion,
+    payload: {
+      revision: action.revision,
+      comment: action.decision?.comment ?? null,
+      tier: action.riskTier,
+      channel: input.channel ?? 'console',
+      ...(row.first_approval_by && { firstApprovalBy: row.first_approval_by }),
+      ...(input.viaMessageId ? { viaMessageId: input.viaMessageId } : {}),
+      ...(input.viaExternalUserId ? { viaExternalUserId: input.viaExternalUserId } : {}),
+    },
   });
+  return action;
 }
 
 /** A resume URL can advance another workflow. Consume it before dispatch, once (ADR 0054). */
@@ -1001,7 +1090,8 @@ export async function getAction(pool: Pool, id: string): Promise<Action> {
 export interface ActionQuery {
   status?: ActionStatus;
   caseId?: string;
-  limit?: number;
+  /** null lets the service apply a limit after evaluating decision gates. */
+  limit?: number | null;
 }
 
 /** Oldest first, so a queue is worked through in arrival order. */
@@ -1012,7 +1102,7 @@ export async function listActions(pool: Pool, query: ActionQuery = {}, repositor
        AND ($4::text[] IS NULL OR c.repository = ANY($4))
      ORDER BY a.created_at, a.id
      LIMIT $3`,
-    [query.status ?? null, query.caseId ?? null, query.limit ?? 200, repositories],
+    [query.status ?? null, query.caseId ?? null, query.limit === undefined ? 200 : query.limit, repositories],
   );
   return result.rows.map(toAction);
 }

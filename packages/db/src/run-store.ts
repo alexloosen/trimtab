@@ -17,6 +17,7 @@ import {
   type SandboxMode,
 } from '@trimtab/core';
 import { appendAudit } from './audit-store.ts';
+import { assertCaseAvailable } from './case-resolution-store.ts';
 import { withTransaction, type Pool, type PoolClient } from './pool.ts';
 
 interface RunRow {
@@ -108,6 +109,7 @@ export async function createRun(pool: Pool, input: CreateRunInput): Promise<Agen
   return withTransaction(pool, async (client) => {
     const parent = await client.query<{ number: string }>('SELECT number FROM cases WHERE id = $1 FOR SHARE', [input.caseId]);
     if (!parent.rows[0]) throw new NotFoundError('Case', input.caseId);
+    await assertCaseAvailable(client, input.caseId);
     const agent = await client.query<{ status: string }>('SELECT status FROM agents WHERE id = $1 FOR SHARE', [input.agentId]);
     if (!agent.rows[0]) throw new NotFoundError('Agent', input.agentId);
     if (agent.rows[0].status !== 'active') throw new PermissionError(`Agent ${input.agentId} is ${agent.rows[0].status}`);
@@ -297,6 +299,12 @@ export async function getRun(pool: Pool, id: string): Promise<AgentRun> {
 export async function listRunsOfCase(pool: Pool, caseId: string): Promise<AgentRun[]> {
   const result = await pool.query<RunRow>('SELECT * FROM agent_runs WHERE case_id = $1 ORDER BY created_at DESC, id', [caseId]);
   return result.rows.map(toRun);
+}
+
+/** Action types proposed by a specific managed run (used to verify required outcomes like PR revision or review). */
+export async function actionTypesProposedByRun(pool: Pool, runId: string): Promise<string[]> {
+  const result = await pool.query<{ type: string }>('SELECT DISTINCT type FROM actions WHERE run_id = $1', [runId]);
+  return result.rows.map((row) => row.type);
 }
 
 /** How many runs a case has had, in any state; the pipeline stops at its limit. */

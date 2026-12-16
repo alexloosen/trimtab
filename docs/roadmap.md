@@ -4,6 +4,18 @@ See the [product direction](#product-direction), [concepts](concepts.md) and [ta
 
 ## Next up
 
+**Decision readiness · 2026-12-16.** The [inbox](reference.md#decision-readiness) waits for required review and follows the current approver. A change request settles the matching merge and leaves a visible request for revision on the case. This covers native PRs, workflow merges and GitHub's comment fallback. Migration 052 preserves earlier structured feedback. Older comments without a verdict require an explicit choice.
+
+**PR revision and review-gate recovery · 2026-12-16.** Host-mode PR revisions (migration 053) attach linked PR worktrees, prefetch blobless diff objects, disable Git LFS filters inside agent sandboxes, configure Codex's Windows sandbox explicitly when `--ignore-user-config` is used, and commit through a run-scoped `git_commit` MCP tool while keeping `.git` read-only. Revision runs that propose zero actions and pipeline review runs that omit `pr.review` fail explicitly. Pipeline pre-checks surface missing `pr.review` grants without burning model spend, cases expose direct recovery controls (**Grant `pr.review`**, **Run reviewer now**, **Revise PR with implementer**, and **Queue merge for approval** via `POST /pull-requests/:id/merge-proposal`), and approvers can override automated-only review findings by approving the exact commit while human change requests stay non-overridable until a new commit is pushed.
+
+**[Phase E · Case status and live steps](development-plan.md#phase-e) · Implemented 2026-12-16.** Home and Cases put confirmed running work first. Each step stays visible above the case title, including on every case tab. The [desktop](images/case-status-light.png) and [phone](images/case-status-phone-dark.png) examples distinguish an active edit, a verified closure and a waiting reviewer. Local motion preferences leave work untouched.
+
+The [verified closure workflow](reference.md#answered-feature-requests) uses migration 051 and [ADR 0065](decisions/0065-case-resolution.md). The disconnected replay exercised the exported feature workflow, reply receipt, policy and close executor with synthetic ClickUp responses and disposable Postgres. It produced one comment, one ticket transition and one case closure. Separate tests covered a lost response and interrupted database commit, stale targets, competing starts and reopen. Older replies require operator review.
+
+**Browser evidence.** With the built console and disposable Postgres, eight signed-in views picked up an editing worker and a waiting reviewer in 4.9 seconds. Only the edit animated. The [browser checks](../apps/console/test/policy.browser.ts) also cover a ten-case list, concurrent steps, reduced motion, offline recovery, keyboard review, an observed mismatch and reopening. The 4.9 seconds measures feed propagation.
+
+**Remaining validation.** Time the five-second lookup with a participant. Qualify the paired worker, active policy, authenticated webhook and terminal status on an isolated list before enabling the live integration. No production workflow or policy was published in this phase.
+
 **In progress · [Maintainer round trip](#after-the-roadmap).** The planned feature work is complete through [15.2](#approval-identity) and [16.2](#staging-recovery). The maintainer paired a Windows desktop with the existing server and signed in successfully. Next, compare one synthetic case in both browsers. Keep Phase 17 closed. Record reproducible issues as follow-up work against the tested build.
 
 Use this sequence for handover. The numbers in the [development plan](development-plan.md) identify original requirements. The checks still open there need a participant, an operator or an authorized provider.
@@ -49,6 +61,7 @@ The [handover checks](#after-the-roadmap) and Phase 17 evidence stand. **Phase A
 | [B · Understand and control work](development-plan.md#phase-b) | Start with run origins, workflow responsibilities and intervention on one case. | From the cockpit, explain a run and prevent its next start without editing the ticket. Verify separately what happened to work already running. |
 | [C · Simplify connections](development-plan.md#phase-c) | Reuse reporting and control steps across n8n workflows and independent workers. | An operator can see which steps report activity, accept commands or require approval, and where coverage ends. |
 | [D · Evaluate orchestration](development-plan.md#phase-d) | Compare one existing workflow with a direct integration using the same case and controls. | [Completed for implementation](#implementation-scheduler). Keep n8n as the only scheduler for that step. |
+| [E · Case status and live steps](development-plan.md#phase-e) | Show case and ticket status, highlight running steps and close requests already satisfied at triage. | Spot the running case and step at a glance. Tell whether both records closed and what still needs attention if they disagree. |
 
 ### Case oversight
 

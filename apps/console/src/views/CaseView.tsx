@@ -1,10 +1,12 @@
 ﻿import type { Action, AgentRun } from '@trimtab/core';
-import { caseReference, commitsIn, githubBranchUrl, isRunActive, shortSha } from '@trimtab/core/domain';
+import { caseReference, commitsIn, githubBranchUrl, isMergeType, isRunActive, shortSha, TRIAGE_CLOSE } from '@trimtab/core/domain';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { api, ApiError, type RunnerInfo } from '../api.ts';
 import { ActionCard } from '../components/ActionCard.tsx';
 import { AgentRuns } from '../components/AgentRuns.tsx';
 import { CaseActivity } from '../components/CaseActivity.tsx';
+import { CaseSignals, MotionPreference, SpinnerIcon, TicketStatus } from '../components/CaseSignals.tsx';
+import { TicketResolution } from '../components/TicketResolution.tsx';
 import { CasePipelineSection } from '../components/CasePipelineSection.tsx';
 import { CaseTraceabilityBar } from '../components/CaseTraceabilityBar.tsx';
 import { ExecutionHolds } from '../components/ExecutionHolds.tsx';
@@ -26,12 +28,36 @@ import { ConfirmDialog, Modal } from '../components/ui/Modal.tsx';
 import { Switch, Tabs } from '../components/ui/Primitives.tsx';
 import { useToast } from '../components/ui/Toast.tsx';
 import { ActorName, Time } from '../components/values.tsx';
-import { activeCount, caseProgress, duplicateWarning, type Activity } from '../lib/case-progress.ts';
+import { caseLifecycle, caseProgress, caseTakeaway, duplicateWarning, runningSteps, type Activity, type ProcessStage } from '../lib/case-progress.ts';
 import { useRefresh } from '../lib/refresh.ts';
 import { useOnline, useResource } from '../lib/resource.ts';
 import { canWork, decisionGroup, decisionGroups, useSession } from '../lib/session.ts';
 
 type CaseTab = 'overview' | 'actions' | 'runs' | 'timeline';
+
+function ProcessStageRail({ stages }: { stages: readonly ProcessStage[] }) {
+  if (!stages.length) return null;
+  return (
+    <ol className="stage-rail" aria-label="Development progress">
+      {stages.map((stage) => (
+        <li
+          key={stage.id}
+          className={`stage-step stage-${stage.state}${stage.active ? ' stage-active' : ''}`}
+          aria-current={stage.state === 'current' || stage.state === 'blocked' ? 'step' : undefined}
+        >
+          {stage.active ? (
+            <SpinnerIcon size={13} />
+          ) : (
+            <span className="stage-dot" aria-hidden="true">
+              {stage.state === 'done' ? '✓' : stage.state === 'blocked' ? '!' : ''}
+            </span>
+          )}
+          <span>{stage.label}</span>
+        </li>
+      ))}
+    </ol>
+  );
+}
 
 function ActionLinksCell({ action }: { action: Action }) {
   const result = action.execution?.result ?? null;
@@ -290,7 +316,7 @@ export function CaseView({ id, decision }: { id: string; decision?: string }) {
   const online = useOnline();
   const { user } = useSession();
   const toast = useToast();
-  const detail = useResource(`case:${id}:${version}`, () => api.case(id));
+  const detail = useResource(`case:${id}:${version}`, () => api.case(id), 3000);
   const actions = useResource(`case-actions:${id}:${version}`, () => api.caseActions(id), 5000);
   const [moreHistory, setMoreHistory] = useState(true);
   const [history, setHistory] = useState<import('@trimtab/core').AuditEntry[]>([]);
@@ -315,6 +341,9 @@ export function CaseView({ id, decision }: { id: string; decision?: string }) {
   const [recoveryOpen, setRecoveryOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [startingImplementer, setStartingImplementer] = useState(false);
+  const [startingReviewer, setStartingReviewer] = useState(false);
+  const [queuingMerge, setQueuingMerge] = useState(false);
 
   const focused = useRef<string | null>(null);
   useEffect(() => {
@@ -333,11 +362,12 @@ export function CaseView({ id, decision }: { id: string; decision?: string }) {
   const allActions = actions.data ?? [];
   const byId = new Map(allActions.map((a) => [a.id, a]));
   const queued = allActions.filter((a) => a.status === 'queued');
+  const ready = queued.filter(action => decisionGroup(user, action) === 'Ready for decision');
   const messageList = messages.data ?? [];
   const prList = pullRequests.data ?? [];
   const queuedMergeKeys = new Set(
     queued
-      .filter((a) => (a.type === 'pr.merge' || a.type === 'github.pr.merge') && typeof a.target.repo === 'string' && typeof a.target.pr === 'number')
+      .filter((a) => isMergeType(a.type) && typeof a.target.repo === 'string' && typeof a.target.pr === 'number')
       .map((a) => `${String(a.target.repo)}#${String(a.target.pr)}`),
   );
   // Deduplicate: PRs already shown inside a unified queued pr.merge decision card aren't repeated below.
@@ -345,14 +375,26 @@ export function CaseView({ id, decision }: { id: string; decision?: string }) {
   const runList = runs.data ?? [];
   const denied = external.error instanceof ApiError && [401, 403].includes(external.error.status);
   const externalRuns = external.data ?? [];
+  const close = allActions.findLast(action => action.type === TRIAGE_CLOSE &&
+    action.target.requestRevision === (detail.data?.requestRevision ?? 1));
   const managed = runList.find(run => isRunActive(run.status)) ?? runList[0];
   const activity: Activity = {
-    ...detail.data, pipelinePaused: !!casePipeline.data?.paused, queuedCount: queued.length,
+    ...(close && { ticketClose: { status: close.status, updatedAt: close.updatedAt, uncertain: close.execution?.reconciliation === 'required' } }),
+    ...detail.data, pipelinePaused: !!casePipeline.data?.paused,
+    queuedCount: queued.filter(action => !action.decisionHold && !action.waitingForReview).length,
+    decisionHolds: queued.flatMap(action => action.decisionHold ?? []),
+    changesRequested: prList.some(pr => pr.state === 'open' && (pr.changesRequested || pr.reviewStatus === 'changes_requested')),
     stage: casePipeline.data?.stage ?? null, failedCount: allActions.filter(action => action.status === 'failed').length,
     latestRun: managed ? { ...managed, stage: casePipeline.data?.triggers.find(t => t.runId === managed.id)?.stage ?? null } : null,
     externalRuns, delivery: delivery.data ?? { separate: false, events: [] },
   };
   const release = delivery.data?.events.at(-1);
+  const pendingMerge = queued.filter(action => isMergeType(action.type));
+  const releaseWait = activity.changesRequested ? 'Changes requested · Awaiting revision'
+    : pendingMerge.some(action => action.waitingForReview) || prList.some(pr => pr.reviewGate?.blocked)
+      ? 'Awaiting automated review'
+    : pendingMerge.some(action => action.decisionHold) ? 'Merge on hold'
+    : prList.some(pr => pr.state === 'open') ? 'Implemented · Awaiting merge' : 'Awaiting implementation';
   const mayDecide = canWork(user, 'approver', detail.data.repository);
   const mayRecover = mayDecide && user.projects?.tenantWide !== false && release?.stage === 'failed' && !delivery.error;
   const warning = duplicateWarning(activity, !!external.error || !!runs.error || !external.data || !runs.data);
@@ -374,10 +416,30 @@ export function CaseView({ id, decision }: { id: string; decision?: string }) {
   }
   const showPipeline = Boolean(casePipeline.data && (pipelineInfo.data?.enabled || casePipeline.data.triggers.length > 0));
   const verificationList = verifications.data ?? [];
-  const hasQueuedMerge = queued.some(action => action.type === 'pr.merge');
+  const hasQueuedMerge = queued.some(action => isMergeType(action.type));
   const overviewEmpty = !queued.length && !messageList.length && !standalonePrs.length && !verificationList.length;
   const stale = !online || !!external.error || !!runs.error || !!actions.error || !!casePipeline.error;
   const showRelease = delivery.data && (delivery.data.separate || delivery.data.events.length > 0);
+  const stages = caseLifecycle({
+    source: detail.data.source,
+    status: detail.data.status,
+    actions: allActions,
+    pulls: prList,
+    activity,
+    stale,
+  });
+  const takeaway = caseTakeaway({
+    status: detail.data.status,
+    resolutionReason: detail.data.resolution?.reason,
+    ready,
+    queued,
+    pulls: prList,
+    activity,
+    stale,
+    mayDecide,
+  });
+  const artifactList = artifacts.data ?? [];
+  const hasTicketArtifact = artifactList.some(a => a.kind === 'ticket');
 
   function showDecisions() {
     setTab('overview');
@@ -395,6 +457,125 @@ export function CaseView({ id, decision }: { id: string; decision?: string }) {
     roles: runner.data.roles.filter(role => repository && role.repository === repository),
   } : runner.data?.isolated && repository
     ? { ...runner.data, repos: runner.data.repos.filter(repo => repo === repository) } : runner.data;
+
+  const openPull = prList.find(pr => pr.state === 'open' && !pr.mergeConfirmed) ?? null;
+  const hasActiveRun = runList.some(run => isRunActive(run.status));
+  const hasRunningExternal = externalRuns.some(run => !run.superseded && run.status === 'running');
+  const hasImplementer = Boolean(
+    caseRunner?.enabled &&
+    caseRunner.roles.some(role => role.id === 'implementer') &&
+    (!openPull || caseRunner.repos.includes(openPull.repo)),
+  );
+  const hasReviewer = Boolean(
+    caseRunner?.enabled &&
+    caseRunner.roles.some(role => role.id === 'reviewer') &&
+    openPull &&
+    caseRunner.repos.includes(openPull.repo),
+  );
+  const canStartImplementerNow = Boolean(
+    detail.data.status === 'open' &&
+    mayDecide &&
+    !stale &&
+    hasImplementer &&
+    !hasActiveRun &&
+    !hasRunningExternal &&
+    (activity.unconfirmedCallback || (activity.changesRequested && openPull)),
+  );
+  const reviewerMissingGrant = Boolean(
+    openPull?.reviewGate?.stalled &&
+    openPull.reviewGate.reason?.includes('does not grant pr.review'),
+  );
+  const canRunReviewerNow = Boolean(
+    detail.data.status === 'open' &&
+    mayDecide &&
+    !stale &&
+    hasReviewer &&
+    !hasActiveRun &&
+    !reviewerMissingGrant &&
+    openPull?.headSha &&
+    openPull.reviewGate?.stalled,
+  );
+  const canQueueMergeNow = Boolean(
+    detail.data.status === 'open' &&
+    mayDecide &&
+    !stale &&
+    openPull &&
+    openPull.headSha &&
+    !openPull.reviewGate?.blocked &&
+    !activity.changesRequested &&
+    !hasQueuedMerge,
+  );
+
+  async function startImplementerNow() {
+    if (startingImplementer || !canStartImplementerNow) return;
+    setStartingImplementer(true);
+    try {
+      const feedback = openPull
+        ? openPull.events
+            .filter(event =>
+              ((!event.fromTrimtab && (event.verdict === 'changes_requested' || event.kind === 'comment')) ||
+                (event.fromTrimtab && event.verdict === 'changes_requested')) &&
+              event.body.trim(),
+            )
+            .slice(-3)
+            .map(event => event.body.replace(/^(Comment only · |Changes requested:\s*)/, '').trim())
+            .filter(Boolean)
+            .join('\n\n')
+        : '';
+      const task = openPull
+        ? feedback
+          ? `Address the requested changes on PR #${openPull.number} (${openPull.repo}):\n\n${feedback}\n\nRead case_pull_requests for full context, commit your fixes, and push to the PR branch.`
+          : `Address the requested changes on PR #${openPull.number} (${openPull.repo}). Read case_pull_requests for full context, commit your fixes, and push to the PR branch.`
+        : `Continue implementation for ${detail.data!.title}. Read case_actions and case_messages for full context.`;
+      const targetRepo = openPull?.repo ?? caseRunner?.repos[0];
+      await api.startRun(id, {
+        agentId: 'implementer',
+        task,
+        ...(targetRepo ? { repo: targetRepo } : {}),
+        ...(openPull?.headSha ? { pr: openPull.number, headSha: openPull.headSha } : {}),
+      });
+      toast.success(openPull ? `Started Trimtab implementer on PR #${openPull.number}.` : 'Started Trimtab implementer on this case.');
+      bump();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : String(e));
+    } finally {
+      setStartingImplementer(false);
+    }
+  }
+
+  async function runReviewerNow() {
+    if (startingReviewer || !canRunReviewerNow || !openPull?.headSha) return;
+    setStartingReviewer(true);
+    try {
+      await api.startRun(id, {
+        agentId: 'reviewer',
+        task: `Review PR #${openPull.number} (${openPull.repo}) at commit ${openPull.headSha} against the case requirements and submit a structured verdict with pr_review.`,
+        repo: openPull.repo,
+        pr: openPull.number,
+        headSha: openPull.headSha,
+      });
+      toast.success(`Started Trimtab reviewer on PR #${openPull.number}.`);
+      bump();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : String(e));
+    } finally {
+      setStartingReviewer(false);
+    }
+  }
+
+  async function queueMergeNow() {
+    if (queuingMerge || !canQueueMergeNow || !openPull) return;
+    setQueuingMerge(true);
+    try {
+      await api.proposePullRequestMerge(openPull.id);
+      toast.success(`Queued merge proposal for PR #${openPull.number}. Review and approve it below.`);
+      bump();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : String(e));
+    } finally {
+      setQueuingMerge(false);
+    }
+  }
 
   async function confirmDelete() {
     setDeleting(true);
@@ -417,10 +598,28 @@ export function CaseView({ id, decision }: { id: string; decision?: string }) {
       </p>
       <PageHeader
         title={detail.data.title}
+        beforeTitle={<CaseSignals item={activity} stale={stale} />}
+        actions={
+          <div className="row">
+            <MotionPreference />
+            {isAdmin && (
+              <button
+                type="button"
+                className="button small ghost danger"
+                aria-label="Delete case"
+                title="Delete case"
+                onClick={() => setDeleteOpen(true)}
+              >
+                <TrashIcon size={14} />
+                Delete
+              </button>
+            )}
+          </div>
+        }
         subtitle={
           <span className="muted">
             <code>{caseReference(detail.data.number)}</code> · {detail.data.repository && <>{detail.data.repository} · </>}{detail.data.source ?? 'no source'} · opened <Time iso={detail.data.createdAt} />
-            {(detail.data.url || detail.data.externalRef) && (
+            {!hasTicketArtifact && (detail.data.url || detail.data.externalRef) && (
               <>
                 {' · '}
                 {detail.data.url ? (
@@ -432,17 +631,29 @@ export function CaseView({ id, decision }: { id: string; decision?: string }) {
                 )}
               </>
             )}
+            <TicketStatus item={{ ...detail.data, ticketClose: activity.ticketClose }} />
           </span>
         }
       />
 
+      <CaseTraceabilityBar
+        caseRecord={detail.data}
+        artifacts={artifactList}
+        mayEdit={mayDecide && tab === 'actions'}
+        onUpdated={bump}
+      />
+
       <div className="case-summary">
-        <section className="card card-pad stack-sm" aria-label="Current activity">
-          <div className="row-between">
-            <h2>Current activity</h2>
+        <section className="card card-pad stack-sm case-status-card" aria-label="Current activity">
+          <div className="row-between case-status-head">
+            <ProcessStageRail stages={stages} />
             <div className="row">
-              {(runList.length > 0 || externalRuns.length > 0) && <button className="button small" type="button" onClick={() => setTab('runs')}>Inspect runs</button>}
-              {queued.length > 0 && <button className="button small" type="button" onClick={showDecisions}>Review decisions</button>}
+              {(runList.length > 0 || externalRuns.length > 0) && (
+                <button className="button small ghost" type="button" onClick={() => setTab('runs')}>Inspect runs</button>
+              )}
+              {ready.length > 0 && tab !== 'overview' && (
+                <button className="button small primary" type="button" onClick={showDecisions}>Review decisions</button>
+              )}
             </div>
           </div>
           {external.error && (
@@ -454,16 +665,75 @@ export function CaseView({ id, decision }: { id: string; decision?: string }) {
           {(actions.error || runs.error || casePipeline.error) &&
             <p className="callout warn" role="alert">Case status unavailable. Refresh before deciding.</p>}
           {actions.loading || runs.loading || casePipeline.loading || external.loading || delivery.loading
-            ? <p>Loading case progress…</p>
+            ? <p className="muted small">Loading case progress…</p>
             : <>
-                {!stale && !activeCount(activity) && <span className="muted small">No active runs reported</span>}
-                <CaseActivity item={activity} stale={stale} onRecovery={mayRecover ? () => setRecoveryOpen(true) : undefined} />
+                {!stale && !(takeaway.tone === 'working' && runningSteps(activity, stale).length > 0) && (
+                  <div className={`case-takeaway tone-${takeaway.tone}`}>
+                    <div className="case-takeaway-copy">
+                      <strong className="case-takeaway-title">
+                        {takeaway.tone === 'working' && <SpinnerIcon size={15} />}
+                        {takeaway.headline}
+                      </strong>
+                      {takeaway.detail && <p className="case-takeaway-detail">{takeaway.detail}</p>}
+                    </div>
+                    {canStartImplementerNow && (
+                      <button
+                        type="button"
+                        className="button small primary"
+                        disabled={startingImplementer}
+                        onClick={() => void startImplementerNow()}
+                      >
+                        {startingImplementer
+                          ? 'Starting…'
+                          : openPull && (openPull.changesRequested || openPull.reviewStatus === 'changes_requested')
+                            ? `Revise PR #${openPull.number} with implementer`
+                            : 'Start implementer now'}
+                      </button>
+                    )}
+                    {reviewerMissingGrant && isAdmin && user.projects?.tenantWide !== false && (
+                      <a className="button small" href="#/agents/reviewer/access">
+                        Grant pr.review
+                      </a>
+                    )}
+                    {canRunReviewerNow && (
+                      <button
+                        type="button"
+                        className="button small primary"
+                        disabled={startingReviewer}
+                        onClick={() => void runReviewerNow()}
+                      >
+                        {startingReviewer ? 'Starting…' : 'Run reviewer now'}
+                      </button>
+                    )}
+                    {canQueueMergeNow && (
+                      <button
+                        type="button"
+                        className="button small primary"
+                        disabled={queuingMerge}
+                        onClick={() => void queueMergeNow()}
+                      >
+                        {queuingMerge ? 'Queuing…' : 'Queue merge for approval'}
+                      </button>
+                    )}
+                  </div>
+                )}
+                <CaseActivity
+                  item={activity}
+                  stale={stale}
+                  hideRoutineHints
+                  onRecovery={mayRecover ? () => setRecoveryOpen(true) : undefined}
+                  onInspectRuns={() => setTab('runs')}
+                />
                 <StepControls caseId={id} steps={progress.data?.steps ?? []} events={progress.data?.events ?? []}
                   outlook={progress.data?.outlook} actions={allActions} ticketUrl={detail.data.url}
-                  canChange={mayDecide && !stale && !progress.error}
+                  canChange={mayDecide && detail.data.status === 'open' && !stale && !progress.error}
                   onSaved={() => { progress.reload(); actions.reload(); external.reload(); }} />
-                <WorkflowRoles runs={externalRuns} actions={allActions} events={progress.data?.events ?? []}
-                  paused={!!casePipeline.data?.paused} triggers={casePipeline.data?.triggers ?? []} />
+                <div className="case-controls-footer">
+                  <TicketResolution key={id} item={detail.data} actions={allActions} mayDecide={mayDecide && !stale}
+                    refresh={() => { detail.reload(); actions.reload(); progress.reload(); }} />
+                  <WorkflowRoles runs={externalRuns} actions={allActions} events={progress.data?.events ?? []}
+                    paused={!!casePipeline.data?.paused} triggers={casePipeline.data?.triggers ?? []} />
+                </div>
               </>}
         </section>
 
@@ -471,7 +741,7 @@ export function CaseView({ id, decision }: { id: string; decision?: string }) {
         {delivery.data && showRelease && (
           <section className="card card-pad stack-sm" aria-label="Release progress" style={{ overflowWrap: 'anywhere' }}>
             <h2>Release progress</h2>
-            {!delivery.data.merged && !release && <p>{prList.length ? 'Implemented · Awaiting merge' : 'Awaiting implementation'}</p>}
+            {!delivery.data.merged && !release && <p>{releaseWait}</p>}
             {!release && <p>Reporting back and ticket closure require verified delivery.</p>}
             {release?.stage === 'rolled_back' && (
               <div className="callout">
@@ -503,21 +773,14 @@ export function CaseView({ id, decision }: { id: string; decision?: string }) {
       {recoveryOpen && mayRecover && release &&
         <OpenIncidentDrawer open recovery={{ item: detail.data, release }} onClose={() => setRecoveryOpen(false)} />}
 
-      <CaseTraceabilityBar
-        caseRecord={detail.data}
-        artifacts={artifacts.data ?? []}
-        mayEdit={mayDecide && tab === 'actions'}
-        onUpdated={bump}
-      />
-
       {user.projects?.tenantWide !== false && allActions.some(action => action.status === 'approved') && <ExecutionHolds />}
 
-      <div style={{ marginBottom: 20 }}>
+      <div style={{ marginBottom: 16 }}>
         <Tabs
           active={tab}
           onChange={setTab}
           tabs={[
-            { id: 'overview', label: 'Overview', count: queued.length > 0 ? queued.length : undefined },
+            { id: 'overview', label: 'Overview', count: ready.length > 0 ? ready.length : undefined },
             { id: 'actions', label: 'Actions & Undo', count: allActions.length },
             { id: 'runs', label: 'Runs & Pipeline' },
             { id: 'timeline', label: 'Audit Timeline' },
@@ -529,62 +792,71 @@ export function CaseView({ id, decision }: { id: string; decision?: string }) {
         <div className={overviewEmpty ? 'case-overview history-only' : 'case-overview'}>
           <WorkHistory events={progress.data?.events} unavailable={!!progress.error || !online} userId={user.id}
             actions={byId} runs={runList} external={externalRuns} triggers={casePipeline.data?.triggers ?? []} pulls={prList} />
-          <div className="stack" id="case-decisions" tabIndex={-1}>
-            {messages.error && <ErrorNote error={messages.error} />}
-            {pullRequests.error && <ErrorNote error={pullRequests.error} />}
-            {verifications.error && <ErrorNote error={verifications.error} />}
-            {decisionGroups.map(label => {
-              const group = queued.filter(action => decisionGroup(user, action) === label);
-              return group.length > 0 && (
-                <section key={label} className="section" style={{ marginTop: 0 }}>
-                  <h2>{label} ({group.length})</h2>
-                  <div className="stack">
-                    {group.map(action => (
-                      <div key={action.id + '-' + action.revision} id={'decision-' + action.id} tabIndex={-1}>
-                        <ActionCard action={action} pullRequests={prList}
-                          unifiedPr={action.type === 'pr.merge' || action.type === 'github.pr.merge'} />
-                      </div>
-                    ))}
-                  </div>
+          {!overviewEmpty && (
+            <div className="stack" id="case-decisions" tabIndex={-1}>
+              {messages.error && <ErrorNote error={messages.error} />}
+              {pullRequests.error && <ErrorNote error={pullRequests.error} />}
+              {verifications.error && <ErrorNote error={verifications.error} />}
+              {decisionGroups.map(label => {
+                const group = queued.filter(action => decisionGroup(user, action) === label);
+                return group.length > 0 && (
+                  <section key={label} className="section" style={{ marginTop: 0 }}>
+                    <h2>{label} ({group.length})</h2>
+                    <div className="stack">
+                      {group.map(action => (
+                        <div key={action.id + '-' + action.revision} id={'decision-' + action.id} tabIndex={-1}>
+                          <ActionCard
+                            action={action}
+                            pullRequests={prList}
+                            unifiedPr={isMergeType(action.type)}
+                            onInspectRuns={() => setTab('runs')}
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  </section>
+                );
+              })}
+
+              {!hasQueuedMerge && verificationList.length > 0 && (
+                <section className="section">
+                  <h2>Verification evidence ({verificationList.length})</h2>
+                  <VerificationEvidence caseId={id} items={verificationList} />
                 </section>
-              );
-            })}
+              )}
 
-            {messageList.length > 0 && (
-              <details className="card card-pad">
-                <summary>Messages and notes ({messageList.length})</summary>
-                <Conversation messages={messageList} />
-              </details>
-            )}
+              {standalonePrs.length > 0 && (
+                <section className="section">
+                  <h2>Pull requests ({standalonePrs.length})</h2>
+                  <PullRequests pullRequests={standalonePrs} />
+                </section>
+              )}
 
-            {!hasQueuedMerge && verificationList.length > 0 && (
-              <section className="section">
-                <h2>Verification evidence ({verificationList.length})</h2>
-                <VerificationEvidence caseId={id} items={verificationList} />
-              </section>
-            )}
-
-            {standalonePrs.length > 0 && (
-              <section className="section">
-                <h2>Pull requests ({standalonePrs.length})</h2>
-                <PullRequests pullRequests={standalonePrs} />
-              </section>
-            )}
-
-          </div>
+              {messageList.length > 0 && (
+                <details className="card card-pad">
+                  <summary>Messages and notes ({messageList.length})</summary>
+                  <Conversation messages={messageList} />
+                </details>
+              )}
+            </div>
+          )}
         </div>
       )}
 
       {tab === 'actions' && (
         <div className="stack">
-          {mayDecide && <SteeringForm caseId={id} runner={caseRunner} warning={warning} onSaved={bump} />}
+          {mayDecide && detail.data.status === 'open' && <SteeringForm caseId={id} runner={caseRunner} warning={warning} onSaved={bump} />}
           {isAdmin && (
             <details>
-              <summary>Restart or delete</summary>
-              <p className="small">Restart cancels managed runs and resumes the pipeline. External workflows continue.</p>
-              <button type="button" className="button small" disabled={!actions.data || !runs.data || !casePipeline.data || !!actions.error || !!runs.error || !!casePipeline.error} onClick={() => setRestartOpen(true)}>
-                Restart case
-              </button>
+              <summary>{detail.data.status === 'open' ? 'Restart or delete' : 'Delete case'}</summary>
+              {detail.data.status === 'open' && (
+                <>
+                  <p className="small">Restart cancels managed runs and resumes the pipeline. External workflows continue.</p>
+                  <button type="button" className="button small" disabled={!actions.data || !runs.data || !casePipeline.data || !!actions.error || !!runs.error || !!casePipeline.error} onClick={() => setRestartOpen(true)}>
+                    Restart case
+                  </button>
+                </>
+              )}
               <button type="button" className="button small danger" onClick={() => setDeleteOpen(true)}>
                 <TrashIcon size={14} />
                 Delete
@@ -626,7 +898,9 @@ export function CaseView({ id, decision }: { id: string; decision?: string }) {
                           <TierBadge tier={a.riskTier} />
                         </td>
                         <td>
-                          <StatusBadge status={a.status} />
+                          {a.decisionHold ? <span className="badge status-queued" title={a.decisionHold.reason}>{decisionGroup(user, a)}</span>
+                            : a.type === 'github.pr.merge' && a.status === 'rejected' && a.decision?.by.type === 'human' && a.decision.comment
+                              ? <span className="badge status-queued">Changes requested</span> : <StatusBadge status={a.status} />}
                           {a.execution?.result?.simulated === true && <span className="badge">Simulated</span>}
                         </td>
                         <td>{a.decision ? <ActorName actor={a.decision.by} /> : <span className="muted">—</span>}</td>
@@ -664,7 +938,7 @@ export function CaseView({ id, decision }: { id: string; decision?: string }) {
 
           <section className="section" style={{ marginTop: showPipeline ? undefined : 0 }}>
             <h2>Managed agent runs</h2>
-            <AgentRuns caseId={id} runs={runList} runner={caseRunner} mayDecide={mayDecide}
+            <AgentRuns caseId={id} runs={runList} runner={caseRunner} mayDecide={mayDecide && detail.data.status === 'open'} stale={stale}
               pulls={pullRequests.error ? undefined : pullRequests.data}
               warning={warning} historical={!!activity.delivery.merged || caseProgress(activity).external.length > 0} />
           </section>

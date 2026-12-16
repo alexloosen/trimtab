@@ -47,10 +47,28 @@ export function agentEnvironment(
   for (const [name, value] of Object.entries(source)) {
     if (value !== undefined && names.has(name.toUpperCase())) env[name] = value;
   }
+  // Host worktrees are checked out with GIT_LFS_SKIP_SMUDGE=1; disabling LFS filters prevents
+  // read-only or restricted sandboxes from failing when git status/diff scans untouched LFS pointers.
+  const disableLfsFilters = spec.role.workspace && !spec.sandbox?.required;
   return {
     ...env,
     ...extra,
     [RUN_TOKEN_VARIABLE]: spec.token,
+    GIT_OPTIONAL_LOCKS: '0',
+    ...(disableLfsFilters
+      ? {
+          GIT_LFS_SKIP_SMUDGE: '1',
+          GIT_CONFIG_COUNT: '4',
+          GIT_CONFIG_KEY_0: 'filter.lfs.process',
+          GIT_CONFIG_VALUE_0: '',
+          GIT_CONFIG_KEY_1: 'filter.lfs.clean',
+          GIT_CONFIG_VALUE_1: '',
+          GIT_CONFIG_KEY_2: 'filter.lfs.smudge',
+          GIT_CONFIG_VALUE_2: '',
+          GIT_CONFIG_KEY_3: 'filter.lfs.required',
+          GIT_CONFIG_VALUE_3: 'false',
+        }
+      : {}),
     GIT_AUTHOR_NAME: spec.author.name,
     GIT_AUTHOR_EMAIL: spec.author.email,
     GIT_COMMITTER_NAME: spec.author.name,

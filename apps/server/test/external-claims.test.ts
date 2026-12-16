@@ -297,6 +297,7 @@ test('only a real merge result for the linked repository and number can stand in
   assert.deepEqual((await context.services.delivery.history(id)).merged, { repo, number: 7 });
   assert.deepEqual((await context.services.cases.list())[0]?.delivery.merged, { repo, number: 7 });
   assert.equal((await findPullRequestByNumber(context.pool, repo, 7))?.state, 'open');
+  assert.equal((await context.services.pullRequests.ofCase(id))[0]?.state, 'merged');
 });
 
 test('skipping the merged implementation leaves a failed deployment on the case', async () => {

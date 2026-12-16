@@ -125,9 +125,10 @@ const runtimes = [{ id: 'codex', name: 'Codex CLI' }, { id: 'claude-code', name:
 const runner = { enabled: true, roles, repos: [repo], runtimes, worksWith: roles.map(({ id }, index) => ({
   agentId: id, runtime: index % 2 ? 'claude-code' : 'codex', model: index % 2 ? 'sonnet' : 'gpt-5-codex',
 })) };
+const reviewHold = { kind: 'review', reason: 'Waiting for automated review of the revised commit.' };
 const cases = [
   { id: 'request', number: 42, title: 'Share weekly training summaries', queuedCount: 1, stage: 'Clarification' },
-  { id: 'export', number: 41, title: 'Export workout history as CSV', queuedCount: 1, stage: 'Code review' },
+  { id: 'export', number: 41, title: 'Export workout history as CSV', queuedCount: 0, stage: 'Code review', decisionHolds: [reviewHold] },
   { id: 'theme', number: 40, title: 'Remember the selected color theme', queuedCount: 0, stage: 'Release' },
   { id: 'mobile', number: 39, title: 'Repair the mobile date picker', queuedCount: 0, stage: 'Implementation', pipelinePaused: true },
   { id: 'policy', number: 38, title: 'Lower the daily model budget', queuedCount: 1, stage: 'Policy review' },
@@ -149,7 +150,7 @@ const change = { ...mail, id: 'change', type: 'policy.change', caseId: 'policy',
   target: { policy: policy.id }, payload: { replaces: 4, source: source.replace('usd: 10\n', 'usd: 8\n') }, createdAt: ago(4) };
 const merge = { ...mail, id: 'merge', type: 'pr.merge', caseId: 'export', agentId: 'release', revision: 1,
   reason: 'Merge the reviewed CSV export into the main branch.', riskReason: 'A merge changes the shared branch.',
-  target: { repo, pr: 17, base: 'main', headSha }, payload: { method: 'squash' }, waitingForReview: true, createdAt: ago(18) };
+  target: { repo, pr: 17, base: 'main', headSha }, payload: { method: 'squash' }, waitingForReview: true, decisionHold: reviewHold, createdAt: ago(18) };
 const pull = {
   id: 'csv', repo, number: 17, title: 'Export workouts as CSV', state: 'open', head: 'agent/csv-export',
   base: 'main', headSha, reviewedHeadSha: hash('previous').slice(0, 40), reviewStatus: 'pending_review',
@@ -218,7 +219,7 @@ export function tourResponses(): Record<string, unknown> {
       anchorsChecked: 12, latestAnchor: { seq: 348, anchoredAt: ago(3), hash: hash('event-0') } } },
     '/audit': { entries: events },
     '/cases': [...live['/cases'], ...cases.map(item => item.id === 'theme' ? { ...item, status: 'closed', delivery: release } : item)],
-    '/actions': [revisedMail, change, merge, ...live['/cases/ticket/actions']],
+    '/actions': [revisedMail, change, ...live['/cases/ticket/actions']],
     '/cockpit': { openIncidentsCount: 0, pausedAgents: [], activeRuns: [], recentRuns: [], spendTodayUsd: 3.2,
       recentExternalRuns: [{ id: 'triage', caseId: 'ticket', caseNumber: 43, caseTitle: live['/cases/ticket'].title,
         reporterId: 'ticket-worker', reportedAgent: 'intake', stage: 'Triage', lastConfirmedAt: ago(49), status: 'succeeded' }],

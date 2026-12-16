@@ -1,5 +1,8 @@
 import { createHmac } from 'node:crypto';
-import { WORKFLOW_WEBHOOK, WORKFLOW_WRITE, type Action, type JsonObject, type JsonValue } from '@trimtab/core';
+import {
+  CLOSE_WEBHOOK, TRIAGE_CLOSE, WORKFLOW_WEBHOOK, WORKFLOW_WRITE, confirmedClosure, ticketSnapshot,
+  type Action, type JsonObject, type JsonValue,
+} from '@trimtab/core';
 import type { ActionTypeSpec, Connector, ConnectorDescription, ConnectorResult, ExecutionContext, OpenedPullRequest, UndoMethod } from './connector.ts';
 
 /** One action type an n8n workflow carries out (ADR 0024). */
@@ -128,6 +131,27 @@ export class N8nConnector implements Connector {
       spec.webhook === WORKFLOW_WEBHOOK && !spec.undo && !spec.readOnly);
   }
 
+  get ticketClosure(): boolean {
+    return !!this.#settings.token && this.#settings.types.some(spec => spec.type === TRIAGE_CLOSE &&
+      spec.webhook === CLOSE_WEBHOOK && !spec.readOnly && !spec.undo);
+  }
+
+  /** This dedicated route has a separate read branch. Never probe arbitrary write webhooks. */
+  async observeTicket(taskId: string) {
+    if (!this.ticketClosure) throw new Error('The ClickUp closure workflow is unavailable.');
+    const result = await this.#send(this.#url(CLOSE_WEBHOOK), { event: 'observe', type: TRIAGE_CLOSE, target: { taskId } });
+    const snapshot = ticketSnapshot(result);
+    if (!snapshot || snapshot.taskId !== taskId) throw new Error('Could not confirm the linked ClickUp ticket.');
+    return snapshot;
+  }
+
+  async reconcile(action: Action): Promise<ConnectorResult | null> {
+    if (action.type !== TRIAGE_CLOSE || !this.ticketClosure) return null;
+    const snapshot = await this.observeTicket(String(action.target.taskId));
+    if (!confirmedClosure(action, { ...snapshot })) return null;
+    return { ...snapshot, summary: 'Confirmed ClickUp closure by reading the ticket.' };
+  }
+
   /** Whether a URL points at this n8n instance, e.g. a workflow's resume URL. */
   owns(url: string): boolean {
     try {
@@ -144,6 +168,17 @@ export class N8nConnector implements Connector {
       throw new Error('The guided write expired or its tested executor changed.');
     }
     const spec = this.#spec(action.type);
+    if (action.type === TRIAGE_CLOSE) {
+      const current = await this.observeTicket(String(action.target.taskId));
+      if (current.version !== action.target.version || current.listId !== action.target.listId ||
+          current.requestRevision !== action.target.requestRevision || current.closeStatus !== action.target.closeStatus) {
+        throw new Error('ClickUp changed after review. Check the current ticket.');
+      }
+      if (current.terminal) {
+        if (!confirmedClosure(action, { ...current })) throw new Error('The terminal status changed.');
+        return { ...current, summary: 'ClickUp was already closed.' };
+      }
+    }
     const result = await this.#call(spec.webhook, {
       event: 'execute',
       actionId: action.id,
@@ -155,12 +190,25 @@ export class N8nConnector implements Connector {
       decision: action.decision ? { by: `${action.decision.by.type}:${action.decision.by.id}`, comment: action.decision.comment } : null,
       case: this.#case(context),
     });
+    if (action.type === TRIAGE_CLOSE) {
+      if (result.simulated) return result;
+      const receipt = await this.reconcile(action);
+      if (!receipt) throw new Error('ClickUp closure unconfirmed. Check the ticket before retrying.');
+      return receipt;
+    }
     // A workflow that opened a pull request names it, so the case tracks it like one the GitHub
     // connector opened: linked to this action, with its reviews and merge once GitHub is watched.
+    const commit = action.payload.commit;
+    const pinned = typeof commit === 'string' && /^[a-f0-9]{40}$/.test(commit) && !result.simulated;
+    if (action.type === 'github.pr.revise' && pinned && typeof action.target.repo === 'string' &&
+        typeof action.target.branch === 'string') {
+      await context.recordPullRequestPush?.({ repo: action.target.repo, branch: action.target.branch, headSha: commit });
+    }
     if (result.pullRequest === undefined) return result;
     const pull = pullRequestIn(result.pullRequest);
     if (typeof pull === 'string') return { ...result, pullRequestNotTracked: pull };
-    await context.recordPullRequest(pull);
+    const published = action.type === 'github.pr.publish' && action.target.repo === pull.repo && action.target.branch === pull.head;
+    await context.recordPullRequest(published && pinned ? { ...pull, headSha: commit } : pull);
     return result;
   }
 
@@ -217,7 +265,7 @@ export class N8nConnector implements Connector {
       headers: {
         'content-type': 'application/json',
         [SIGNATURE_HEADER]: signN8nBody(this.#settings.secret, text),
-        'x-trimtab-action-id': String(body.actionId),
+        ...(body.actionId ? { 'x-trimtab-action-id': String(body.actionId) } : {}),
         ...(body.event === 'execute' || body.event === 'undo'
           ? { 'idempotency-key': String(body.undoActionId ?? body.actionId) } : {}),
         ...(this.#settings.token ? { [TOKEN_HEADER]: this.#settings.token } : {}),

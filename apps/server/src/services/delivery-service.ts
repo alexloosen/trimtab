@@ -96,7 +96,7 @@ export class DeliveryService {
       return;
     }
     if (!this.#feed) return;
-    if (!['issue.close', 'ticket.close', 'mail.send'].includes(action.type)) return;
+    if (!['issue.close', 'ticket.close', 'clickup.triage.close', 'mail.send'].includes(action.type)) return;
     if (action.type === 'mail.send' && action.agentId === 'clarifier') return;
     if ((await deliveries(this.#pool, action.caseId)).at(-1)?.stage !== 'delivered') {
       throw new ConflictError('Wait for verified delivery before reporting back or closing the ticket');

@@ -32,6 +32,8 @@ export interface PipelineOptions {
   /** The pipeline to follow; null turns the engine off. */
   pipeline: Pipeline | null;
   pollMs: number;
+  /** Optional pre-flight check before launching a rule's agent (e.g. missing policy grant). */
+  checkRuleGrant?: (agentId: string, rule: string, event: string) => Promise<string | null>;
   onError: (error: unknown) => void;
 }
 
@@ -54,6 +56,7 @@ export class PipelineService {
   readonly #actions: ActionService | null;
   #timer: ReturnType<typeof setInterval> | undefined;
   #working: Promise<void> | undefined;
+  #kickedWhileWorking = false;
 
   constructor(
     pool: Pool,
@@ -129,19 +132,53 @@ export class PipelineService {
     await this.#dispatch(pipeline);
   }
 
-  /** Polls now and then every `pollMs`; a pass never overlaps the previous one. */
+  /** Polls now and then every `pollMs`, plus immediately whenever `kick()` is called. */
   start(): void {
     if (this.#timer || !this.enabled) return;
-    const run = () => {
-      if (this.#working) return;
-      this.#working = this.runOnce()
-        .catch(this.#options.onError)
-        .finally(() => {
-          this.#working = undefined;
-        });
-    };
-    this.#timer = setInterval(run, this.#options.pollMs);
-    run();
+    this.#timer = setInterval(() => this.kick(), this.#options.pollMs);
+    this.kick();
+  }
+
+  /** Triggers an immediate pipeline pass without overlapping one already in progress. */
+  kick(): void {
+    if (!this.#timer || !this.enabled) return;
+    if (this.#working) {
+      this.#kickedWhileWorking = true;
+      return;
+    }
+    this.#working = (async () => {
+      try {
+        do {
+          this.#kickedWhileWorking = false;
+          await this.runOnce();
+        } while (this.#kickedWhileWorking);
+      } catch (error) {
+        this.#options.onError(error);
+      } finally {
+        this.#working = undefined;
+      }
+    })();
+  }
+
+  /**
+   * Whether Trimtab's pipeline and managed implementer can immediately revise this PR on a human
+   * change request instead of waiting on an external workflow's callback and polling loop.
+   */
+  async canHandleRevision(caseId: string, pull: { repo: string; head: string }): Promise<boolean> {
+    const pipeline = this.#options.pipeline;
+    if (!pipeline || !this.enabled || !this.#runs.enabled) return false;
+    const switches = await getSwitches(this.#pool);
+    if (switches.halt || switches.pipeline) return false;
+    const casePipe = await getCasePipeline(this.#pool, caseId).catch(() => null);
+    if (casePipe?.paused) return false;
+    const matched = rulesFor(pipeline, {
+      name: 'pr.reviewed',
+      caseId,
+      seq: 0,
+      attributes: { repo: pull.repo, verdict: 'changes_requested' },
+    });
+    if (!matched.some((rule) => rule.run === 'implementer')) return false;
+    return this.#runs.canRevisePull({ caseId, repo: pull.repo, head: pull.head });
   }
 
   async stop(): Promise<void> {
@@ -239,6 +276,11 @@ export class PipelineService {
         await skipTrigger(this.#pool, trigger.id, `The case has had ${runs} agent runs, the pipeline's limit; a person takes over`);
         continue;
       }
+      const grantBlocker = await this.#options.checkRuleGrant?.(trigger.agentId, trigger.rule, trigger.event);
+      if (grantBlocker) {
+        await skipTrigger(this.#pool, trigger.id, grantBlocker);
+        continue;
+      }
       try {
         const run = await this.#runs.start({
           caseId: trigger.caseId,
@@ -286,11 +328,11 @@ export class PipelineService {
         return;
       }
       const openPull = await findPullRequestByNumber(this.#pool, target.repo, target.pr);
-      if (!openPull || openPull.caseId !== trigger.caseId || openPull.state !== 'open') {
+      if (!openPull || openPull.caseId !== trigger.caseId || openPull.state !== 'open' || openPull.mergeConfirmed) {
         await skipTrigger(this.#pool, trigger.id, 'The reviewed pull request is missing, closed or belongs to another case.');
         return;
       }
-      if (openPull.base !== target.base || openPull.headSha !== target.headSha ||
+      if (openPull.changesRequested || openPull.base !== target.base || openPull.headSha !== target.headSha ||
           openPull.reviewedHeadSha !== target.headSha || openPull.reviewStatus !== 'approved') {
         await skipTrigger(this.#pool, trigger.id, 'The reviewed revision is no longer approved. Request a fresh review.');
         return;

@@ -4,11 +4,13 @@ import type { ReactNode } from 'react';
 
 export function PageHeader({
   title,
+  beforeTitle,
   subtitle,
   actions,
   children,
 }: {
   title: string;
+  beforeTitle?: ReactNode;
   subtitle?: ReactNode;
   actions?: ReactNode;
   children?: ReactNode;
@@ -16,6 +18,7 @@ export function PageHeader({
   return (
     <header className="page-header">
       <div className="page-header-main">
+        {beforeTitle}
         <h1>{title}</h1>
         {subtitle && <div className="page-header-subtitle">{subtitle}</div>}
         {children && <div className="page-header-subtitle">{children}</div>}

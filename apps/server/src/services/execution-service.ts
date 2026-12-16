@@ -1,5 +1,6 @@
 import {
   caseReference,
+  isMergeType,
   ConflictError,
   commitsIn,
   EXECUTOR,
@@ -60,6 +61,7 @@ export const DEFAULT_EXECUTION_OPTIONS: ExecutionOptions = {
 export interface ExecutionHooks {
   checkDelivery?: (action: Action) => Promise<void>;
   retryNotices?: () => Promise<void>;
+  resolveTickets?: () => Promise<void>;
   requiredRealActions?: readonly string[];
   beforeMerge?: (action: Action) => Promise<void>;
   /** An action opened a pull request that is new to Trimtab, e.g. to tell people it waits for review. */
@@ -68,6 +70,8 @@ export interface ExecutionHooks {
   pullRequestReviewed?: (action: Action, pullRequest: PullRequest) => void;
   /** An automated `plan.review` action recorded a structured verdict on a queued implementation plan. */
   planReviewed?: (action: Action) => void;
+  /** An action reached a terminal state (executed or failed), so listeners can react immediately. */
+  onSettled?: () => void;
 }
 
 /** Dispatch approved actions once. Recovery rechecks evidence for the original attempt (ADR 0054). */
@@ -130,7 +134,7 @@ export class ExecutionService {
     let problem = 'Unknown outcome. Reconcile effect ' + action.id + ' with the provider before proposing any replacement.';
     try {
       if (!reconcile) await this.#hooks.checkDelivery?.(action);
-      if (!reconcile && action.type === 'pr.merge') await this.#hooks.beforeMerge?.(action);
+      if (!reconcile && isMergeType(action.type)) await this.#hooks.beforeMerge?.(action);
       if (mode === 'unavailable') throw new Error('Connector unavailable for ' + action.type);
       const connector = this.#catalog.connectorFor(action.type);
       if (!reconcile && mode === 'real' && !this.#catalog.isReadOnly(action.type)) {
@@ -158,10 +162,15 @@ export class ExecutionService {
 
     // Keep storage failures outside the connector catch. The next worker must see the original claim.
     if (action.type === WORKFLOW_WRITE) return settleWorkflowWrite(this.#pool, action.id, uncertain);
-    if (!result || mode === 'unavailable') return failAction(this.#pool, action.id, problem, uncertain);
+    if (!result || mode === 'unavailable') {
+      const failed = await failAction(this.#pool, action.id, problem, uncertain);
+      this.#hooks.onSettled?.();
+      return failed;
+    }
     const completed = await completeAction(this.#pool, action.id, result, mode === 'real' && result.simulated ? 'simulated' : mode, uncertain);
     await this.#indexArtifacts(completed.id);
     if (completed.type === 'plan.review') this.#hooks.planReviewed?.(completed);
+    this.#hooks.onSettled?.();
     return completed;
   }
 
@@ -185,7 +194,7 @@ export class ExecutionService {
   }
 
   async retryFollowups(): Promise<void> {
-    await Promise.all([this.#indexArtifacts(), this.#hooks.retryNotices?.()]);
+    await Promise.all([this.#indexArtifacts(), this.#hooks.retryNotices?.(), this.#hooks.resolveTickets?.()]);
   }
 
   /** Records structured Git and external ticket artifacts produced by an executed action. */

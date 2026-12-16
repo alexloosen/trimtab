@@ -1,4 +1,5 @@
 import type { ActionStatus, AgentStatus, IncidentStatus, RiskTier } from '@trimtab/core';
+import { SpinnerIcon } from './CaseSignals.tsx';
 
 const TIER_LABELS: Record<RiskTier, string> = {
   T0: 'Read',
@@ -17,7 +18,12 @@ export function TierBadge({ tier }: { tier: RiskTier | null }) {
 }
 
 export function StatusBadge({ status }: { status: ActionStatus }) {
-  return <span className={`badge status status-${status}`}>{status}</span>;
+  return (
+    <span className={`badge status status-${status}`}>
+      {status === 'executing' && <SpinnerIcon size={12} />}
+      {status}
+    </span>
+  );
 }
 
 export function AgentStatusBadge({ status }: { status: AgentStatus }) {

@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 
 const run = promisify(execFile);
@@ -45,6 +45,13 @@ function safeGitEnv(source: NodeJS.ProcessEnv): Record<string, string> {
     if (value !== undefined && allowed.has(name.toUpperCase())) env[name] = value;
   }
   return env;
+}
+
+/** Result of committing changes inside a managed run's host worktree. */
+export interface WorktreeCommitResult {
+  commit: string;
+  filesChanged: number;
+  summary: string;
 }
 
 /** A commit as git describes it; the connector adds the repository and its web address. */
@@ -264,6 +271,50 @@ export class GitWorkspace {
   }
 
   /**
+   * Attaches a linked worktree for a pull request commit without duplicating the repository's
+   * object store. Fetches the exact PR head (verifying `pull.headSha`) and `origin/<pull.base>`
+   * so `git diff origin/<base>...HEAD` works in both read-only review runs and writable revisions.
+   */
+  async addPullWorktree(
+    repo: string,
+    dir: string,
+    pull: { pr: number; base: string; headSha: string },
+    options: { readOnly?: boolean; branch?: string } = {},
+  ): Promise<void> {
+    if (!Number.isSafeInteger(pull.pr) || pull.pr < 1 || !COMMIT.test(pull.headSha)) throw new Error('Invalid PR revision');
+    await this.clone(repo);
+    const git = (args: string[], timeoutMs = DEFAULT_GIT_TIMEOUT_MS) => this.git(repo, args, timeoutMs);
+    const id = randomUUID();
+    const headRef = 'refs/trimtab/pull-head-' + id;
+    const remote = this.remoteOf(repo);
+    try {
+      await git(['fetch', '--quiet', '--no-write-fetch-head', '--no-tags', remote, `refs/pull/${pull.pr}/head:${headRef}`], NETWORK_GIT_TIMEOUT_MS);
+      const fetched = await git(['rev-parse', '--verify', headRef + '^{commit}']);
+      if (fetched !== pull.headSha) throw new Error('PR head changed. Request a fresh review.');
+      await git(['fetch', '--quiet', '--no-write-fetch-head', '--no-tags', remote, `+refs/heads/${pull.base}:refs/remotes/origin/${pull.base}`], NETWORK_GIT_TIMEOUT_MS)
+        .catch(() => undefined);
+      // On blobless partial clones (--filter=blob:none), prefetch both sides of the PR diff while
+      // Trimtab still has network/token access so offline agents can run `git diff origin/<base>...HEAD`.
+      await git(['diff', '--numstat', `origin/${pull.base}...${pull.headSha}`], NETWORK_GIT_TIMEOUT_MS).catch(() => undefined);
+      await git(['worktree', 'prune']).catch(() => undefined);
+      if (options.readOnly !== false) {
+        await git(['worktree', 'add', '--detach', resolve(dir), pull.headSha], NETWORK_GIT_TIMEOUT_MS);
+        return;
+      }
+      const branch = options.branch;
+      if (!branch) throw new Error('A branch name is required for a writable pull request worktree');
+      await git(['check-ref-format', '--branch', branch]);
+      const currentHead = await git(['symbolic-ref', '--quiet', '--short', 'HEAD']).catch(() => '');
+      if (currentHead === branch) {
+        await git(['checkout', '--quiet', '--detach', 'HEAD']);
+      }
+      await git(['worktree', 'add', '--force', '-B', branch, resolve(dir), pull.headSha], NETWORK_GIT_TIMEOUT_MS);
+    } finally {
+      await git(['update-ref', '-d', headRef]).catch(() => undefined);
+    }
+  }
+
+  /**
    * Gives a run its own worktree on `branch`: clones the repository on first use if needed.
    * For write runs, attaches the existing branch if an earlier run made it, otherwise creates a new
    * branch from the remote's current default branch. For read-only runs (e.g. planner, reviewer),
@@ -389,6 +440,81 @@ export class GitWorkspace {
   /** Removes a run's worktree; its commits stay on its branch. Uncommitted changes are lost. */
   async removeWorktree(repo: string, dir: string): Promise<void> {
     await this.git(repo, ['worktree', 'remove', '--force', resolve(dir)]);
+  }
+
+  /**
+   * Stages and commits edits in a managed host worktree from Trimtab's trusted process so sandboxed
+   * runtimes (such as Codex `workspace-write`, which keeps `.git` read-only) never need direct write
+   * access to repository metadata or hooks. Nothing leaves the machine until `git.push` runs.
+   */
+  async commitWorktree(
+    workDir: string,
+    options: { message: string; author: { name: string; email: string }; paths?: readonly string[] },
+  ): Promise<WorktreeCommitResult> {
+    const message = options.message.trim();
+    if (!message) throw new Error('Commit message must not be empty');
+    const paths = options.paths?.map((item) => item.trim()).filter(Boolean) ?? [];
+    for (const item of paths) {
+      if (item.includes('\0') || isAbsolute(item) || /^[a-zA-Z]:/.test(item) || item.startsWith('/') || item.startsWith('\\')) {
+        throw new Error(`Path "${item}" must be relative to the workspace`);
+      }
+      const segments = item.split(/[\\/]+/);
+      if (segments.some((segment) => segment === '..' || segment.toLowerCase() === '.git')) {
+        throw new Error(`Path "${item}" is not allowed`);
+      }
+    }
+    const env = {
+      GIT_AUTHOR_NAME: options.author.name,
+      GIT_AUTHOR_EMAIL: options.author.email,
+      GIT_COMMITTER_NAME: options.author.name,
+      GIT_COMMITTER_EMAIL: options.author.email,
+    };
+    const cwd = resolve(workDir);
+    if (paths.length > 0) {
+      await this.#localGit(cwd, ['add', '--', ...paths], env);
+    } else {
+      await this.#localGit(cwd, ['add', '-A'], env);
+    }
+    const staged = (await this.#localGit(cwd, ['diff', '--cached', '--name-only'], env)).split(/\r?\n/).filter(Boolean);
+    if (staged.length === 0) {
+      throw new Error('Nothing to commit. Edit files in your workspace before calling git_commit.');
+    }
+    await this.#localGit(cwd, ['commit', '--quiet', '--no-verify', '-m', message], env);
+    const commit = await this.#localGit(cwd, ['rev-parse', 'HEAD'], env);
+    const filesChanged = staged.length;
+    return {
+      commit,
+      filesChanged,
+      summary: `Committed ${commit.slice(0, 7)} (${filesChanged} ${filesChanged === 1 ? 'file' : 'files'})`,
+    };
+  }
+
+  /** Runs local-only git in an untrusted worktree: no credentials, no hooks, no LFS smudge/clean. */
+  async #localGit(cwd: string, args: string[], extraEnv: Record<string, string> = {}): Promise<string> {
+    const env = {
+      ...safeGitEnv(process.env),
+      ...extraEnv,
+      GIT_TERMINAL_PROMPT: '0',
+      GIT_LFS_SKIP_SMUDGE: '1',
+    };
+    const safeArgs = [
+      '-c', 'core.hooksPath=/dev/null',
+      '-c', 'filter.lfs.process=',
+      '-c', 'filter.lfs.clean=',
+      '-c', 'filter.lfs.smudge=',
+      '-c', 'filter.lfs.required=false',
+      ...args,
+    ];
+    try {
+      const { stdout } = await run('git', safeArgs, { cwd, env, timeout: DEFAULT_GIT_TIMEOUT_MS, maxBuffer: GIT_MAX_BUFFER });
+      return stdout.trim();
+    } catch (error) {
+      const err = error as { stderr?: string; killed?: boolean };
+      const stderr = err.stderr?.trim();
+      const timedOut = err.killed ? `timed out after ${Math.round(DEFAULT_GIT_TIMEOUT_MS / 1000)}s` : '';
+      const detail = [timedOut, stderr].filter(Boolean).join(': ');
+      throw new Error(`git ${args[0]} failed${detail ? `: ${detail}` : ''}`, { cause: error });
+    }
   }
 
   /** Runs git with the token in a header, passed through the environment: never in arguments, URLs or the clone's config. */

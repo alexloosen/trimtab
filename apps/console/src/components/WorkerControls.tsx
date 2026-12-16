@@ -73,7 +73,7 @@ export function WorkerControls({ caseId, outlook, actions, held, holdVersion, ca
     <>
       {repair && command && <CommandStatus command={command} />}
       {pending && !waiting && <span className="small">{repair ? 'Lock repair' : 'Stop'} · {pending.status === 'queued'
-        ? 'Waiting for approval' : 'Waiting for delivery'}</span>}
+        ? pending.decisionHold?.reason ?? 'Waiting for approval' : 'Waiting for delivery'}</span>}
       {repair && lock && !waiting && !released && !pending && !allowed && <p>
         {!held ? 'Pause new starts before reviewing this lock.' : isExternalRunActive(status) ? 'Verify the worker stopped first.'
           : outlook.unresolved ? 'Reconcile linked actions first.' : 'Check the lock at the source.'}

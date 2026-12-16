@@ -337,6 +337,10 @@ export const api = {
   deleteCase: (id: string) =>
     request<{ deleted: true; id: string; number: number; title: string }>('DELETE', `/cases/${id}`),
   case: (id: string) => request<Case>('GET', `/cases/${id}`),
+  checkTicket: (id: string) => request<Case>('POST', `/cases/${id}/ticket/check`, {}),
+  closeTicket: (id: string, replyId: string, version: string) =>
+    request<Action>('POST', `/cases/${id}/ticket/close`, { replyId, version }),
+  reopenCase: (id: string, actionId: string) => request<Case>('POST', `/cases/${id}/reopen`, { actionId }),
   updateCaseLink: (id: string, body: { externalRef?: string | null; url?: string | null }) =>
     request<Case>('PATCH', `/cases/${id}`, body),
   caseArtifacts: (id: string) => request<CaseArtifact[]>('GET', `/cases/${id}/artifacts`),
@@ -466,7 +470,10 @@ export const api = {
   inspectPullRequest: (id: string, patches = false) => request<PullRequestInspection>('GET', `/pull-requests/${id}/inspect?patches=${patches}`),
   submitPullRequestReview: (id: string, review: { verdict: PullRequestReviewVerdict; body: string; headSha?: string }) =>
     request<PullRequestEvent>('POST', `/pull-requests/${id}/review`, review),
+  proposePullRequestMerge: (id: string, body: { method?: 'merge' | 'squash' | 'rebase' } = {}) =>
+    request<Action>('POST', `/pull-requests/${id}/merge-proposal`, body),
   actions: (status?: ActionStatus) => request<Action[]>('GET', status ? `/actions?status=${status}` : '/actions'),
+  inbox: () => request<Action[]>('GET', '/actions?status=queued&readyOnly=true'),
   actionReviewGate: (id: string) => request<PlanReviewGate>('GET', `/actions/${id}/review-gate`),
   approve: (id: string, revision: number, comment: string) => request<Action>('POST', `/actions/${id}/approve`, { revision, comment: comment || undefined }),
   reconcileAction: (id: string, input: { attemptId: string; outcome: 'observed' | 'absent'; note: string }) =>

@@ -227,14 +227,18 @@ test('pr.comment marks its comment, so a retried execution doesn\'t comment twic
   assert.equal(comments[0]?.body, `Addressed the review.\n\n<!-- trimtab-action:${comment.id} -->`);
 });
 
-test('pr.merge makes a draft ready and merges it; an already merged pull request counts as done', async () => {
+test('merging a draft makes it ready and a duplicate proposal never asks for approval again', async () => {
   await carryOut('pr.open', { repo: REPO, base: 'main', head: 'agent/fix' }, { title: 'Fix' });
   assert.equal(github.pulls.get(REPO)?.[0]?.draft, true);
   const merged = await carryOut('pr.merge', { repo: REPO, pr: 1, base: 'main', headSha: 'a'.repeat(40) }, { method: 'squash' });
   assert.equal(merged.status, 'executed', JSON.stringify(merged.execution));
   assert.equal(merged.execution?.result?.summary, 'Merged acme/app#1 (squash)');
-  const again = await carryOut('pr.merge', { repo: REPO, pr: 1, base: 'main', headSha: 'a'.repeat(40) }, {});
-  assert.equal(again.execution?.result?.summary, 'acme/app#1 was merged already');
+  const again = await services.actions.propose({ caseId, agentId: 'implementer', type: 'pr.merge',
+    target: merged.target, payload: {}, reason: 'Retry' });
+  assert.equal(await services.actions.readyForNotice(again), false);
+  await assert.rejects(services.actions.decide(again.id, {
+    revision: again.revision, approve: true, by: { type: 'human', id: 'approver' },
+  }), /already merged/);
 });
 
 test('the watcher files comments, reviews and the merge into the case, once, and then stops watching', async () => {
@@ -310,6 +314,32 @@ test('isolated PR inspection pins the exact remote head even when another branch
   const newer = commit('change.txt', 'later');
   git(workingCopy, 'push', '-q', workspace.remoteOf(REPO), newer + ':refs/pull/42/head');
   await assert.rejects(workspace.addIsolatedCheckout(REPO, join(dir, 'stale'), 'agent/review', pull), /head changed/);
+});
+
+test('a pull request worktree shares the object store, verifies headSha, and sets up origin/base for diffs and revisions', async () => {
+  const workspace = new GitWorkspace({ token: FAKE_GITHUB_TOKEN, workspaceDir: join(dir, 'workspaces'), gitUrl: remoteRoot.replaceAll('\\', '/') });
+  const headSha = commit('review-only.txt', 'inspect me', 'agent/task43-review');
+  git(workingCopy, 'push', '-q', workspace.remoteOf(REPO), headSha + ':refs/pull/43/head');
+  git(workingCopy, 'checkout', '-q', 'main');
+  const roDir = join(dir, 'readonly-pr-review');
+  await workspace.addPullWorktree(REPO, roDir, { pr: 43, base: 'main', headSha }, { readOnly: true });
+  assert.equal(git(roDir, 'rev-parse', 'HEAD'), headSha);
+  assert.match(git(roDir, 'diff', '--name-only', 'origin/main...HEAD'), /review-only\.txt/);
+  assert.equal(git(roDir, 'rev-parse', '--git-common-dir').endsWith('.git'), true);
+  await workspace.removeWorktree(REPO, roDir);
+
+  const rwDir = join(dir, 'writable-pr-revise');
+  await workspace.addPullWorktree(REPO, rwDir, { pr: 43, base: 'main', headSha }, { readOnly: false, branch: 'agent/task43-review' });
+  assert.equal(git(rwDir, 'rev-parse', '--abbrev-ref', 'HEAD'), 'agent/task43-review');
+  assert.equal(git(rwDir, 'rev-parse', 'HEAD'), headSha);
+  writeFileSync(join(rwDir, 'revision.txt'), 'revised\n');
+  git(rwDir, 'add', 'revision.txt');
+  git(rwDir, 'commit', '-q', '-m', 'Apply requested change');
+  const revisedSha = git(rwDir, 'rev-parse', 'HEAD');
+  assert.notEqual(revisedSha, headSha);
+  // Because it is a linked worktree, the new commit is immediately reachable from Trimtab's working copy.
+  assert.equal(await workspace.git(REPO, ['cat-file', '-t', revisedSha]), 'commit');
+  await workspace.removeWorktree(REPO, rwDir);
 });
 
 test('a mandatory review keeps its case PR, rejects a different revision and ignores role sandbox overrides', async () => {
@@ -666,23 +696,33 @@ test('in-console PR inspection returns files, unified diffs, commits, and CI che
   }), /current commit/);
 
   // Human submits a review requesting changes from Trimtab.
+  const pending = await services.actions.propose({ caseId, agentId: 'implementer', type: 'pr.merge',
+    target: { repo: REPO, pr: 1, base: 'main', headSha }, payload: {}, reason: 'Ready to review' });
   const reviewEvent = await services.pullRequests.submitReview(tracked.id, {
     headSha, verdict: 'changes_requested',
     body: 'Please add a unit test for dash end.',
     by: { type: 'human', id: 'approver' },
   });
   assert.equal(reviewEvent.kind, 'review');
+  assert.equal((await services.actions.get(pending.id)).status, 'rejected');
+  assert.equal((await services.cases.list()).find(item => item.id === caseId)?.changesRequested, true);
   assert.equal(reviewEvent.author, 'approver');
   assert.match(reviewEvent.body, /Changes requested: Please add a unit test/);
+  await assert.rejects(services.pullRequests.submitReview(tracked.id, {
+    headSha, verdict: 'approve', body: 'Old commit', by: { type: 'human', id: 'approver' },
+  }), /Changes requested/);
 
   // Single-token fallback: when GitHub refuses self-review with 422, Trimtab posts only a comment.
   github.rejectSelfReview = true;
   const fallback = await services.pullRequests.submitReview(tracked.id, {
-    headSha, verdict: 'approve',
-    body: 'Looks great now.',
+    headSha, verdict: 'changes_requested',
+    body: 'Also cover a cancelled dash.',
     by: { type: 'human', id: 'approver' },
   });
   assert.equal(fallback.kind, 'comment');
+  assert.equal(fallback.verdict, 'changes_requested');
+  assert.equal(fallback.headSha, headSha);
+  assert.match(fallback.body, /^Changes requested: Also cover a cancelled dash\./);
   assert.equal(github.comments.get(`${REPO}#1`)?.length, 1);
 
   const audit = await api.auditEntries();
@@ -694,7 +734,7 @@ test('in-console PR inspection returns files, unified diffs, commits, and CI che
   const feedback = events.filter(entry => entry.subjectId === tracked.id && entry.actor.type === 'human');
   assert.deepEqual(feedback.map(entry => [entry.kind, entry.verdict, entry.comment]), [
     ['pull_request.review', 'changes_requested', reviewEvent.body],
-    ['pull_request.comment', null, fallback.body],
+    ['pull_request.comment', 'changes_requested', fallback.body],
   ]);
   assert.doesNotMatch(JSON.stringify(humanReviews), /Please add a unit test/);
 

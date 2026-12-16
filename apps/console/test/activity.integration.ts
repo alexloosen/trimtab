@@ -3,7 +3,7 @@ import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { resolve } from 'node:path';
 import { after, before, beforeEach, test } from 'node:test';
-import { claimNextQueuedRun, createRun, interruptRunningRuns } from '@trimtab/db';
+import { claimNextQueuedRun, createRun, interruptRunningRuns, recordAutomatedPullRequestReview, trackPullRequest } from '@trimtab/db';
 import { chromium } from 'playwright-core';
 import { loadConfig } from '../../server/src/config.ts';
 import { SESSION_COOKIE } from '../../server/src/routes/auth.ts';
@@ -53,7 +53,8 @@ test('open auditor views pick up both workers and the decision within ten second
 
   const views = [390, 1280].flatMap(width => ['home', 'cases', 'agents', 'cases/' + id].map(path => ({ width, path })));
   const pages = await Promise.all(views.map(async ({ width, path }) => {
-    const page = await browser.newPage({ viewport: { width, height: 850 }, colorScheme: width === 390 ? 'dark' : 'light' });
+    const page = await browser.newPage({ viewport: { width, height: 850 }, colorScheme: width === 390 ? 'dark' : 'light',
+      reducedMotion: 'no-preference' });
     await page.context().addCookies([{ name: SESSION_COOKIE, value: context.sessions.auditor, url }]);
     await page.route('**/*', route => new URL(route.request().url()).origin === url ? route.continue() : route.abort());
     page.setDefaultTimeout(10_000);
@@ -82,6 +83,11 @@ test('open auditor views pick up both workers and the decision within ten second
     await status.getByText('implementer · Editing').waitFor();
     await status.getByText('reviewer · Approval').waitFor();
     await status.getByText('1 pending decision').waitFor();
+    const title = page.locator('.case-signals').first();
+    await title.getByText('Editing', { exact: true }).waitFor();
+    assert.match(await title.innerText(), /Open[\s\S]*Editing[\s\S]*Waiting for decision/);
+    assert.equal(await title.locator('.step-motion').count(), 1);
+    assert.ok(await title.evaluate(element => element.getAnimations({ subtree: true }).length > 0));
     const text = await status.innerText();
     assert.match(text, /Last confirmed/);
     assert.match(text, /Waiting/);
@@ -98,6 +104,54 @@ test('open auditor views pick up both workers and the decision within ten second
     assert.match(await history.innerText(), /planner · Started.*planner · interrupted.*implementer · Editing.*reviewer · Reviewing.*reviewer · waiting/s);
   }
   assert.deepEqual((await context.services.runs.ofCase(id)).map(run => run.status), ['interrupted']);
+  assert.equal((await api.verify()).ok, true);
+});
+
+test('the open inbox follows review and a change request settles the exact merge on the case', async t => {
+  const { id } = await api.openCase('Export dates');
+  for (const agent of ['implementer', 'reviewer', 'release']) await api.registerAgent(agent);
+  const repo = 'example/app';
+  const headSha = 'a'.repeat(40);
+  const target = { repo, base: 'main', head: 'agent/export' };
+  const opened = await context.services.actions.propose({
+    caseId: id, agentId: 'implementer', type: 'pr.open', target, payload: { title: 'Export dates' }, reason: 'Publish changes',
+  });
+  await context.services.execution.drain();
+  const by = { type: 'system', id: 'executor' } as const;
+  await trackPullRequest(context.pool, id, opened.id, {
+    ...target, number: 7, headSha, url: 'https://github.com/example/app/pull/7',
+  }, by);
+  await createRun(context.pool, {
+    agentId: 'reviewer', caseId: id, task: 'Review the export', startedBy: TEST_SETUP,
+    workspace: null, runtime: 'codex', model: null,
+  });
+  await claimNextQueuedRun(context.pool, { hash: hashToken(newToken('ttr_')), expiresAt: new Date(Date.now() + 60_000) });
+  const merge = await context.services.actions.propose({
+    caseId: id, agentId: 'release', type: 'pr.merge', target: { repo, base: target.base, pr: 7, headSha },
+    payload: {}, reason: 'Review the change',
+  });
+  const browser = await chromium.launch(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, colorScheme: 'dark' });
+  await page.context().addCookies([{ name: SESSION_COOKIE, value: context.sessions.approver, url }]);
+  await page.route('**/*', route => new URL(route.request().url()).origin === url ? route.continue() : route.abort());
+  page.setDefaultTimeout(10_000);
+  await page.goto(url + '/#/inbox');
+  await page.getByText('Nothing waits for you.').waitFor();
+  await recordAutomatedPullRequestReview(context.pool, {
+    repo, number: 7, headSha, verdict: 'approved', agentId: 'reviewer', actionId: opened.id,
+    summary: 'Ready', body: 'Ready', externalId: 'review:1', url: null,
+  }, by);
+  await interruptRunningRuns(context.pool);
+  await page.getByLabel('Decision note or requested changes').fill('Please include empty dates.');
+  await page.getByRole('button', { name: 'Request changes' }).click();
+  await page.getByText('Nothing waits for you.').waitFor();
+  await page.goto(url + '/#/cases/' + id);
+  await page.locator('.case-signals').getByText('Changes requested').waitFor();
+  assert.equal(await page.getByRole('button', { name: 'Authorize merge' }).count(), 0);
+  const result = await context.services.actions.get(merge.id);
+  assert.equal(result.status, 'rejected');
+  assert.equal(result.decision?.by.id, 'approver');
   assert.equal((await api.verify()).ok, true);
 });
 

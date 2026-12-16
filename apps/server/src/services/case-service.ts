@@ -31,6 +31,7 @@ import {
 import type { AuthenticatedAgent } from './agent-service.ts';
 import type { AgentRunService } from './agent-run-service.ts';
 import type { ExecutionService } from './execution-service.ts';
+import type { ActionService } from './action-service.ts';
 import { externalSummary } from './external-summary.ts';
 import { requireSafeFields, requireSafeLink } from './data-boundary.ts';
 import type { ProjectAccess } from './project-access.ts';
@@ -65,15 +66,18 @@ export class CaseService {
   readonly #projects?: ProjectAccess;
   readonly #runs?: Pick<AgentRunService, 'runnerState'>;
   readonly #executor?: Pick<ExecutionService, 'configuredExecutor'>;
+  readonly #actions?: Pick<ActionService, 'queue'>;
 
   constructor(pool: Pool, n8nOrigin?: string, releaseRepo?: string, projects?: ProjectAccess,
-    runs?: Pick<AgentRunService, 'runnerState'>, executor?: Pick<ExecutionService, 'configuredExecutor'>) {
+    runs?: Pick<AgentRunService, 'runnerState'>, executor?: Pick<ExecutionService, 'configuredExecutor'>,
+    actions?: Pick<ActionService, 'queue'>) {
     this.#pool = pool;
     this.#n8nOrigin = n8nOrigin;
     this.#releaseRepo = releaseRepo;
     this.#projects = projects;
     this.#runs = runs;
     this.#executor = executor;
+    this.#actions = actions;
   }
 
   /** Opens a case, or returns the one with the same external reference (`created: false`). */
@@ -91,7 +95,16 @@ export class CaseService {
   /** Most recently active first, with action counts. */
   async list(repositories?: readonly string[]): Promise<CaseSummary[]> {
     const cases = await listCases(this.#pool, 100, this.#releaseRepo, repositories);
+    const queue = cases.some(item => item.queuedCount) && await this.#actions?.queue(repositories);
     for (const item of cases) {
+      if (queue && item.queuedCount) {
+        const pending = queue.filter(action => action.caseId === item.id);
+        const ready = pending.filter(action => !action.decisionHold);
+        const holds = pending.flatMap(action => action.decisionHold ?? []);
+        item.queuedCount = ready.length;
+        if (item.attention) item.attention.nextDecisionId = ready[0]?.id ?? null;
+        if (holds.length) item.decisionHolds = holds;
+      }
       this.#linkExecutions(item.externalRuns);
       if (item.latestRun?.status === 'running' && this.#runs) {
         item.latestRun.runnerState = this.#runs.runnerState(item.latestRun.id);
@@ -202,8 +215,14 @@ export class CaseService {
   }
 
   /** Operational overview for the Cockpit home view. */
-  cockpit(dailyBudgetUsd: number | null): Promise<CockpitOverview> {
-    return readCockpitOverview(this.#pool, dailyBudgetUsd);
+  async cockpit(dailyBudgetUsd: number | null): Promise<CockpitOverview> {
+    const overview = await readCockpitOverview(this.#pool, dailyBudgetUsd);
+    if (overview.queuedActionsCount && this.#actions) {
+      const ready = (await this.#actions.queue()).filter(action => !action.decisionHold);
+      overview.queuedActionsCount = ready.length;
+      overview.queuedT3Count = ready.filter(action => action.riskTier === 'T3').length;
+    }
+    return overview;
   }
 
   /** Resets a case's workflow state for an admin restart, keeping its brief and audit trail. */

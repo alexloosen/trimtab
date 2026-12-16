@@ -3,7 +3,9 @@ import {
   evidenceHash,
   hasRole,
   isWorkerAction,
+  isMergeType,
   TRIMTAB_AGENT_ID,
+  TRIAGE_CLOSE,
   DEFAULT_GUARDRAIL_OUTBOUND_TYPES,
   PermissionError,
   redactSensitiveData,
@@ -16,6 +18,7 @@ import {
   type Action,
   type Actor,
   type DecisionChannel,
+  type DecisionHold,
   type JsonObject,
   type PermissionCheck,
   type RiskTier,
@@ -72,8 +75,7 @@ export interface ActionEvents {
   prepareRunProposal?: (action: ProposeActionCommand) => Promise<void>;
   approved?: (action: Action) => void;
   queued?: (action: Action) => void;
-  /** Optional gate before notifying approvers of a queued action (e.g. hold `pr.merge` notice until automated review finishes). */
-  shouldNotifyQueued?: (action: Action) => Promise<boolean>;
+  decisionHold?: (action: Action) => Promise<DecisionHold | null>;
   /** Optional guard run before a human approves a queued action (e.g. mandatory automated PR review gate). */
   beforeApprove?: (action: Action) => Promise<void>;
   mergeBlocker?: (command: ProposeActionCommand) => Promise<string | null>;
@@ -85,6 +87,8 @@ export interface ActionEvents {
   repeatTripped?: (breaker: string, action: Action) => Promise<void>;
   /** A person decided it (the trust ramp looks at the track record, ADR 0020); awaited, never throws. */
   decided?: (action: Action) => Promise<void>;
+  /** Fired whenever an action is queued, denied, amended, approved, or rejected so reactive loops wake immediately. */
+  onStateChanged?: () => void;
   /** Whether a proposal may ask to be called back at this URL (ADR 0024); none may without it. */
   acceptsCallback?: (url: string) => boolean;
   /** Observe-only Shadow Mode settings (Phase 9.3). Never shadows policy.change or halt. */
@@ -132,7 +136,7 @@ export class ActionService {
   }
 
   shadows(type: string): boolean {
-    if (isWorkerAction(type)) return false;
+    if (isWorkerAction(type) || type === TRIAGE_CLOSE) return false;
     const mode = this.#events.shadowMode;
     if (!mode?.enabled || type === 'policy.change' || type === 'policy.change.undo' || type === WORKFLOW_WRITE) return false;
     return mode.match.length === 0 || mode.match.some(pattern => matchesActionType(pattern, type));
@@ -161,7 +165,7 @@ export class ActionService {
         missing.push(`The repeat check needs the payload. ${breaker.count} identical proposals in ${breaker.minutes} minutes trigger ${breaker.name}.`);
       }
     }
-    if (type === 'pr.merge') missing.push('Review and merge requirements must be checked on the actual pull request.');
+    if (isMergeType(type)) missing.push('Review and merge requirements must be checked on the actual pull request.');
     const holds: string[] = [];
     if (agent.status === 'paused') holds.push(`Agent paused. ${agent.pausedReason ?? ''}`);
     if (switches.halt) holds.push(`Global halt. ${switches.halt.reason}`);
@@ -188,6 +192,7 @@ export class ActionService {
    * arriving at the same moment can't exceed one together (ADR 0016).
    */
   async propose(command: ProposeActionCommand): Promise<Action> {
+    if (command.type === TRIAGE_CLOSE) throw new PermissionError('Use the confirmed triage reply to request closure.');
     if (isWorkerAction(command.type)) throw new PermissionError('Use the command on the claimed worker attempt.');
     if (command.type === WORKFLOW_WRITE) throw new PermissionError('Use the verified workflow and its claimed input.');
     return this.#propose(command);
@@ -198,6 +203,24 @@ export class ActionService {
       throw new PermissionError('A person must request this command from the case.');
     }
     return this.#propose(command);
+  }
+
+  proposeTicketClose(caseId: string, target: JsonObject, requestedBy: Actor) {
+    return this.#propose({
+      caseId, type: TRIAGE_CLOSE, agentId: TRIMTAB_AGENT_ID, requestedBy, target, payload: {},
+      reason: 'Already implemented · Instructions posted. Close the linked ticket as ' + String(target.closeStatus) + '.',
+    });
+  }
+
+  proposePullMerge(command: {
+    caseId: string;
+    agentId: string;
+    target: { repo: string; pr: number; base: string; headSha: string };
+    payload: JsonObject;
+    reason: string;
+    requestedBy: Actor;
+  }) {
+    return this.#propose({ ...command, type: 'pr.merge' });
   }
 
   proposeWorkflow(command: ProposeActionCommand, connectionId: string, threshold: number) {
@@ -225,7 +248,7 @@ export class ActionService {
       : workflow && Number(command.payload.amount) > workflow.threshold
       ? `Amount exceeds the workflow approval threshold of ${workflow.threshold}.`
       : deployment ? 'Staging changes require human authorization'
-      : command.type === 'pr.merge' ? await this.#events.mergeBlocker?.(command) : null;
+      : isMergeType(command.type) ? (await this.#events.mergeBlocker?.(command) ?? (command.requestedBy?.type === 'human' ? 'Pull request merges require explicit human approval.' : null)) : null;
     const shadow = !blocker && this.shadows(command.type);
 
     const retry = command.proposalKey ? {
@@ -260,9 +283,9 @@ export class ActionService {
     if (replayed) return action;
     if (action.status === 'approved') this.#events.approved?.(action);
     if (action.status === 'queued') {
-      const notify = this.#events.shouldNotifyQueued ? await this.#events.shouldNotifyQueued(action) : true;
-      if (notify) this.#events.queued?.(action);
+      if (await this.readyForNotice(action)) this.#events.queued?.(action);
     }
+    this.#events.onStateChanged?.();
     if (tripped) await this.#events.repeatTripped?.(tripped.name, action);
     return action;
   }
@@ -278,6 +301,8 @@ export class ActionService {
     if (projects?.restricted) await projects.authorize(await projects.human(command.by), 'approver', 'action', id);
     const action = await getAction(this.#pool, id);
     if (action.type === WORKFLOW_WRITE) throw new ValidationError('Reject this write and submit a corrected source revision.');
+    if (action.type === TRIAGE_CLOSE) throw new ValidationError('Reject this closure and recheck the ticket.');
+    if (isMergeType(action.type)) throw new ValidationError('Request changes and review a fresh proposal for the revised commit.');
     if (isWorkerAction(action.type)) throw new ValidationError('Reject this command and review the current attempt.');
     if (action.type === 'deployment.promote' || action.type === 'deployment.rollback') {
       throw new ValidationError('Reject this staging change and request a new proposal.');
@@ -327,9 +352,10 @@ export class ActionService {
         return evaluation;
       },
     });
-    if (!this.#events.shouldNotifyQueued || await this.#events.shouldNotifyQueued(amended)) {
+    if (await this.readyForNotice(amended)) {
       this.#events.queued?.(amended);
     }
+    this.#events.onStateChanged?.();
     return amended;
   }
 
@@ -351,6 +377,7 @@ export class ActionService {
     });
     if (action.status === 'queued') return action;
     if (action.status === 'approved') this.#events.approved?.(action);
+    this.#events.onStateChanged?.();
     await this.#events.decided?.(action);
     return action;
   }
@@ -373,15 +400,19 @@ export class ActionService {
 
   /** Use the same gate as approval notifications. Recheck at decision time. */
   async readyForNotice(action: Action): Promise<boolean> {
-    return action.status === 'queued' && (await this.#events.shouldNotifyQueued?.(action) ?? true);
+    return action.status === 'queued' && !await this.#events.decisionHold?.(action);
+  }
+
+  async queue(repositories?: readonly string[], caseId?: string): Promise<Action[]> {
+    return this.withReviewStatus(await listActions(this.#pool, { status: 'queued', caseId, limit: null }, repositories));
   }
 
   async withReviewStatus(actions: Action[]): Promise<Action[]> {
-    const ready = this.#events.shouldNotifyQueued;
-    if (!ready) return actions;
     return Promise.all(actions.map(async action => {
-      if (action.status !== 'queued' || (action.type !== 'pr.merge' && action.type !== 'plan.propose')) return action;
-      return { ...action, waitingForReview: !(await ready(action)) };
+      if (action.status !== 'queued') return action;
+      const hold = await this.#events.decisionHold?.(action);
+      if (hold) return { ...action, waitingForReview: hold.kind === 'review', decisionHold: hold };
+      return isMergeType(action.type) || action.type === 'plan.propose' ? { ...action, waitingForReview: false } : action;
     }));
   }
 
