@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import type { LaunchSpec } from '../src/runner/agent-launcher.ts';
 import { agentEnvironment, resolveProgram } from '../src/runner/agent-process.ts';
 import { ClaudeCodeLauncher, claudeArguments } from '../src/runner/claude-code-launcher.ts';
-import { CodexLauncher, codexArguments, windowsSandboxMode } from '../src/runner/codex-launcher.ts';
+import { CodexLauncher, codexArguments, isWindowsServiceSession, windowsSandboxMode } from '../src/runner/codex-launcher.ts';
 import { GeminiLauncher, geminiSettings } from '../src/runner/gemini-launcher.ts';
 import { parseRole } from '../src/runner/roles.ts';
 import { testRole as role } from './scripted-launcher.ts';
@@ -147,10 +147,22 @@ test('Codex runs sandboxed with Trimtab as its only MCP server, and reports toke
 
   const sandboxHome = mkdtempSync(join(tmpdir(), 'trimtab-codex-sandbox-'));
   try {
-    assert.equal(windowsSandboxMode({ CODEX_HOME: sandboxHome }), 'unelevated');
+    assert.equal(windowsSandboxMode({ CODEX_HOME: sandboxHome, SESSIONNAME: 'Console' }, { platform: 'win32' }), 'unelevated');
     mkdirSync(join(sandboxHome, '.sandbox'), { recursive: true });
     writeFileSync(join(sandboxHome, '.sandbox', 'setup_marker.json'), '{}');
-    assert.equal(windowsSandboxMode({ CODEX_HOME: sandboxHome }), 'elevated');
+    assert.equal(windowsSandboxMode({ CODEX_HOME: sandboxHome, SESSIONNAME: 'Console' }, { platform: 'win32' }), 'elevated');
+    assert.equal(
+      windowsSandboxMode({ CODEX_HOME: sandboxHome, SESSIONNAME: 'Services' }, { platform: 'win32' }),
+      'unelevated',
+      'Windows Session 0 services must use unelevated because the elevated helper crashes with 0xC0000142',
+    );
+    assert.equal(isWindowsServiceSession({ SESSIONNAME: 'RDP-Tcp#0' }, 'win32'), false);
+    assert.equal(isWindowsServiceSession({ SESSIONNAME: 'Services' }, 'win32'), true);
+    assert.equal(isWindowsServiceSession({}, 'win32', () => '0'), true);
+    assert.equal(isWindowsServiceSession({}, 'win32', () => 'Services'), true);
+    assert.equal(isWindowsServiceSession({}, 'win32', () => null), true);
+    assert.equal(isWindowsServiceSession({}, 'win32', () => 'Console'), false);
+    assert.equal(isWindowsServiceSession({}, 'linux', () => '0'), false);
   } finally {
     rmSync(sandboxHome, { recursive: true, force: true });
   }

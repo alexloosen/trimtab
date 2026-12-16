@@ -967,9 +967,12 @@ export class AgentRunService {
     let missingOutcome: string | null = null;
     if (status === 'succeeded' && run.workspace?.pull && role) {
       const proposedTypes = await actionTypesProposedByRun(this.#pool, run.id).catch((): string[] => []);
-      if (roleWritesCode(role) && proposedTypes.length === 0) {
+      const pushTypes = new Set(['git.push', 'github.pr.revise', 'github.pr.publish']);
+      if (roleWritesCode(role) && !proposedTypes.some((type) => pushTypes.has(type))) {
         status = 'failed';
-        missingOutcome = `${run.agentId} finished without pushing a commit or proposing any action for PR #${run.workspace.pull.pr}.`;
+        missingOutcome = proposedTypes.length === 0
+          ? `${run.agentId} finished without pushing a commit or proposing any action for PR #${run.workspace.pull.pr}.`
+          : `${run.agentId} finished without pushing a new commit for PR #${run.workspace.pull.pr} (only proposed: ${proposedTypes.join(', ')}).`;
       } else if (
         !roleWritesCode(role) &&
         run.trigger &&

@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -19,13 +20,60 @@ function hasCodexLogin(env: NodeJS.ProcessEnv): boolean {
   return existsSync(join(codexHomeOf(env), 'auth.json'));
 }
 
+let cachedWindowsServiceSession: boolean | null = null;
+
+function readWindowsSession(): string | null {
+  try {
+    const out = execFileSync(
+      'tasklist',
+      ['/FI', `PID eq ${process.pid}`, '/FO', 'CSV', '/NH'],
+      { encoding: 'utf8', windowsHide: true, timeout: 5000 },
+    ).trim();
+    // Format: "node.exe","190496","Services","0","150,168 K"
+    const match = /^"[^"]*","[^"]*","([^"]*)","([^"]*)"/.exec(out);
+    if (!match) return null;
+    return match[2] === '0' ? '0' : (match[1] || null);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Whether this Windows process is running in Session 0 (a Windows service).
+ * Codex's `elevated` sandbox launches `codex-command-runner.exe` via `CreateProcessWithLogonW`,
+ * which fails with STATUS_DLL_INIT_FAILED (0xC0000142) in Session 0's non-interactive window
+ * station and causes every command to time out connecting to its input pipe. The `unelevated`
+ * restricted-token backend runs in-session and works cleanly under Windows services.
+ */
+export function isWindowsServiceSession(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+  querySession?: () => string | null,
+): boolean {
+  if (platform !== 'win32') return false;
+  const sessionName = env.SESSIONNAME?.trim();
+  if (sessionName) return sessionName.toLowerCase() === 'services';
+  if (!querySession && cachedWindowsServiceSession !== null) return cachedWindowsServiceSession;
+  const raw = querySession ? querySession() : readWindowsSession();
+  // If we cannot confirm an interactive desktop session, fall back safely to `unelevated`.
+  const service = raw === null || raw.toLowerCase() === 'services' || raw === '0';
+  if (!querySession) cachedWindowsServiceSession = service;
+  return service;
+}
+
 /**
  * On Windows, `--ignore-user-config` drops `[windows] sandbox` from `config.toml`, which causes
  * Codex to downgrade `--sandbox workspace-write` to read-only and refuse shell commands under
- * `approval_policy="never"`. Prefer the provisioned elevated backend when present, otherwise fall
- * back to the unelevated restricted token backend.
+ * `approval_policy="never"`. Use `unelevated` inside Windows services (Session 0), where the
+ * elevated helper cannot initialize; in interactive desktop sessions prefer the provisioned
+ * `elevated` backend when present, otherwise fall back to `unelevated`.
  */
-export function windowsSandboxMode(env: NodeJS.ProcessEnv = process.env): 'elevated' | 'unelevated' {
+export function windowsSandboxMode(
+  env: NodeJS.ProcessEnv = process.env,
+  options: { platform?: NodeJS.Platform; serviceSession?: boolean } = {},
+): 'elevated' | 'unelevated' {
+  const service = options.serviceSession ?? isWindowsServiceSession(env, options.platform);
+  if (service) return 'unelevated';
   return existsSync(join(codexHomeOf(env), '.sandbox', 'setup_marker.json')) ? 'elevated' : 'unelevated';
 }
 

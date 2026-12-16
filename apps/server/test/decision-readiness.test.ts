@@ -358,6 +358,23 @@ test('a PR revision run that exits without proposing any action is marked failed
   assert.equal(ended.status, 'failed');
   assert.match(ended.result ?? '', /read-only workspace/);
   assert.match(ended.error ?? '', /without pushing a commit or proposing any action/);
+
+  // A PR revision run that only posts a blocker comment without pushing a commit also fails.
+  launcher.script = async spec => {
+    await services.actions.propose({
+      caseId, agentId: 'implementer', runId: spec.runId, type: 'pr.comment',
+      target: { repo: change.repo, pr: 7 }, payload: { body: 'Blocked: tests could not run.' },
+      reason: 'Report blocker',
+    });
+    return { result: 'Posted blocker comment; no files changed.' };
+  };
+  const commentOnly = await services.runs.start({
+    caseId, agentId: 'implementer', repo: change.repo, pr: 7, headSha, task: 'Revise PR #7 again', by,
+  });
+  await services.runs.settled();
+  const endedCommentOnly = await services.runs.get(commentOnly.id);
+  assert.equal(endedCommentOnly.status, 'failed');
+  assert.match(endedCommentOnly.error ?? '', /without pushing a new commit.*pr\.comment/);
 });
 
 test('missing pr.review grant stalls the review gate and skips pipeline reviewer triggers without burning spend', async t => {
