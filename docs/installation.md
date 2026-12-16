@@ -108,10 +108,15 @@ nssm set trimtab AppDirectory C:\Trimtab
 nssm set trimtab AppStdout C:\Trimtab\data\trimtab.log
 nssm set trimtab AppStderr C:\Trimtab\data\trimtab.log
 nssm set trimtab AppRotateFiles 1
-nssm set trimtab ObjectName .\<account> <password>
 nssm set trimtab DependOnService com.docker.service
-nssm start trimtab
+services.msc
 ```
+
+Before the first start, open **trimtab → Properties → Log On** in Services. Choose **This account**, enter the service account from step 1 and its password, apply the change and start the service.
+
+On a Windows source installation, run `restart-trimtab.bat` as administrator to rebuild the console and restart the service. Run `.\restart-trimtab.bat --check` to check the service and its local account without building, starting Docker or changing the service. This check cannot verify a saved password or a domain account.
+
+Windows error 1069 indicates a service logon failure. Check **Event Viewer → Windows Logs → System** for Service Control Manager events 7038 or 7041. If the account is locked, wait for the lockout to expire or contact the Windows administrator before trying again. If the event identifies an incorrect password, enter the current account password in **Services → trimtab → Properties → Log On**. Keep passwords out of command history. See [Microsoft's event guide](https://learn.microsoft.com/en-us/troubleshoot/sql/database-engine/startup-shutdown/error-1069-service-cannot-start).
 
 **Linux** with systemd:
 

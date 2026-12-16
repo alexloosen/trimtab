@@ -4,6 +4,11 @@ setlocal enabledelayedexpansion
 title Trimtab
 cd /d "%~dp0"
 
+if /i "%~1"=="--check" (
+  node distribution\restart-service.ts --check
+  exit /b !errorlevel!
+)
+
 rem Read PORT from .env if configured (default: 4100).
 set "TRIMTAB_PORT=4100"
 if exist ".env" (
@@ -20,6 +25,19 @@ echo ============================================================
 echo   Restarting Trimtab (http://127.0.0.1:%TRIMTAB_PORT%)
 echo ============================================================
 echo.
+
+rem Only a confirmed missing service (1060) permits the local process fallback.
+set "HAS_SERVICE=1"
+"%SystemRoot%\System32\sc.exe" query trimtab >nul 2>nul
+if "%errorlevel%"=="1060" (
+  set "HAS_SERVICE=0"
+) else (
+  node distribution\restart-service.ts --check
+  if errorlevel 1 (
+    pause
+    exit /b 1
+  )
+)
 
 rem 1. Make sure Postgres is running (if Docker is available).
 where docker >nul 2>nul
@@ -45,16 +63,10 @@ if errorlevel 1 (
   exit /b 1
 )
 
-rem 3. If installed as a Windows service named "trimtab", restart the service.
-sc query trimtab >nul 2>nul
-if %errorlevel%==0 (
-  echo [3/4] Stopping Trimtab Windows service...
-  net stop trimtab >nul 2>nul
-  echo [4/4] Starting Trimtab Windows service...
-  net start trimtab
+rem Check again after building, immediately before stopping a running service.
+if "%HAS_SERVICE%"=="1" (
+  node distribution\restart-service.ts --restart
   if errorlevel 1 (
-    echo.
-    echo [ERROR] Could not start the trimtab service. Try running this file as Administrator.
     pause
     exit /b 1
   )
